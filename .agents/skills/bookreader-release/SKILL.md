@@ -41,6 +41,18 @@ gh release view X.Y.Z -R dale0525/BookReader
 - **签名身份断言**：`RELEASE_STORE_FILE` 缺失时 gradle 静默产出未签名的 release 包（装不上、也无法覆盖安装），所以 workflow 会 `apksigner verify --print-certs` 断言证书 SHA-256 等于 `59a0cd1e8734376ff25b40531241ab87b00bf1fc3f22ba3a63f6ad196996a180`。换密钥库必须同步改这个常量。
 - **`versionCode = 40000 + COMMIT_NUMBER`**：偏移量要压过无 `COMMIT_NUMBER` 时的兜底值 32640，否则 CI 包盖不住本地构建的同版本包。
 
+## 首次运行可能卡在插件解析
+
+`Prepare pinned UI forks` 会用子模块源码在 CI 内构建 COUI/Mochi 的 Maven 产物，这一步要解析 `com.vanniktech.maven.publish` 等构建期插件。GitHub runner 偶发解析不到，31 秒内即以 `Plugin [id: 'com.vanniktech.maven.publish', version: '0.37.0'] was not found` 失败，日志里 Google / MavenRepo / Gradle Central Plugin Repository 三处都报未找到。
+
+判据是**子模块指针没变**：`git ls-tree <上一个发布 tag> modules/coui modules/mochi modules/miuix` 与 HEAD 一致、本地 Gradle 缓存里该插件也在，就说明不是代码或版本问题，直接重跑，不改 workflow、不动 `libs.versions.toml`：
+
+```bash
+gh run rerun <run-id> -R dale0525/BookReader --failed
+```
+
+重跑一般 20 分钟出包。0.3.18 首次运行就是这样失败、原样重跑后成功的。
+
 ## 已知限制
 
 本地构建的 `versionCode` 恒为 32640，与 CI 包不同。把本地调试包 `install -r` 到装着 CI 正式包的设备上会因降级失败，反之亦然——先 `adb uninstall` 再装，不要为此改构建脚本。
