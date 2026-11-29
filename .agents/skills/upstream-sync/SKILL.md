@@ -5,7 +5,7 @@ description: 合并 upstream（HapeLee/legado-with-MD3）到本 fork 时使用�
 
 # 上游同步
 
-`upstream` 指向 `HapeLee/legado-with-MD3`，fork 在 `main` 上累积自己的删除与改造。合并时有两处必查，都不是冲突能提醒你的。
+`upstream` 指向 `HapeLee/legado-with-MD3`，fork 在 `main` 上累积自己的删除、改造与修复。合并时有几处必查，都不是冲突能提醒你的。
 
 ## 数据库版本号不能沿用上游的
 
