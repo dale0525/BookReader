@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabIndicatorScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -152,20 +153,34 @@ private fun AppTabRowContent(
             }
         }
         ComposeEngine.Material, ComposeEngine.Mochi, ComposeEngine.Coui -> {
+            // Callers pass -1 when no category tab is active (e.g., Explore rank pages);
+            // Material 3 indexes tabPositions[selectedTabIndex] unconditionally, so clamp
+            // the index and omit the indicator when unselected.
+            val hasSelection = selectedTabIndex in tabTitles.indices
+            val tabIndex = if (hasSelection) selectedTabIndex else 0
+            val indicator: @Composable TabIndicatorScope.() -> Unit = {
+                if (hasSelection) {
+                    androidx.compose.material3.TabRowDefaults.PrimaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(tabIndex, matchContentSize = true),
+                        width = Dp.Unspecified,
+                    )
+                }
+            }
             if (isScrollable) {
                 val scrollState = rememberScrollState()
                 PrimaryScrollableTabRow(
-                    selectedTabIndex = selectedTabIndex,
+                    selectedTabIndex = tabIndex,
                     scrollState = scrollState,
                     edgePadding = 0.dp,
                     divider = { },
+                    indicator = indicator,
                     containerColor = Color.Transparent,
                     minTabWidth = 0.dp,
                     modifier = modifier.fadingEdge(scrollState, gradientWidth = 16.dp)
                 ) {
                     tabTitles.forEachIndexed { index, title ->
                         AppTab(
-                            selected = selectedTabIndex == index,
+                            selected = hasSelection && selectedTabIndex == index,
                             onClick = { onTabSelected(index) },
                             title = title
                         )
@@ -173,14 +188,15 @@ private fun AppTabRowContent(
                 }
             } else {
                 PrimaryTabRow(
-                    selectedTabIndex = selectedTabIndex,
+                    selectedTabIndex = tabIndex,
                     divider = { },
+                    indicator = indicator,
                     containerColor = Color.Transparent,
                     modifier = modifier
                 ) {
                     tabTitles.forEachIndexed { index, title ->
                         AppTab(
-                            selected = selectedTabIndex == index,
+                            selected = hasSelection && selectedTabIndex == index,
                             onClick = { onTabSelected(index) },
                             title = title
                         )

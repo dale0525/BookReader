@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -162,8 +163,46 @@ class AppTabRowTest {
         compose.onNodeWithText(titles.first()).assertIsDisplayed().assertIsSelected()
     }
 
+    @Test
+    fun materialTabRowAcceptsUnselectedMinusOneIndex() {
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        val scrollable = mutableStateOf(true)
+        val selected = mutableIntStateOf(-1)
+        val titles = List(9) { "Category $it" }
+        compose.setContent {
+            AppTheme(materialConfiguration, applyBackground = false) {
+                AppTabRow(
+                    tabTitles = titles,
+                    selectedTabIndex = selected.intValue,
+                    onTabSelected = { selected.intValue = it },
+                    modifier = Modifier.width(360.dp).testTag("tabs"),
+                    isScrollable = scrollable.value,
+                )
+            }
+        }
+        compose.onNodeWithText(titles.first()).assertIsDisplayed().assertIsNotSelected()
+        compose.onNodeWithText(titles[1]).performClick()
+        assertEquals(1, selected.intValue)
+        compose.onNodeWithText(titles[1]).assertIsSelected()
+
+        // Returning to a rank page passes -1 again; neither scrollable nor fixed mode may crash.
+        compose.runOnIdle { selected.intValue = -1 }
+        compose.onNodeWithText(titles.first()).assertIsNotSelected()
+        compose.onNodeWithText(titles[1]).assertIsNotSelected()
+
+        compose.runOnIdle { scrollable.value = false }
+        compose.onNodeWithText(titles.first()).assertIsNotSelected()
+        compose.onNodeWithText(titles[2]).performClick()
+        assertEquals(2, selected.intValue)
+        compose.onNodeWithText(titles[2]).assertIsSelected()
+    }
+
     private val configuration = AppUiConfiguration(
         appShell = AppShellSettings(composeEngine = "miuix"),
         theme = ThemeSettings(useHyperOs4Components = true),
+    )
+
+    private val materialConfiguration = AppUiConfiguration(
+        appShell = AppShellSettings(composeEngine = "material"),
     )
 }
