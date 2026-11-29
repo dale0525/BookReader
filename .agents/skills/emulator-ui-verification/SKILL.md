@@ -41,3 +41,21 @@ adb -s emulator-5554 install -r app/build/outputs/apk/app/debug/app-app-debug.ap
 - `adb devices` 里有 `emulator-5554` 且 `getprop sys.boot_completed` 为 `1` 才算可用。TV box 之类的远程设备（`192.168.123.240:5555`）实测不可用，别往那儿装。
 - 确认改动生效，看**新起进程**后的界面，不要看旧进程里残留的 Activity：`adb shell am force-stop <包名>` 再 `am start`。
 - 调试包包名是 `com.logiconsole.bookreader.debug`，启动 Activity 是 `io.legado.app.ui.main.MainActivity`（不是 WelcomeActivity，用 `cmd package resolve-activity --brief <包名>` 确认）。
+- 确认设备上跑的就是本次构建：比对装机后 `base.apk` 与本地产物的 md5，不看版本号（`versionName` 相同但内容可以不同，多个 worktree 共用一台模拟器时尤其容易装错）。
+
+```bash
+APK=$(adb -s emulator-5554 shell pm path com.logiconsole.bookreader.debug | sed 's/^package://' | tr -d '\r')
+adb -s emulator-5554 shell md5sum "$APK"
+md5 -q app/build/outputs/apk/app/debug/app-app-debug.apk
+```
+
+## 发现页看不到要找的源
+
+内置源里分组名带成人标记的（`视频 · 18+` 等）默认被「隐藏成人内容」过滤掉，`PrivateAccessSettings.hideAdultContent` 默认 `true`，发现页的 `AdultContentFilter.filterSources` 会整张卡片不渲染——`uiautomator dump` 里也搜不到。要验这类源的详情页，先确认是过滤而不是缺陷：
+
+```bash
+adb -s emulator-5554 exec-out run-as com.logiconsole.bookreader.debug cat databases/legado.db > /tmp/lg.db
+sqlite3 /tmp/lg.db "select bookSourceName, bookSourceGroup from book_sources where bookSourceUrl like '%关键词%';"
+```
+
+卡片确实被过滤时，临时把该行 `bookSourceGroup` 改成不带标记的分组、`force-stop` 后重启，即可点到卡片；验完改回原值并重启确认，同时删掉 `/data/local/tmp` 下的库拷贝。不要为了验收去改用户的设置页开关。
