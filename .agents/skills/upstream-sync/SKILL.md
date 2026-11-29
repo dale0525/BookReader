@@ -1,6 +1,6 @@
 ---
 name: upstream-sync
-description: 合并 upstream（HapeLee/legado-with-MD3）到本 fork 时使用。也用于排查「合并后数据库崩溃」「覆盖安装撞 Room schema 校验」「上游把 fork 删掉的功能改回来了」这类合并后遗症。
+description: 合并 upstream（HapeLee/legado-with-MD3）到本 fork 时使用。也用于排查「合并后数据库崩溃」「覆盖安装撞 Room schema 校验」「上游把 fork 删掉的功能改回来了」「合并后某个修复点崩回去了」这类合并后遗症。
 ---
 
 # 上游同步
@@ -16,6 +16,14 @@ fork 已把版本号发过版，同一版本号换了 schema，覆盖安装的�
 3. 核对方式：拿新旧 schema 的 `entities` 对比，确认只多出预期的那几列。
 
 漏了这一步的表现是覆盖安装直接崩在 `A migration from N to N-1 was required but not found`，或全新安装后某个字段恒为默认值。
+
+## fork 修过的崩溃点会被上游重写静默冲掉
+
+上游整体重写某个共享组件时，fork 在它内部加过的**防御性收敛**会跟着消失，而调用方一行没动——编译过、单测过、打包过，只有走到那条越界路径的用户会崩。
+
+0.3.17 之前的 `06627371c` 在 `AppTabRow` 里把调用方传来的 `-1`（发现页停在榜单页时分类行没有选中项）收敛到合法下标，再用零宽指示器藏掉选中态。`888223876` 合并上游 118 个提交时 `AppTabRow` 被整体重写成多引擎分支，收敛逻辑没了，`-1` 被原样交给 material3 的 `ScrollableTabRow`——它在测量阶段无条件取 `tabPositions[selectedTabIndex]`，于是 `IndexOutOfBoundsException: Index -1 out of bounds for length 8`。上游没有、fork 才有的路径（内置源前几项是榜单档位、后面才是分类）才会触发，所以上游自己的 CI 也发现不了。
+
+合并后除了校验脚本，再按 `git log --grep="^fix" --oneline --all` 扫一遍 fork 自己的修复提交，逐条确认修复仍在当前 HEAD 里（`git log --oneline --all -- <文件>` 看该文件被重写的那次提交是否吞掉了它）。凡是修复逻辑落在共享组件内部、调用方仍可能传入非法值的，合并后跑一次对应的测试类；没有测试守着的，先补测试再合并。
 
 ## fork 删掉的功能会被静默改回来
 
