@@ -13,7 +13,7 @@
 | 视频 | 最大资源、非凡资源、魔都资源、如意资源、饭果短剧、河果短剧、番茄短剧 | 视频 | 分类 |
 | 小说 · 18+ | 八叉书库、成人小说网、腐文小说、BB成人小说、爱丽丝书屋、UAA小说 | 文本 | 分类 + 周期榜单 |
 | 漫画 · 18+ | 开心看漫画、51漫画、favcomic、禁漫天堂 | 图片 | 分类 + 周期榜单 |
-| 视频 · 18+ | 黄果短剧、MissAV | 视频 | 分类 |
+| 视频 · 18+ | 短剧one、MissAV | 视频 | 分类 |
 
 分组只有这 6 档，没有第 7 档。发现页不读 `bookSourceGroup` 的字面值，而是经 `ExploreGroups.canonical()` 归一：分组名写了「小说 / 漫画 / 视频」就按它定档，没写或写成别的词就退回 `bookSourceType`（0 文本 / 2 图片 / 4 视频），含 `18+` 归到成人档。所以新加的源即使分组名写错标点、或者干脆写了「短剧」，也不会在发现页多出一个分组标题。
 
@@ -21,7 +21,7 @@
 
 每张卡片的副标题是 `bookSourceComment`，写着这个站能提供多少分类和榜单（如 `10 个分类 · 2 个榜单`）。没有分类入口的源写 `仅搜索`，卡片仍留在发现页，只是点进去直接给搜索。
 
-18+ 视频档是黄果短剧、MissAV 两个独立站点。孪生写法（同名常规源加 `/adult` 后缀）会让卡片翻倍而内容完全重复，最大资源、无尽资源那两条 url 留在 `retiredBookSourceUrls` 里，每次导入都按它删、按它滤。
+18+ 视频档是短剧one、MissAV 两个独立站点。孪生写法（同名常规源加 `/adult` 后缀）会让卡片翻倍而内容完全重复，最大资源、无尽资源那两条 url 留在 `retiredBookSourceUrls` 里，每次导入都按它删、按它滤。
 
 MissAV 的两个坑都在请求头上，规则本身很短：站点在 Cloudflare 后面，只带 UA 的请求会拿到 `Just a moment...` 挑战页（实测两种状态码都出现过：200 时正文就是挑战页，解析结果为空列表、不报错；403 时同样只给挑战页）。书源 `header` 里必须给全套浏览器头——`Sec-Fetch-Mode: navigate`、`Sec-Fetch-Site: none`、`Sec-Fetch-Dest: document`、`Sec-Fetch-User: ?1`、`Upgrade-Insecure-Requests: 1`——加上这些之后四链路才通。
 
@@ -30,6 +30,18 @@ MissAV 还带登录：`loginUi` 收账号密码，`loginUrl` 里 `login()` 调 `
 播放地址不在页面里现成写着，而是 `eval(function(p,a,c,k,e,d){…})` 混淆过的 `surrit.com/<uuid>/playlist.m3u8`。`<uuid>` 在详情页里以 `surrit.com\/<uuid>\/seek\/_0.jpg`（进度条缩略图）的形式明文出现，正文规则用 `/surrit\.com\W+([0-9a-f-]{36})/` 从 HTML 里捞它，拼出 m3u8 直链。这条直链同样要 `Referer: https://missav.ai/`，所以 `header` 里的 Referer 不只是给页面用的——`mediaHeadersOf()` 会把它带给播放器，缺了它 m3u8 回 403。
 
 站点按 `dm<数字>` 前缀做 A/B 分流（`/cn/new` → `/dm539/cn/new`），规则里不用管，跟随 301 即可；分类名可以写中文，站点自己会编码。
+
+短剧one（`duanju.one`）是黄果短剧下线后顶这一档的站，规则里有五处是站点自己定的形状：
+
+1. 搜索只有一页：`/?q=<关键词>` 与 `&page=` 不能共存，带上 `page` 直接 404。所以 `searchUrl` 只拼第一页，`ruleSearch.bookList` 在 `pg > 1` 时返回空表——不这么做，用户下拉加载更多会把同一页重复列出来。
+2. 分类靠 `?page=`：首页 `/`、筛选项 `?filter=free|vip|completed`、标签 `/tag/<slug>` 都分页；`/updates` 与 `/rankings` 不分页（带 `page` 回 404 / 301），所以没做成分类。
+3. 目录一页给全，但有两段：正片在 `div.episode-grid`，特辑在第二个 `episode-grid special-grid`。`<b>` 里正片是集号、特辑是它自己的标题，所以只有纯数字才补成「第 N 集」。
+4. 播放地址不在页面里现成写着：分集页唯一的 `<video>` 带 `data-public-media-url="https://duanju.one/player/public-media/<id>"`，它 302 到 `cdn.duanju.one/.../ep-00N.mp4?verify=<签名>`。规则把短链原样交给播放器，签名每次现签，不会因为缓存了过期地址放不出来。
+5. 那个 CDN 校验 `Referer`，裸请求回 403，所以书源 `header` 里必须带 `Referer: https://duanju.one/`——`mediaHeadersOf()` 会把它交给播放器。
+
+付费集没有 `data-public-media-url`，正文因此为空，App 显示「这一集没有拿到播放地址」。这是站点的购买限制，不是规则缺字段。
+
+站点在 Cloudflare 后面，按客户端出口判定：本机 curl 经代理出口拿到的是 `Just a moment...` 挑战页（换 UA 无效），而模拟器里的 App（OkHttp）四链路全通。所以「curl 拿不到页面」不等于书源不可用，判据只能是 App 端 `verify`。
 
 视频档下线的无尽资源、量子资源是另一回事：它们能搜到「持械入宋」，但前者只给一条「全集」播放地址、后者只给一集，目录根本凑不齐，用户点进去看到的就是一集完结。
 
@@ -193,7 +205,7 @@ UAA小说是官方 App 的 JSON 接口（不是网页），三个限制都是服
 最大资源      ok  search 107  toc 175   chars 70       key 斗罗
 成人小说网    ok  search 11   toc 13    chars 11118    key 剑来
 禁漫天堂      ok  search 9    toc 1     chars 2157     key 钢之炼金术师
-黄果短剧      ok  search 20   toc 10    chars 190      key 总裁
+短剧one       ok  search 2    toc 9     chars 42       key 琼明
 MissAV        ok  search 12   toc 1     chars 69       key 中文
 UAA小说       ok  search 20   toc 463   chars 3330     key 都市
 八叉书库      ok  search 1    toc 1587  chars 4842     key 玄浑道章

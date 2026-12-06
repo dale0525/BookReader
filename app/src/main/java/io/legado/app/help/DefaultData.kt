@@ -220,6 +220,8 @@ object DefaultData {
         "https://agg.example.com/novel-adult",
         "https://agg.example.com/manga-adult",
         "https://agg.example.com/video-adult",
+        // 已从内置源下线：这一档改由 duanju.one（短剧one）承担。
+        "https://huangguoai.com",
     )
 
     /**
@@ -229,11 +231,10 @@ object DefaultData {
      * 等于这里的旧内置值」：相等说明用户没动过，可以刷成 asset 的新值；不相等就是用户
      * 自己改的，保留。只登记真的变过的条目，不要拿它当白名单。
      *
-     * 为什么必须刷：0.2.0 里 `黄果短剧` 的组名是 `视频`，asset 已是 `视频 · 18+`。
-     * 不刷的话它不带 `18+` 标记，「隐藏成人内容」对它不生效，会继续显示在普通「视频」里。
+     * 为什么必须刷：`八叉书库` 原归「小说」，asset 已改成「小说 · 18+」。
+     * 不刷的话它不带 `18+` 标记，「隐藏成人内容」对它不生效，会继续显示在普通「小说」里。
      */
     private val legacyBookSourceGroups = mapOf(
-        "https://huangguoai.com" to "视频",
         // 八叉书库原归「小说」，按成人内容改判到「小说 · 18+」。
         "https://bcshuku.com" to "小说",
     )

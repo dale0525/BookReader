@@ -100,7 +100,7 @@ class BuiltInBookSourceUpgradeTest {
         assertEquals("用户排序被覆盖", 42, after.customOrder)
         assertEquals("用户停用状态被覆盖", false, after.enabled)
         assertEquals("用户发现开关被覆盖", false, after.enabledExplore)
-        assertEquals("bookSourceVersion 未推进", 23, LocalConfig.getInt("bookSourceVersion", 0))
+        assertEquals("bookSourceVersion 未推进", 24, LocalConfig.getInt("bookSourceVersion", 0))
     }
 
     /** 拆源后新站必须一起补进来，老用户升级才能拿到全部单站源。 */
@@ -150,7 +150,7 @@ class BuiltInBookSourceUpgradeTest {
             "已下线的内置书源在覆盖安装后仍然存在",
             appDb.bookSourceDao.getBookSource(retiredUrl),
         )
-        assertEquals("bookSourceVersion 未推进", 23, LocalConfig.getInt("bookSourceVersion", 0))
+        assertEquals("bookSourceVersion 未推进", 24, LocalConfig.getInt("bookSourceVersion", 0))
     }
 
     /**
@@ -246,6 +246,16 @@ class BuiltInBookSourceUpgradeTest {
                 bookSourceType = 0,
             )
         )
+        // 这一档现在由 duanju.one 顶着，黄果短剧只从 asset 里删掉不够：
+        // 覆盖安装的设备库里还留着它。
+        appDb.bookSourceDao.insert(
+            BookSource(
+                bookSourceUrl = "https://huangguoai.com",
+                bookSourceName = "黄果短剧",
+                bookSourceGroup = "视频 · 18+",
+                bookSourceType = 4,
+            )
+        )
 
         DefaultData.importBookSources(
             listOf(
@@ -261,41 +271,13 @@ class BuiltInBookSourceUpgradeTest {
             "已下线的源没被远端刷新删掉，书源列表里会一直留着它",
             appDb.bookSourceDao.getBookSource(retiredUrl),
         )
+        assertNull(
+            "下线的黄果短剧没被远端刷新删掉",
+            appDb.bookSourceDao.getBookSource("https://huangguoai.com"),
+        )
         assertNotNull(
             "正常源也被一起删掉了",
             appDb.bookSourceDao.getBookSource("https://www.twkan.cc"),
-        )
-    }
-
-    /**
-     * 内置源的分组名改了，老用户也必须跟着变。
-     *
-     * 真实成因：`importBookSources()` 无条件保留 `existing.bookSourceGroup`，于是
-     * 0.2.0 里 `黄果短剧` 停在 `视频`、asset 已是 `视频 · 18+`，升级后它不带 18+ 标记，
-     * 「隐藏成人内容」对它不生效——它会继续显示在普通「视频」分组里。
-     *
-     * 判据是「库里存的组名是否等于旧版内置值」：相等说明用户没动过，可以刷新；
-     * 不相等说明是用户自己改的，必须保留。
-     */
-    @Test
-    fun upgradeRefreshesBuiltInGroupNameWhenUserDidNotChangeIt() {
-        // 覆盖安装：库里是 0.2.0 的旧组名，与旧内置值一致
-        appDb.bookSourceDao.insert(
-            BookSource(
-                bookSourceUrl = "https://huangguoai.com",
-                bookSourceName = "黄果短剧",
-                bookSourceGroup = "视频",
-                bookSourceType = 4,
-            )
-        )
-
-        DefaultData.upVersion()
-        val after = awaitSource("https://huangguoai.com") { it.bookSourceGroup == "视频 · 18+" }
-
-        assertEquals(
-            "内置源的分组名没随 asset 刷新，隐藏成人内容对它不生效",
-            "视频 · 18+",
-            after?.bookSourceGroup,
         )
     }
 
@@ -305,6 +287,9 @@ class BuiltInBookSourceUpgradeTest {
      * 老设备的库里可能还留着它（停在没有执行下线删除的那个版本），组名是旧内置值
      * `小说`；升级时必须跟着 asset 变成 `小说 · 18+`，否则它不带 18+ 标记，
      * 「隐藏成人内容」对它不生效。
+     *
+     * 这条同时守住「没人动过的旧内置组名必须刷新」：判据是库里存的值等于
+     * `legacyBookSourceGroups` 里登记的旧内置值。
      */
     @Test
     fun restoredSourceMovesToAdultGroup() {
@@ -332,20 +317,20 @@ class BuiltInBookSourceUpgradeTest {
     fun upgradeKeepsGroupNameTheUserChanged() {
         appDb.bookSourceDao.insert(
             BookSource(
-                bookSourceUrl = "https://huangguoai.com",
-                bookSourceName = "黄果短剧",
+                bookSourceUrl = "https://bcshuku.com",
+                bookSourceName = "八叉书库",
                 bookSourceGroup = "我自己分的类",
-                bookSourceType = 4,
+                bookSourceType = 0,
             )
         )
 
         DefaultData.upVersion()
-        awaitSource("https://huangguoai.com") { it.bookSourceGroup == "视频 · 18+" }
+        awaitSource("https://bcshuku.com") { it.bookSourceGroup == "小说 · 18+" }
 
         assertEquals(
             "用户自己改的分组名被内置值覆盖了",
             "我自己分的类",
-            appDb.bookSourceDao.getBookSource("https://huangguoai.com")?.bookSourceGroup,
+            appDb.bookSourceDao.getBookSource("https://bcshuku.com")?.bookSourceGroup,
         )
     }
 

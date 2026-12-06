@@ -131,7 +131,7 @@ by appCtx.getSharedPreferences("local", Context.MODE_PRIVATE) {
     }
 
     val needUpBookSources: Boolean
-        get() = !isLastVersion(23, "bookSourceVersion")
+        get() = !isLastVersion(24, "bookSourceVersion")
 
     /**
      * 六个默认书架分组（与发现页分类同名）是否已建过。
