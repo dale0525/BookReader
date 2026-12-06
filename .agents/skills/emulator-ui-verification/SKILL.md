@@ -16,6 +16,8 @@ adb -s emulator-5554 install -r app/build/outputs/apk/app/debug/app-app-debug.ap
 
 调试包只在装机验证时装，不归档、不外发。
 
+`pixi run web`（起模拟器 → 装包 → 开 web 服务）里所有 `adb` 调用都不带 `-s`：真机同时插着时它会停在 `adb: more than one device/emulator`，模拟器已经起来但包没装、web 服务也没开。此时按上面两条手动装，再走 `am start … --ez webServiceLocalNetwork true` + `adb -s emulator-5554 forward tcp:1122 tcp:1122`（1123 同理）。
+
 **装包前先比一次 `AppDatabase.version`。** 分支基于旧 `main` 时它可能低于 `main`（历史一例：分支 133、当时的 `main` 134），`install -r` 覆盖装到用 `main` 构建过的模拟器上会直接崩在 `A migration from 134 to 133 was required but not found`。这是环境残留，不是代码缺陷——先 `adb uninstall` 再干净安装，别去补降级迁移。
 
 ## 点坐标：不要从截图量
