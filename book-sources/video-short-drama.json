@@ -97,55 +97,5 @@
     },
     "ruleContent": {},
     "jsLib": "function kgPP(src){var h=String(src);var m=h.match(/id=\"__NEXT_DATA__\"[^>]*>([\\s\\S]*?)<\\/script>/);if(!m)return null;var o=null;try{o=JSON.parse(m[1])}catch(e){return null}return o&&o.props?o.props.pageProps:null}\nfunction kgTags(list){if(!(list instanceof Array))return '';var out=[];for(var i=0;i<list.length;i++){if(list[i]&&list[i].name)out.push(String(list[i].name))}return out.join(' ')}\n"
-  },
-  {
-    "bookSourceUrl": "https://huangguoai.com",
-    "bookSourceName": "黄果短剧",
-    "bookSourceGroup": "视频 · 18+",
-    "bookSourceType": 4,
-    "bookSourceComment": "网页版搜索与详情，正文返回 HLS(m3u8) 播放地址。",
-    "enabled": true,
-    "enabledExplore": true,
-    "enabledCookieJar": true,
-    "customOrder": 0,
-    "weight": 0,
-    "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36\", \"Referer\": \"https://huangguoai.com/\", \"Origin\": \"https://huangguoai.com\"}",
-    "searchUrl": "/search/?q={{key}}",
-    "ruleSearch": {
-      "bookList": ".hg-search-results@.hg-drama-card",
-      "name": ".hg-drama-card__title@a@ownText",
-      "bookUrl": ".hg-drama-card__title@a@href",
-      "author": ".hg-drama-card__episode@text",
-      "intro": ".hg-drama-card__desc@text",
-      "coverUrl": ".hg-drama-card__cover-link@img@data-src",
-      "kind": ".hg-drama-card__tags@.hg-tag@text"
-    },
-    "exploreUrl": "[{\"title\":\"都市\",\"url\":\"/tag/dushi/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.33}},{\"title\":\"古风\",\"url\":\"/tag/gufeng/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.33}},{\"title\":\"现代\",\"url\":\"/tag/xiandai/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.33}},{\"title\":\"职场\",\"url\":\"/tag/zhichang/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.33}},{\"title\":\"校园\",\"url\":\"/tag/xiaoyuan/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.33}},{\"title\":\"逆袭\",\"url\":\"/tag/nixi/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.33}}]",
-    "ruleExplore": {
-      "bookList": ".hg-card-grid@.hg-drama-card",
-      "name": ".hg-drama-card__title@a@ownText",
-      "bookUrl": ".hg-drama-card__title@a@href",
-      "author": ".hg-drama-card__episode@text",
-      "intro": ".hg-drama-card__desc@text",
-      "coverUrl": ".hg-drama-card__cover-link@img@data-src",
-      "kind": ".hg-drama-card__tags@.hg-tag@text"
-    },
-    "ruleBookInfo": {
-      "name": ".hg-web-play__title@text",
-      "author": ".hg-web-play__title-ep@text",
-      "intro": "meta[name=description]@content",
-      "kind": ".hg-breadcrumb@a.1@text",
-      "coverUrl": ".hg-web-play__poster@img@data-src",
-      "lastChapter": ".hg-web-play__side-current@text",
-      "tocUrl": "baseUrl"
-    },
-    "ruleToc": {
-      "chapterList": ".hg-web-play__ep-grid@a",
-      "chapterName": "text",
-      "chapterUrl": "href@js:var u=String(result);(u.indexOf('http')===0?u:'https://huangguoai.com'+u)"
-    },
-    "ruleContent": {
-      "content": "@js:var h=String(java.ajax(baseUrl));var m=h.match(/<source\\s+src=\"([^\"]+)\"/);(m?m[1]:'').replace(/&amp;/g,'&')"
-    }
   }
 ]

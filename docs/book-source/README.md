@@ -127,7 +127,7 @@ var SITES = [ { id, n, base, kind, search, s:{…}, b:{…}, t:{…}, c:{…}, e
 
 书源里的 `header` 只作用于规则请求，**不覆盖播放器**。分片和密钥放在独立 CDN 域名上的站点（黄果的 m3u8 指向 `tp*.drleao.cn`）会对裸请求直接断连，必须在播放器这一层再注入一次 `Referer` / `Origin` / `User-Agent`：`VideoPlayViewModel` 把书源 `header` 里这三项挑出来放进 `mediaHeaders`，`PlayerSurface` 用 `DefaultHttpDataSource.Factory().setDefaultRequestProperties()` 喂给 ExoPlayer。规则层能看到地址、却放不出画面的，基本都缺这一步。
 
-短剧源（`book-sources/video-short-drama.json`、`book-sources/maoguo-source.json`）另走一路：四个站点都没有公开采集接口，靠 `jsLib` 解页面里的 `__NEXT_DATA__` 或接口 JSON。河果只放出免费集，付费集的 `chapterVideoVo` 为空，因此 `ruleToc` 会过滤掉没有 `mp4`/`m3u8` 的集。
+短剧源（`book-sources/video-short-drama.json`、`book-sources/maoguo-source.json`）另走一路：这三个站点都没有公开采集接口，靠 `jsLib` 解页面里的 `__NEXT_DATA__` 或接口 JSON。河果只放出免费集，付费集的 `chapterVideoVo` 为空，因此 `ruleToc` 会过滤掉没有 `mp4`/`m3u8` 的集。
 
 猫果（qmplaylet）是接口型源，三处都要签名，签名密钥为固定串：
 
