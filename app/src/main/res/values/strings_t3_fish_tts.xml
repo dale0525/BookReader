@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fish Audio quick config card -->
+    <string name="fish_tts_title">Fish Audio</string>
+    <string name="fish_tts_subtitle">S3-Pro multi-role and emotion performances</string>
+    <string name="fish_tts_status_connected">Connected</string>
+    <string name="fish_tts_status_not_configured">Not configured</string>
+    <string name="fish_tts_status_configured">Configured · Not verified</string>
+    <string name="fish_tts_status_invalid_key">Key error</string>
+    <string name="fish_tts_api_key_label">API Key</string>
+    <string name="fish_tts_api_key_hint">Get it from the fish.audio console; stored encrypted locally</string>
+    <string name="fish_tts_show_key">Show API key</string>
+    <string name="fish_tts_hide_key">Hide API key</string>
+    <string name="fish_tts_model_title">Synthesis model</string>
+    <string name="fish_tts_model_free_badge">Free pick</string>
+    <string name="fish_tts_model_free_desc">Free quota · local speed</string>
+    <string name="fish_tts_model_paid_desc">Paid high SLA</string>
+    <string name="fish_tts_billing_hint">Switching to s3-pro bills against your Fish Audio account balance</string>
+    <string name="fish_tts_privacy_note">With the free model, reading text is synthesized on Fish servers and is not guaranteed to be discarded after use</string>
+    <string name="fish_tts_test_connection">Test</string>
+    <string name="fish_tts_testing">Testing…</string>
+    <string name="fish_tts_browse_voices">Browse voices</string>
+    <string name="fish_tts_api_key_required">Enter a Fish Audio API Key before testing or browsing online voices</string>
+    <string name="fish_tts_connection_test_text">Hello</string>
+
+    <!-- Fish Audio online voice browser -->
+    <string name="fish_tts_browser_title">Browse Fish online voices</string>
+    <string name="fish_tts_browser_subtitle">Playing official samples does not use synthesis quota</string>
+    <string name="fish_tts_close">Close</string>
+    <string name="fish_tts_search_placeholder">Search voice name, style, or author</string>
+    <string name="fish_tts_filter_chinese_popular">Chinese popular</string>
+    <string name="fish_tts_filter_mine">My voices</string>
+    <string name="fish_tts_filter_narrator">Narrator</string>
+    <string name="fish_tts_filter_male">Male</string>
+    <string name="fish_tts_filter_female">Female</string>
+    <string name="fish_tts_filter_selected">Selected</string>
+    <string name="fish_tts_filter_unselected">Not selected</string>
+    <string name="fish_tts_voice_add_to_pool">Add to pool</string>
+    <string name="fish_tts_voice_added">Added</string>
+    <string name="fish_tts_voice_select_and_lock">Use and lock</string>
+    <string name="fish_tts_voice_added_toast">Added to voice pool</string>
+    <string name="fish_tts_voice_locked_toast">Voice selected and locked</string>
+    <string name="fish_tts_preview_play">Preview</string>
+    <string name="fish_tts_preview_pause">Pause preview</string>
+    <string name="fish_tts_preview_loading">Loading preview</string>
+    <string name="fish_tts_preview_unavailable">No official sample available</string>
+    <string name="fish_tts_browser_loading">Loading voices…</string>
+    <string name="fish_tts_browser_empty">No matching voices</string>
+    <string name="fish_tts_browser_clear_filters">Clear filters</string>
+    <string name="fish_tts_browser_load_more">Load more</string>
+    <string name="fish_tts_browser_loading_more">Loading more…</string>
+    <string name="fish_tts_browser_footer_note">Preview audio is provided by official Fish samples and plays on tap</string>
+    <string name="fish_tts_browser_retry">Retry</string>
+    <string name="fish_tts_browser_configure">Check settings</string>
+    <string name="fish_tts_browser_switch_free">Switch back to s3-pro-free</string>
+    <string name="fish_tts_browser_error_title">Could not load voices</string>
+
+    <!-- Fish Audio errors -->
+    <string name="fish_tts_error_invalid_key">Your Fish Audio API Key is invalid or expired. Check the key on the cloud TTS page and save it again.</string>
+    <string name="fish_tts_error_insufficient_balance">Your Fish Audio balance is empty. Switch back to the free s3-pro-free model, or top up your Fish Audio account.</string>
+    <string name="fish_tts_error_permission_denied">This API Key has no permission to browse voices or call this model. Check the account that owns the key.</string>
+    <string name="fish_tts_error_rate_limited">Requests are too frequent. Wait a few seconds and retry.</string>
+    <string name="fish_tts_error_bad_request">Fish Audio rejected the request. Make sure the model is s3-pro-free or s3-pro and the text is not empty.</string>
+    <string name="fish_tts_error_unavailable">Fish Audio is temporarily unavailable. Please try again later.</string>
+    <string name="fish_tts_error_network">Could not reach Fish Audio. Check your network or proxy and retry.</string>
+    <string name="fish_tts_error_unknown">Fish Audio returned an unknown error. Retry later or check your settings.</string>
+    <string name="fish_tts_error_not_configured">No Fish Audio API Key yet. Enter one in the Fish Audio card first.</string>
+
+    <!-- Fish Audio voice persona labels -->
+    <string name="fish_tts_gender_male">Male voice</string>
+    <string name="fish_tts_gender_female">Female voice</string>
+    <string name="fish_tts_gender_neutral">Neutral voice</string>
+    <string name="fish_tts_age_child">Child</string>
+    <string name="fish_tts_age_youth">Young</string>
+    <string name="fish_tts_age_middle">Middle-aged</string>
+    <string name="fish_tts_age_elder">Elder</string>
+    <string name="fish_tts_narrator_applicable">Narrator-ready</string>
+    <string name="fish_tts_source_mine">Personal voice</string>
+    <string name="fish_tts_source_online">Fish online voice</string>
+    <string name="fish_tts_casting_entry">Pick Fish online voice</string>
+</resources>

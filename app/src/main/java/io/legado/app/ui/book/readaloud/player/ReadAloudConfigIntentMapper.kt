@@ -2,11 +2,15 @@ package io.legado.app.ui.book.readaloud.player
 
 import io.legado.app.ui.book.read.ReadAloudSubPage
 import io.legado.app.ui.book.read.ReadBookIntent
+import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsTab
 
 internal enum class ReadAloudPlayerConfigHostAction {
     OpenTtsEnginesAndVoices,
+    OpenTtsEngines,
     OpenTtsCache,
     OpenBookVoiceCasting,
+    OpenChapterSpeechPreview,
+    OpenAiSettings,
     OpenVoicePool,
     OpenBgmPool,
     OpenCapsuleStyle,
@@ -27,12 +31,22 @@ internal enum class ReadAloudPlayerConfigHostAction {
 internal fun ReadBookIntent.toReadAloudPlayerConfigHostAction():
         ReadAloudPlayerConfigHostAction? =
     when (this) {
-        ReadBookIntent.OpenTtsEnginesAndVoices ->
-            ReadAloudPlayerConfigHostAction.OpenTtsEnginesAndVoices
+        is ReadBookIntent.OpenTtsEnginesAndVoices ->
+            if (initialTab == CloudTtsTab.Engines.ordinal) {
+                ReadAloudPlayerConfigHostAction.OpenTtsEngines
+            } else {
+                ReadAloudPlayerConfigHostAction.OpenTtsEnginesAndVoices
+            }
 
         ReadBookIntent.OpenTtsCache -> ReadAloudPlayerConfigHostAction.OpenTtsCache
         ReadBookIntent.OpenBookVoiceCasting ->
             ReadAloudPlayerConfigHostAction.OpenBookVoiceCasting
+
+        ReadBookIntent.OpenChapterSpeechPreview ->
+            ReadAloudPlayerConfigHostAction.OpenChapterSpeechPreview
+
+        ReadBookIntent.OpenAiSettings ->
+            ReadAloudPlayerConfigHostAction.OpenAiSettings
 
         // 整屏子页共用一条意图，这里再拆成播放器宿主的三个动作
         is ReadBookIntent.OpenReadAloudSubPage -> when (page) {
@@ -116,6 +130,9 @@ internal fun ReadAloudPlayerViewModel.applyReadBookConfigIntent(
 
         is ReadBookIntent.SetUseMultiSpeaker ->
             onConfigIntent(ReadAloudConfigOption.UseMultiSpeaker, selected = intent.value)
+
+        is ReadBookIntent.SetEnableSpeechEmotion ->
+            onConfigIntent(ReadAloudConfigOption.EnableSpeechEmotion, selected = intent.value)
 
         is ReadBookIntent.SetMultiRoleCast ->
             onConfigIntent(ReadAloudConfigOption.MultiRoleCast, selected = intent.value)

@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="speech_preview_title">Line preview &amp; correction</string>
+    <string name="speech_preview_ai_reanalyze">Re-analyze with AI</string>
+    <string name="speech_preview_ai_analyzing">Analyzing with AI…</string>
+    <string name="speech_preview_filter_all">All (%1$d)</string>
+    <string name="speech_preview_filter_ai">AI inferred (%1$d)</string>
+    <string name="speech_preview_filter_pending">Needs review (%1$d)</string>
+    <string name="speech_preview_filter_locked">Locked (%1$d)</string>
+    <string name="speech_preview_filter_content_desc">Line filter</string>
+
+    <string name="speech_preview_degrade_failed">AI analysis is temporarily unavailable; using basic rules.</string>
+    <string name="speech_preview_degrade_not_configured">No AI analysis model configured; using basic rules.</string>
+    <string name="speech_preview_degrade_timeout">AI analysis timed out; using basic rules.</string>
+    <string name="speech_preview_retry">Retry</string>
+    <string name="speech_preview_check_settings">Check settings</string>
+
+    <string name="speech_preview_role_narrator">Narrator</string>
+    <string name="speech_preview_role_pending">Needs review</string>
+    <string name="speech_preview_role_thought_name">%1$s · Inner voice</string>
+    <string name="speech_preview_role_thought_only">Inner voice</string>
+    <string name="speech_preview_pending_hint">Tap to assign speaker</string>
+    <string name="speech_preview_source_rule">· Rule</string>
+    <string name="speech_preview_source_ai">· AI</string>
+    <string name="speech_preview_source_local">· Local</string>
+    <string name="speech_preview_source_fallback">· Fallback</string>
+    <string name="speech_preview_locked">Locked</string>
+
+    <string name="speech_preview_audition_play">Preview this line</string>
+    <string name="speech_preview_audition_pause">Pause preview</string>
+    <string name="speech_preview_audition_loading">Synthesizing preview</string>
+    <string name="speech_preview_no_voice">No available voice is bound to this line. Configure one in voice casting first.</string>
+    <string name="speech_preview_synth_failed">Preview synthesis failed. Check the voice and read-aloud settings.</string>
+    <string name="speech_preview_playback_failed">Preview playback failed.</string>
+
+    <string name="speech_preview_load_failed">Could not load chapter text. Open this chapter in the reader first.</string>
+    <string name="speech_preview_loading">Loading…</string>
+    <string name="speech_preview_empty">No speech lines to preview in this chapter.</string>
+    <string name="speech_preview_filter_empty">No lines match this filter.</string>
+    <string name="speech_preview_save_failed">Save failed. Please try again.</string>
+    <string name="speech_preview_saved">Saved and locked</string>
+    <string name="speech_preview_saved_mirror_failed">Rule lock saved, but AI cache sync failed. You can retry.</string>
+    <string name="speech_preview_character_create_failed">Could not create character.</string>
+    <string name="speech_preview_character_name_required">Enter a character name.</string>
+    <string name="speech_preview_voice_unbound">No voice bound</string>
+    <string name="speech_preview_character_with_voice">%1$s · %2$s</string>
+    <string name="speech_preview_card_edit_label">Fix speaker attribution</string>
+
+    <string name="speech_preview_sheet_title">Fix speaker attribution</string>
+    <string name="speech_preview_sheet_close">Close dialog</string>
+    <string name="speech_preview_sheet_speaker_section">Speaker</string>
+    <string name="speech_preview_sheet_emotion_section">Emotion &amp; tone (optional)</string>
+    <string name="speech_preview_sheet_speaker_narrator">Narrator</string>
+    <string name="speech_preview_sheet_speaker_thought">Inner thought</string>
+    <string name="speech_preview_sheet_add_character">+ New character</string>
+    <string name="speech_preview_sheet_new_character_hint">Enter character name</string>
+    <string name="speech_preview_sheet_new_character_confirm">Create</string>
+    <string name="speech_preview_sheet_new_character_field">Character name</string>
+    <string name="speech_preview_sheet_emotion_disabled">Emotion delivery is off. Enable it in read-aloud settings.</string>
+    <string name="speech_preview_sheet_save_lock">Save &amp; lock</string>
+    <string name="speech_preview_sheet_lock_hint">Locked lines will not be overwritten by later AI re-analysis.</string>
+
+    <string name="speech_preview_emotion_none">Plain (none)</string>
+    <string name="speech_preview_emotion_cheerful">Cheerful</string>
+    <string name="speech_preview_emotion_sad">Sad</string>
+    <string name="speech_preview_emotion_angry">Angry</string>
+    <string name="speech_preview_emotion_whispering">Whisper</string>
+    <string name="speech_preview_emotion_fearful">Fearful</string>
+    <string name="speech_preview_emotion_surprised">Surprised</string>
+    <string name="speech_preview_emotion_disgusted">Disgusted</string>
+    <string name="speech_preview_emotion_calm">Calm</string>
+</resources>

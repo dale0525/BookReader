@@ -469,45 +469,49 @@ class BuildSpeechPlanUseCase(
         }
     }
 
-    /**
-     * 固定降级链：同性别未占用闲置备用音色 → 书籍旁白 → 全局默认。
-     * 同性别备用音色排除整章及本书所有已绑定主体（含旁白/定位/其他角色）占用的音色，绝不串音。
-     */
-    private fun fixedFallbackChain(
-        characterId: String?,
-        gender: String?,
-        bindings: Map<Pair<String, String>, BookVoiceBinding>,
-        voices: List<ReadAloudVoice>,
-        traitsById: Map<String, CastVoicePicker.VoiceTraits>,
-        narrator: ReadAloudVoice?,
-        defaultVoice: ReadAloudVoice?,
-        usage: Map<String, Int>,
-        bookUrl: String,
-        canonicalName: String,
-        excludeId: String?,
-    ): List<ReadAloudVoice> {
-        val boundVoiceIds = bindings.values
-            .mapNotNull { binding -> binding.voiceId.takeIf { it.isNotBlank() } }
-            .toSet()
-        val backupCandidates = if (gender == "male" || gender == "female") {
-            voices.filter { voice ->
-                voice.id != excludeId &&
-                    voice.id !in boundVoiceIds &&
-                    (traitsById[voice.id] ?: CastVoicePicker.VoiceTraits())
-                        .voiceGender == gender
-            }.sortedWith(
-                compareBy<ReadAloudVoice> { usage[it.id] ?: 0 }
-                    .thenBy { CastVoicePicker.stableHash(bookUrl, canonicalName, it.id) },
-            )
-        } else {
-            emptyList()
+    companion object {
+        /**
+         * 固定降级链：同性别未占用闲置备用音色 → 书籍旁白 → 全局默认。
+         * 同性别备用音色排除整章及本书所有已绑定主体（含旁白/定位/其他角色）占用的音色，绝不串音。
+         *
+         * 公开给 [io.legado.app.help.readaloud.cast.CastSpeechOverlay] 复用同一套降级口径，禁止复制逻辑。
+         */
+        internal fun fixedFallbackChain(
+            characterId: String?,
+            gender: String?,
+            bindings: Map<Pair<String, String>, BookVoiceBinding>,
+            voices: List<ReadAloudVoice>,
+            traitsById: Map<String, CastVoicePicker.VoiceTraits>,
+            narrator: ReadAloudVoice?,
+            defaultVoice: ReadAloudVoice?,
+            usage: Map<String, Int>,
+            bookUrl: String,
+            canonicalName: String,
+            excludeId: String?,
+        ): List<ReadAloudVoice> {
+            val boundVoiceIds = bindings.values
+                .mapNotNull { binding -> binding.voiceId.takeIf { it.isNotBlank() } }
+                .toSet()
+            val backupCandidates = if (gender == "male" || gender == "female") {
+                voices.filter { voice ->
+                    voice.id != excludeId &&
+                        voice.id !in boundVoiceIds &&
+                        (traitsById[voice.id] ?: CastVoicePicker.VoiceTraits())
+                            .voiceGender == gender
+                }.sortedWith(
+                    compareBy<ReadAloudVoice> { usage[it.id] ?: 0 }
+                        .thenBy { CastVoicePicker.stableHash(bookUrl, canonicalName, it.id) },
+                )
+            } else {
+                emptyList()
+            }
+            return buildList {
+                addAll(backupCandidates)
+                if (narrator != null) add(narrator)
+                if (defaultVoice != null) add(defaultVoice)
+            }.distinctBy(ReadAloudVoice::id)
+                .filterNot { it.id == excludeId }
         }
-        return buildList {
-            addAll(backupCandidates)
-            if (narrator != null) add(narrator)
-            if (defaultVoice != null) add(defaultVoice)
-        }.distinctBy(ReadAloudVoice::id)
-            .filterNot { it.id == excludeId }
     }
 
     private fun characterUsage(bindings: Collection<BookVoiceBinding>): Map<String, Int> =

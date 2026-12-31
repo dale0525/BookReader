@@ -20,14 +20,62 @@ class ReadAloudContentSplitterTest {
     }
 
     @Test
-    fun `default keeps whole paragraphs instead of splitting at sentence ends`() {
+    fun `default splits at sentence ends`() {
         val units = ReadAloudContentSplitter.splitLines(
             semanticContent = "他来了。她走了！你呢？\n下一段",
             policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Default),
         )
 
-        assertEquals(listOf("他来了。她走了！你呢？", "下一段"), units.map { it.text })
-        assertEquals(listOf(0, 12), units.map { it.chapterPosition })
+        assertEquals(
+            listOf("他来了。", "她走了！", "你呢？", "下一段"),
+            units.map { it.text },
+        )
+        assertEquals(listOf(0, 4, 8, 12), units.map { it.chapterPosition })
+    }
+
+    @Test
+    fun `closing quotes stay attached to the sentence before them`() {
+        val content = "“别出声，有人来了。”\n“好！”\n「走吧。」"
+        val units = ReadAloudContentSplitter.splitLines(
+            semanticContent = content,
+            policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Default),
+        )
+
+        assertEquals(
+            listOf("“别出声，有人来了。”", "“好！”", "「走吧。」"),
+            units.map { it.text },
+        )
+        assertEquals(listOf(0, 12, 17), units.map { it.chapterPosition })
+        assertTrue(units.none { it.text in setOf("”", "」") })
+    }
+
+    @Test
+    fun `symbol mode absorbs closing quotes and brackets after selected sentence ends`() {
+        val content = "“别出声，有人来了。”他压低声音。“好！”"
+        val units = ReadAloudContentSplitter.splitLines(
+            semanticContent = content,
+            policy = ContentSplitPolicies.forMode(
+                ReadAloudContentSplitMode.Symbols,
+                listOf("。", "！"),
+            ),
+        )
+
+        assertEquals(
+            listOf("“别出声，有人来了。”", "他压低声音。", "“好！”"),
+            units.map { it.text },
+        )
+        assertEquals(content, units.joinToString("") { it.text })
+        assertTrue(units.none { it.text.trim() in setOf("”", "」", "）", "\"") })
+    }
+
+    @Test
+    fun `opening ascii quote after a sentence is not absorbed`() {
+        val units = ReadAloudContentSplitter.splitLines(
+            semanticContent = "他说。\"你好\"",
+            policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Default),
+        )
+
+        assertEquals(listOf("他说。", "\"你好\""), units.map { it.text })
     }
 
     @Test
@@ -76,11 +124,10 @@ class ReadAloudContentSplitterTest {
     }
 
     @Test
-    fun `role splits are only enabled for symbol mode`() {
+    fun `role splits are enabled for default and symbol modes but not fixed paragraph or page`() {
         assertFalse(ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Paragraph).allowRoleSplits)
         assertFalse(ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Page).allowRoleSplits)
-        // 「默认」定成整段：段内的台词边界由 CastSpeechOverlay 切，不在这里制造句末停顿
-        assertFalse(ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Default).allowRoleSplits)
+        assertTrue(ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Default).allowRoleSplits)
         assertTrue(
             ContentSplitPolicies
                 .forMode(ReadAloudContentSplitMode.Symbols, listOf("。"))
@@ -89,7 +136,7 @@ class ReadAloudContentSplitterTest {
     }
 
     @Test
-    fun `default resolves to paragraph whatever the multi-speaker switch says`() {
+    fun `default follows the multi-speaker switch`() {
         assertEquals(
             ReadAloudContentSplitMode.Paragraph,
             ContentSplitPolicies.resolve(
@@ -98,7 +145,7 @@ class ReadAloudContentSplitterTest {
             ),
         )
         assertEquals(
-            ReadAloudContentSplitMode.Paragraph,
+            ReadAloudContentSplitMode.Default,
             ContentSplitPolicies.resolve(ReadAloudContentSplitMode.Default, useMultiSpeaker = true),
         )
     }
@@ -113,6 +160,27 @@ class ReadAloudContentSplitterTest {
             assertEquals(explicit, ContentSplitPolicies.resolve(explicit, useMultiSpeaker = false))
             assertEquals(explicit, ContentSplitPolicies.resolve(explicit, useMultiSpeaker = true))
         }
+    }
+
+    @Test
+    fun `multi-speaker on default policy splits paragraphs at sentence ends`() {
+        val content = "林墨低声道：“别出声，有人来了。”\n苏晚心想，难道被发现了？\n“好！”"
+        val policy = ContentSplitPolicies.forMode(
+            ContentSplitPolicies.resolve(
+                ReadAloudContentSplitMode.Default,
+                useMultiSpeaker = true,
+            )
+        )
+
+        assertTrue(policy.allowRoleSplits)
+        assertEquals(
+            listOf(
+                "林墨低声道：“别出声，有人来了。”",
+                "苏晚心想，难道被发现了？",
+                "“好！”",
+            ),
+            ReadAloudContentSplitter.splitLines(content, policy).map { it.text },
+        )
     }
 
     @Test

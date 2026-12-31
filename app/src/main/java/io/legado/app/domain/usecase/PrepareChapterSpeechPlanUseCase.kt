@@ -45,6 +45,8 @@ class PrepareChapterSpeechPlanUseCase(
         onDegrade: (ReadAloudDegradeState) -> Unit = {},
         /** 角色绑定音色不可用、按固定降级链回退时的只读通知。 */
         onVoiceFallback: (ReadAloudDegradeState.VoiceFallbackNotice) -> Unit = {},
+        /** 用户显式「AI 重新分析」：跳过 AI 缓存直接重新请求（仍不覆盖锁定/已入队段）。 */
+        forceRefresh: Boolean = false,
     ): List<SpeechPlanItem> {
         if (paragraphs.isEmpty()) return emptyList()
         val requestedMode = analysisMode
@@ -89,9 +91,10 @@ class PrepareChapterSpeechPlanUseCase(
                     mode = effectiveMode,
                     reasoningLevel = analysisReasoningLevel,
                     policy = policy,
-                    enableSpeechEmotion = true,
+                    enableSpeechEmotion = enableSpeechEmotion,
                     queuedSegmentIds = queuedSegmentIds,
                     queuedSegmentIdsProvider = queuedSegmentIdsProvider,
+                    forceRefresh = forceRefresh,
                 )
                 // AI 精修成功：清除上一次的 AI 降级错误状态
                 onDegrade(

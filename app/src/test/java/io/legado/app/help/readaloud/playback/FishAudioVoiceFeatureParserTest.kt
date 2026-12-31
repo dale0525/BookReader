@@ -59,6 +59,56 @@ class FishAudioVoiceFeatureParserTest {
     }
 
     @Test
+    fun `english female tag is not misread as male`() {
+        val config = FishAudioVoiceFeatureParser.parse(
+            tags = listOf("female", "young"),
+            title = "AD学姐",
+        )
+
+        assertEquals(FishAudioVoiceFeatureParser.GENDER_FEMALE, config.voiceGender)
+        assertEquals(FishAudioVoiceFeatureParser.AGE_YOUTH, config.ageBand)
+        assertTrue(config.timbreTags.isEmpty())
+    }
+
+    @Test
+    fun `english gender and age tags are excluded from timbre tags`() {
+        val config = FishAudioVoiceFeatureParser.parse(
+            tags = listOf("male", "middle-aged"),
+            title = "蒋介石",
+        )
+
+        assertEquals(FishAudioVoiceFeatureParser.GENDER_MALE, config.voiceGender)
+        assertEquals(FishAudioVoiceFeatureParser.AGE_MIDDLE, config.ageBand)
+        assertTrue(config.timbreTags.isEmpty())
+    }
+
+    @Test
+    fun `female wins even when male tag also present`() {
+        val config = FishAudioVoiceFeatureParser.parse(
+            tags = listOf("female", "male", "middle-aged"),
+            title = "王琨声音模型10.17t1",
+        )
+
+        assertEquals(FishAudioVoiceFeatureParser.GENDER_FEMALE, config.voiceGender)
+        assertTrue(config.timbreTags.isEmpty())
+    }
+
+    @Test
+    fun `filterTimbreTags drops persona tokens and keeps real timbre tags`() {
+        assertEquals(
+            listOf("温柔", "磁性"),
+            FishAudioVoiceFeatureParser.filterTimbreTags(
+                listOf("female", "温柔", "male", "young", "磁性", "温柔", "middle-aged")
+            ),
+        )
+        assertTrue(
+            FishAudioVoiceFeatureParser.filterTimbreTags(
+                listOf("middle-aged male", "Female", "young", "童声")
+            ).isEmpty()
+        )
+    }
+
+    @Test
     fun `keeps sample audio url when provided`() {
         val config = FishAudioVoiceFeatureParser.parse(
             tags = listOf("女声"),

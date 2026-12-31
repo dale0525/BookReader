@@ -8,12 +8,14 @@ import io.legado.app.domain.model.readaloud.SpeechRoleType
 
 object LocalCharacterSpeakerResolver {
 
-    const val VERSION = "local-character-resolver-v1"
+    const val VERSION = "local-character-resolver-v2"
 
     private const val CONTEXT_LENGTH = 64
     private val speechVerb =
         "(?:说道|说|问道|问|答道|答|喊道|喊|叫道|叫|喝道|笑道|低声道|沉声道|怒道|开口道)"
-    private val thoughtVerb = "(?:心想|心道|暗道|想道)"
+    private val thoughtVerb =
+        "(?:心里想|心中暗道|心中暗想|心中默念|心下暗道|心下暗想|心下想|暗暗想|默默想|" +
+            "心想|心道|暗想|想道|暗忖|思忖|暗道)"
 
     fun resolve(
         paragraphs: List<CanonicalSpeechParagraph>,

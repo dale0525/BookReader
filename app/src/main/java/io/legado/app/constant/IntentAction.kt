@@ -21,6 +21,8 @@ object IntentAction {
     const val syncReadAloudLayout = "syncReadAloudLayout"
     /** 多角色分配变了：按当前朗读位置重新准备本章队列，正在听的那句不重写、之后的句子换新音色。 */
     const val refreshReadAloudCast = "refreshReadAloudCast"
+    /** 用户手动重试当前章节的 AI 朗读分析：只合并未排队尾部，不打断当前播放。 */
+    const val retryReadAloudAiAnalysis = "retryReadAloudAiAnalysis"
     const val upTtsProgress = "upTtsProgress"
     const val adjustProgress = "adjustProgress"
     const val adjustSpeed = "adjustSpeed"

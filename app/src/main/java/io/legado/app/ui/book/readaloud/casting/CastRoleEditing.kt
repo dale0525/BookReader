@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,6 +25,7 @@ import io.legado.app.R
 import io.legado.app.feature.reader.core.cast.CastMarkers
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.help.readaloud.cast.VoiceAudition
+import io.legado.app.ui.book.readaloud.cloudtts.FishAudioFilledButton
 import io.legado.app.ui.widget.components.CastFieldSpec
 import io.legado.app.ui.widget.components.CastFieldStack
 import io.legado.app.ui.widget.components.CastOption
@@ -141,6 +143,7 @@ fun CastRoleEditorPanel(
     item: VoiceCastingItemUi,
     onSaved: () -> Unit,
     onCancel: () -> Unit,
+    onBrowseFishVoice: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -148,12 +151,20 @@ fun CastRoleEditorPanel(
         value = withContext(Dispatchers.IO) { BookCastStore.editBundle(bookUrl) }
     }
     val data = bundle ?: return
-    var name by remember(item.subjectId) { mutableStateOf(item.name) }
-    var pool by remember(item.subjectId) { mutableStateOf(item.poolLabel) }
-    var voiceId by remember(item.subjectId) { mutableStateOf(item.voiceId) }
-    var voiceEffect by remember(item.subjectId) { mutableStateOf(item.voiceEffect) }
-    var voiceQuery by remember(item.subjectId) {
-        mutableStateOf(data.voices.firstOrNull { it.id == item.voiceId }?.displayName.orEmpty())
+    // 草稿 key 绑定最新 item：外部（Fish 在线音色选用并锁定）更新绑定后，
+    // 旧草稿必须跟着刷新，否则保存时会把刚写下的新锁覆盖回旧值。
+    var name by remember(item.subjectId, item.name) { mutableStateOf(item.name) }
+    var pool by remember(item.subjectId, item.poolLabel) { mutableStateOf(item.poolLabel) }
+    var voiceId by remember(item.subjectId, item.voiceId) { mutableStateOf(item.voiceId) }
+    var voiceEffect by remember(item.subjectId, item.voiceEffect) {
+        mutableStateOf(item.voiceEffect)
+    }
+    var voiceQuery by remember(item.subjectId, item.voiceId, item.voiceName) {
+        mutableStateOf(
+            data.voices.firstOrNull { it.id == item.voiceId }?.displayName
+                ?.takeIf(String::isNotBlank)
+                ?: item.voiceName
+        )
     }
     var expandedRow by remember(item.subjectId) { mutableStateOf<String?>(null) }
     val voiceOptions = remember(data.voices, pool) {
@@ -245,6 +256,14 @@ fun CastRoleEditorPanel(
             effect = voiceEffect,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (onBrowseFishVoice != null) {
+            FishAudioFilledButton(
+                onClick = onBrowseFishVoice,
+                text = stringResource(R.string.fish_tts_casting_entry),
+                icon = Icons.Default.GraphicEq,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -288,10 +307,15 @@ fun CastNarratorEditorPanel(
     voices: List<VoiceOptionUi>,
     onSave: (String) -> Unit,
     onCancel: () -> Unit,
+    onBrowseFishVoice: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    var voiceId by remember(item.subjectId) { mutableStateOf(item.voiceId) }
-    var voiceQuery by remember(item.subjectId) { mutableStateOf(item.voiceName) }
+    // 旁白音色绑定被外部更新（选用并锁定 Fish 在线音色）后刷新草稿，
+    // 防止旧草稿点保存时把新锁撤销。
+    var voiceId by remember(item.subjectId, item.voiceId) { mutableStateOf(item.voiceId) }
+    var voiceQuery by remember(item.subjectId, item.voiceId, item.voiceName) {
+        mutableStateOf(item.voiceName)
+    }
     var expandedRow by remember(item.subjectId) { mutableStateOf<String?>(null) }
     val defaultLabel = stringResource(R.string.cast_narrator_voice_default)
     val options = remember(voices, defaultLabel) {
@@ -334,6 +358,14 @@ fun CastNarratorEditorPanel(
             effect = "",
             modifier = Modifier.fillMaxWidth(),
         )
+        if (onBrowseFishVoice != null) {
+            FishAudioFilledButton(
+                onClick = onBrowseFishVoice,
+                text = stringResource(R.string.fish_tts_casting_entry),
+                icon = Icons.Default.GraphicEq,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),

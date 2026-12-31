@@ -52,9 +52,8 @@ data class ContentSplitPolicy(
 /**
  * 把使用者选择的划分方式与标点集合解析成实际切分策略。
  *
- * [ReadAloudContentSplitMode.Default] 就是「整段」：划分方式与多角色朗读是两个独立设置，
- * 开了多角色不该偷偷把句子切碎（用户口径：默认就是整段）。段内的台词边界由
- * `CastSpeechOverlay` 在整段之上切开，音色照样逐句换，但不制造句末停顿。
+ * [ReadAloudContentSplitMode.Default] 的语义是多角色朗读开启时按句末标点切分，
+ * 关闭时按整段切分，因此调用方应先用 [resolve] 把「默认」定下来再取策略。
  */
 object ContentSplitPolicies {
 
@@ -62,7 +61,7 @@ object ContentSplitPolicies {
     val Paragraph = forMode(ReadAloudContentSplitMode.Paragraph)
 
     /**
-     * 把「默认」定成具体划分方式。
+     * 把「默认」按多角色朗读开关定成具体划分方式。
      *
      * 建章节（`ReaderReadAloudChapter.create`）与取播放单元（`paragraphs(policy)`）必须用
      * 同一个结果：只在一侧解析会让章节切分与播放单元粒度不一致。
@@ -71,7 +70,7 @@ object ContentSplitPolicies {
         mode: ReadAloudContentSplitMode,
         useMultiSpeaker: Boolean,
     ): ReadAloudContentSplitMode =
-        if (mode == ReadAloudContentSplitMode.Default) {
+        if (mode == ReadAloudContentSplitMode.Default && !useMultiSpeaker) {
             ReadAloudContentSplitMode.Paragraph
         } else {
             mode
@@ -82,9 +81,9 @@ object ContentSplitPolicies {
         storedSymbols: Collection<String> = emptySet(),
     ): ContentSplitPolicy = when (mode) {
         ReadAloudContentSplitMode.Default -> ContentSplitPolicy(
-            mode = ReadAloudContentSplitMode.Paragraph,
-            symbols = emptySet(),
-            allowRoleSplits = false,
+            mode = mode,
+            symbols = ReadAloudSplitSymbol.sentenceEnds,
+            allowRoleSplits = true,
         )
 
         ReadAloudContentSplitMode.Symbols -> ContentSplitPolicy(
@@ -209,6 +208,11 @@ object ReadAloudContentSplitter {
         }
     }
 
+    /** 句末标点后的闭引号/右括弧必须跟着前一句走，不能孤立成行。 */
+    private val closingMarks = setOf(
+        '”', '’', '」', '』', '）', ')', '》', '】', ']', '〉', '］', '｝', '}', '〕', '〗',
+    )
+
     private fun splitAtSymbols(
         paragraph: ReadAloudSplitUnit,
         symbols: Set<Char>,
@@ -226,6 +230,7 @@ object ReadAloudContentSplitter {
             // 连续标点视为一个整体，切在同一单元末尾
             var end = index + 1
             while (end < text.length && text[end] in symbols) end++
+            while (end < text.length && text[end].closesPreviousUnit(text, end)) end++
             result += ReadAloudSplitUnit(
                 text = text.substring(start, end),
                 chapterPosition = paragraph.chapterPosition + start,
@@ -240,5 +245,18 @@ object ReadAloudContentSplitter {
             )
         }
         return result
+    }
+
+    /**
+     * 判断 [index] 处的字符是否属于前一句的收尾引号/括弧。
+     *
+     * 成对 directional 引号与右括弧直接按字符判定；ASCII 引号 `"`/`'` 既可开也可闭，
+     * 只有前面已有未闭合的同类引号时才算收尾，避免把 `他说。"你好"` 的开引号吸走。
+     */
+    private fun Char.closesPreviousUnit(text: String, index: Int): Boolean = when (this) {
+        in closingMarks -> true
+        '"' -> text.substring(0, index).count { it == '"' } % 2 == 1
+        '\'' -> text.substring(0, index).count { it == '\'' } % 2 == 1
+        else -> false
     }
 }

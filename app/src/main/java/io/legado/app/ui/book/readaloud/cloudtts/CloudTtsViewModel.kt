@@ -17,10 +17,14 @@ import io.legado.app.domain.gateway.HttpTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceCatalogType
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
+import io.legado.app.domain.model.readaloud.FishAudioConnectionState
+import io.legado.app.domain.model.readaloud.FishAudioConnectionStatusHolder
 import io.legado.app.domain.model.readaloud.HttpTtsCatalogDraft
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -56,7 +60,12 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toPersistentSet
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -95,6 +104,8 @@ class CloudTtsViewModel(
     private var httpEngines = emptyList<TtsEngineDescriptor>()
     private var bookUrl: String? = null
     private var bookEngineValue: String? = null
+    private var fishSaveJob: Job? = null
+    private var fishTestGeneration: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -165,8 +176,17 @@ class CloudTtsViewModel(
         voices = savedVoices
         // 列表本身已经滤掉排除项，这个数要从全量里数，用来决定要不要给「恢复」入口
         val excludedCount = voiceGateway.countExcludedVoices()
+        val fishEngineId = engines.firstOrNull {
+            it.provider == CloudTtsProviderType.FishAudio
+        }?.id
+        val fishVoiceIds = voices.filter { voice ->
+            voice.engineType == ReadAloudVoice.ENGINE_CLOUD &&
+                fishEngineId != null && voice.engineId == fishEngineId
+        }.mapTo(mutableSetOf()) { it.speakerId }
         _uiState.update { state ->
             state.copy(
+                fishAudio = syncFishAudioConfig(state.fishAudio),
+                fishAudioVoiceIds = fishVoiceIds.toPersistentSet(),
                 selectedVoiceIds = state.selectedVoiceIds.intersect(
                     voices.filter(::isRemovable).mapTo(mutableSetOf()) { it.id }
                 ).toPersistentSet(),
@@ -319,6 +339,12 @@ class CloudTtsViewModel(
             is CloudTtsIntent.PreviewVoice -> previewVoice(intent.id, intent.text)
             is CloudTtsIntent.SavePreviewText -> savePreviewText(intent.text)
             CloudTtsIntent.Save -> if (_uiState.value.engineEditor != null) saveEngine() else saveVoice()
+            is CloudTtsIntent.UpdateFishAudioApiKey -> updateFishAudioApiKey(intent.value)
+            is CloudTtsIntent.SelectFishAudioModel -> selectFishAudioModel(intent.model)
+            CloudTtsIntent.TestFishAudioConnection -> testFishAudioConnection()
+            CloudTtsIntent.OpenFishAudioVoiceBrowser -> openFishAudioVoiceBrowser()
+            is CloudTtsIntent.AddFishAudioVoice -> addFishAudioVoice(intent.descriptor)
+            CloudTtsIntent.MarkFishAudioKeyInvalid -> markFishAudioKeyInvalid()
             CloudTtsIntent.DismissError -> _uiState.update { it.copy(activeDialog = null) }
             CloudTtsIntent.CopyError -> copyError()
             is CloudTtsIntent.ReportError -> showError(intent.message)
@@ -480,6 +506,9 @@ class CloudTtsViewModel(
                         voice.locale,
                         voice.styles.toImmutableList(),
                         voice.roles.toImmutableList(),
+                        traitsJson = voice.traitsJson,
+                        sampleAudioUrl = voice.sampleAudioUrl,
+                        gender = voice.gender,
                     )
                 }
             } else {
@@ -542,23 +571,172 @@ class CloudTtsViewModel(
         toast(application.getString(R.string.cloud_tts_voice_saved))
     }
 
-    private fun testEngine() = viewModelScope.launch {
-        val engine = buildEngine() ?: return@launch
-        _uiState.update { it.copy(testing = true) }
-        runCatching {
-            val voice = synthesizer.fetchVoices(engine).firstOrNull()
-                ?: error(application.getString(R.string.cloud_tts_no_test_voice))
-            val file = File(application.cacheDir, "cloud_tts_preview/${engine.id.hashCode()}.audio")
-            val request = CloudTtsSynthesisRequest(
-                text = application.getString(R.string.cloud_tts_connection_test_text),
-                voiceId = voice.id,
-            )
-            check(synthesizer.synthesize(engine, request, file)) {
-                application.getString(R.string.cloud_tts_no_audio)
+    private fun testEngine() {
+        val engine = buildEngine() ?: return
+        launchEngineConnectionTest(engine)
+    }
+
+    private fun launchEngineConnectionTest(engine: CloudTtsEngine) {
+        if (_uiState.value.testing) return
+        val isFish = engine.provider == CloudTtsProviderType.FishAudio
+        val generation = if (isFish) fishTestGeneration + 1 else fishTestGeneration
+        val launch = _uiState.value.beginConnectionTest(engine, generation) ?: return
+        if (isFish) fishTestGeneration = generation
+        _uiState.value = launch.state
+        viewModelScope.launch {
+            try {
+                testEngineConnection(engine, launch.fishSnapshot)
+            } finally {
+                finishEngineConnectionTest()
             }
-        }.onSuccess { toast(application.getString(R.string.cloud_tts_connection_success)) }
-            .onFailure { if (it is CancellationException) throw it else showError(formatError(it)) }
-        _uiState.update { it.copy(testing = false) }
+        }
+    }
+
+    private fun finishEngineConnectionTest() {
+        _uiState.update { it.finishConnectionTest() }
+    }
+
+    private fun currentFishBaseUrl(fish: FishAudioQuickConfigUi, fallback: String = ""): String =
+        engines.firstOrNull {
+            it.provider == CloudTtsProviderType.FishAudio &&
+                (fish.engineId == null || it.id == fish.engineId)
+        }?.baseUrl ?: fallback
+
+    /**
+     * 引擎连接测试。Fish Audio 直接合成极短有效文本（不先拉 fetchVoices，也不强制音色），
+     * 并按 FishAudioException 分类给出可操作的中文提示；其余 7 家供应商逻辑保持原样。
+     */
+    private suspend fun testEngineConnection(
+        engine: CloudTtsEngine,
+        fishSnapshot: FishAudioConnectionTestSnapshot?,
+    ) {
+        val isFish = engine.provider == CloudTtsProviderType.FishAudio
+        runCatching {
+            val file = File(application.cacheDir, "cloud_tts_preview/${engine.id.hashCode()}.audio")
+            if (isFish) {
+                val request = CloudTtsSynthesisRequest(
+                    text = application.getString(R.string.fish_tts_connection_test_text),
+                    voiceId = "",
+                    format = "mp3",
+                )
+                check(synthesizer.synthesize(engine, request, file)) {
+                    application.getString(R.string.cloud_tts_no_audio)
+                }
+            } else {
+                val voice = synthesizer.fetchVoices(engine).firstOrNull()
+                    ?: error(application.getString(R.string.cloud_tts_no_test_voice))
+                val request = CloudTtsSynthesisRequest(
+                    text = application.getString(R.string.cloud_tts_connection_test_text),
+                    voiceId = voice.id,
+                )
+                check(synthesizer.synthesize(engine, request, file)) {
+                    application.getString(R.string.cloud_tts_no_audio)
+                }
+            }
+        }.onSuccess {
+            if (!isFish) {
+                toast(application.getString(R.string.cloud_tts_connection_success))
+                return@onSuccess
+            }
+            val snapshot = fishSnapshot ?: return@onSuccess
+            var applied = false
+            _uiState.update { state ->
+                val currentBaseUrl = currentFishBaseUrl(state.fishAudio, fallback = engine.baseUrl)
+                if (!state.fishAudio.isConnectionTestResultFresh(
+                        snapshot,
+                        fishTestGeneration,
+                        currentBaseUrl,
+                    )
+                ) {
+                    return@update state
+                }
+                applied = true
+                state.copy(
+                    fishAudio = state.fishAudio.applyConnectionTestResult(
+                        snapshot = snapshot,
+                        currentGeneration = fishTestGeneration,
+                        engine = engine,
+                        currentBaseUrl = currentBaseUrl,
+                        success = true,
+                    )
+                )
+            }
+            if (applied) {
+                FishAudioConnectionStatusHolder.record(
+                    engineId = engine.id,
+                    apiKey = engine.apiKey,
+                    model = engine.model,
+                    baseUrl = engine.baseUrl,
+                    state = FishAudioConnectionState.Verified,
+                )
+                toast(application.getString(R.string.cloud_tts_connection_success))
+            }
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
+            if (!isFish) {
+                showError(formatError(error))
+                return@onFailure
+            }
+            val snapshot = fishSnapshot ?: return@onFailure
+            val kind = fishAudioVoiceErrorKindOf(error)
+            val invalidKey = kind == FishAudioVoiceErrorKind.InvalidApiKey ||
+                kind == FishAudioVoiceErrorKind.PermissionDenied
+            var applied = false
+            _uiState.update { state ->
+                val currentBaseUrl = currentFishBaseUrl(state.fishAudio, fallback = engine.baseUrl)
+                if (!state.fishAudio.isConnectionTestResultFresh(
+                        snapshot,
+                        fishTestGeneration,
+                        currentBaseUrl,
+                    )
+                ) {
+                    return@update state
+                }
+                applied = true
+                state.copy(
+                    fishAudio = state.fishAudio.applyConnectionTestResult(
+                        snapshot = snapshot,
+                        currentGeneration = fishTestGeneration,
+                        engine = engine,
+                        currentBaseUrl = currentBaseUrl,
+                        success = false,
+                        invalidKey = invalidKey,
+                    )
+                )
+            }
+            if (applied) {
+                FishAudioConnectionStatusHolder.record(
+                    engineId = engine.id,
+                    apiKey = engine.apiKey,
+                    model = engine.model,
+                    baseUrl = engine.baseUrl,
+                    state = if (invalidKey) {
+                        FishAudioConnectionState.AuthError
+                    } else {
+                        FishAudioConnectionState.OtherError
+                    },
+                )
+                showError(application.getString(fishAudioErrorMessageRes(kind)))
+            }
+        }
+    }
+
+    override fun onCleared() {
+        fishSaveJob?.cancel()
+        val fish = _uiState.value.fishAudio
+        if (fish.dirty) {
+            // 600ms 防抖窗口内退出页面时用非取消 coroutine 兜底落盘，不留旧 Key/旧草稿。
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                withContext(NonCancellable) {
+                    persistFishAudioConfig(
+                        apiKeyInput = fish.apiKey,
+                        modelInput = fish.model,
+                        notifyError = false,
+                    )
+                }
+            }
+        }
+        super.onCleared()
     }
 
     private fun preview() {
@@ -702,25 +880,48 @@ class CloudTtsViewModel(
         val id = SpeechIdentity.voiceId(editor.engineType, editor.engineId, speakerId)
         val old = editor.editingVoiceId?.let { editingId -> voices.firstOrNull { it.id == editingId } }
             ?: voices.firstOrNull { it.id == id }
+        val discovered = _uiState.value.discoveredVoices.firstOrNull { it.id == editor.voiceId }
+        val oldCloudConfig = runCatching {
+            GSON.fromJson(
+                old?.traitsJson?.takeIf(String::isNotBlank).orEmpty(),
+                CloudTtsVoiceConfig::class.java,
+            )
+        }.getOrNull()
+        val discoveredConfig = runCatching {
+            GSON.fromJson(
+                discovered?.traitsJson?.takeIf(String::isNotBlank).orEmpty(),
+                CloudTtsVoiceConfig::class.java,
+            )
+        }.getOrNull()
+        val baseCloudConfig = mergeCloudTtsVoiceConfig(
+            base = oldCloudConfig ?: discoveredConfig ?: CloudTtsVoiceConfig(),
+            discovered = discoveredConfig,
+            discoveredGender = discovered?.gender.orEmpty(),
+            discoveredSampleAudioUrl = discovered?.sampleAudioUrl,
+        )
         return ReadAloudVoice(
             id = id,
             engineType = editor.engineType,
             engineId = editor.engineId,
             speakerId = speakerId.trim(),
             displayName = editor.voiceName.trim().ifBlank { engineName(editor.engineType, editor.engineId) },
-            traitsJson = request?.let { value -> GSON.toJson(CloudTtsVoiceConfig(
-                locale = value.locale,
-                style = value.style,
-                role = value.role,
-                instructions = value.instructions,
-                automaticEmotion = editor.automaticEmotion,
-                characterPersonality = editor.characterPersonality,
-                thoughtPerformance = editor.thoughtPerformance,
-                speed = value.speed,
-                pitch = value.pitch,
-                volume = value.volume,
-                format = value.format,
-            )) } ?: systemConfig?.let(GSON::toJson) ?: "{}",
+            traitsJson = request?.let { value ->
+                GSON.toJson(
+                    baseCloudConfig.copy(
+                        locale = value.locale,
+                        style = value.style,
+                        role = value.role,
+                        instructions = value.instructions,
+                        automaticEmotion = editor.automaticEmotion,
+                        characterPersonality = editor.characterPersonality,
+                        thoughtPerformance = editor.thoughtPerformance,
+                        speed = value.speed,
+                        pitch = value.pitch,
+                        volume = value.volume,
+                        format = value.format,
+                    )
+                )
+            } ?: systemConfig?.let(GSON::toJson) ?: "{}",
             emotionCatalogJson = GSON.toJson(
                 _uiState.value.discoveredVoices.firstOrNull { it.id == editor.voiceId }?.styles.orEmpty()
             ),
@@ -1155,7 +1356,12 @@ class CloudTtsViewModel(
 
     private fun deleteEngine(id: String) = viewModelScope.launch {
         voices.filter { it.engineId == id }.forEach { voiceGateway.deleteVoice(it) }
-        engines.firstOrNull { it.id == id }?.let { engineGateway.delete(it) }
+        engines.firstOrNull { it.id == id }?.let { engine ->
+            if (engine.provider == CloudTtsProviderType.FishAudio) {
+                FishAudioConnectionStatusHolder.clear()
+            }
+            engineGateway.delete(engine)
+        }
         if (isDefaultEngine(ReadAloudVoice.ENGINE_CLOUD, id)) {
             readAloudSettingsGateway.update { it.copy(ttsEngine = null) }
             ReadAloud.upReadAloudClass()
@@ -1283,6 +1489,231 @@ class CloudTtsViewModel(
         )
     }
 
+    private fun updateFishAudioApiKey(value: String) {
+        fishTestGeneration++
+        val previous = _uiState.value.fishAudio
+        if (value.trim() != previous.apiKey.trim() || value.isBlank()) {
+            FishAudioConnectionStatusHolder.clear()
+        }
+        _uiState.update { state ->
+            state.copy(fishAudio = state.fishAudio.withApiKey(value))
+        }
+        // 清空 Key 跳过 600ms 防抖立即落盘：否则期间退出页面，旧 Key 会从引擎表里复活。
+        scheduleFishAudioSave(delayMillis = fishAudioSaveDelayMillis(value))
+    }
+
+    private fun selectFishAudioModel(model: String) {
+        if (model !in CloudTtsFishAudio.ALLOWED_MODELS) return
+        fishTestGeneration++
+        if (model != _uiState.value.fishAudio.model) {
+            FishAudioConnectionStatusHolder.clear()
+        }
+        _uiState.update { state ->
+            state.copy(fishAudio = state.fishAudio.withModel(model))
+        }
+        scheduleFishAudioSave()
+    }
+
+    private fun scheduleFishAudioSave(
+        delayMillis: Long = fishAudioSaveDelayMillis(_uiState.value.fishAudio.apiKey),
+    ) {
+        fishSaveJob?.cancel()
+        fishSaveJob = viewModelScope.launch {
+            if (delayMillis > 0) delay(delayMillis)
+            val fish = _uiState.value.fishAudio
+            // 清空 Key 也必须落盘：否则重启后旧 Key 会从引擎表里复活。
+            persistFishAudioConfig(
+                apiKeyInput = fish.apiKey,
+                modelInput = fish.model,
+                notifyError = false,
+            )
+        }
+    }
+
+    private suspend fun persistFishAudioConfig(
+        apiKeyInput: String = _uiState.value.fishAudio.apiKey,
+        modelInput: String = _uiState.value.fishAudio.model,
+        notifyError: Boolean = false,
+        requireKey: Boolean = false,
+    ): CloudTtsEngine? {
+        val key = apiKeyInput.trim()
+        val missingRequiredKey = key.isBlank() && requireKey
+        if (missingRequiredKey && notifyError) {
+            toast(application.getString(R.string.fish_tts_api_key_required))
+        }
+        val model = modelInput.takeIf { it in CloudTtsFishAudio.ALLOWED_MODELS }
+            ?: CloudTtsFishAudio.FREE_MODEL
+        val fish = _uiState.value.fishAudio
+        val existing = engines.firstOrNull {
+            it.provider == CloudTtsProviderType.FishAudio &&
+                (fish.engineId == null || it.id == fish.engineId)
+        }
+        return try {
+            val engine = persistFishAudioEngineConfig(
+                engineGateway = engineGateway,
+                existing = existing,
+                current = fish,
+                apiKeyInput = key,
+                modelInput = model,
+            )
+            _uiState.update { state ->
+                val current = state.fishAudio
+                // 落库期间用户已改写草稿：保留新输入，绝不用旧被测 Key/模型回写覆盖。
+                if (current.apiKey.trim() != key || current.model != model) {
+                    return@update state.copy(
+                        fishAudio = current.copy(engineId = engine?.id ?: current.engineId),
+                    )
+                }
+                val fingerprint = fishAudioConfigFingerprint(
+                    key,
+                    model,
+                    engine?.baseUrl.orEmpty(),
+                )
+                val keepStatus = engine != null &&
+                    current.statusFingerprint == fingerprint &&
+                    (current.status == FishAudioQuickStatus.Connected ||
+                        current.status == FishAudioQuickStatus.InvalidKey)
+                val status = when {
+                    key.isBlank() -> FishAudioQuickStatus.NotConfigured
+                    keepStatus -> current.status
+                    else -> FishAudioQuickStatus.Configured
+                }
+                state.copy(
+                    fishAudio = current.copy(
+                        engineId = engine?.id ?: current.engineId,
+                        apiKey = key,
+                        model = model,
+                        status = status,
+                        statusFingerprint = if (keepStatus) fingerprint else null,
+                        dirty = false,
+                    )
+                )
+            }
+            if (missingRequiredKey) null else engine
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            if (notifyError) showError(formatError(error))
+            null
+        }
+    }
+
+    private fun testFishAudioConnection() = viewModelScope.launch {
+        if (_uiState.value.testing) return@launch
+        fishSaveJob?.cancel()
+        val fish = _uiState.value.fishAudio
+        if (fish.apiKey.isBlank()) {
+            persistFishAudioConfig(notifyError = true, requireKey = true)
+            return@launch
+        }
+        val generation = fishTestGeneration + 1
+        val launch = _uiState.value.beginFishConnectionTest(
+            baseUrl = currentFishBaseUrl(fish),
+            fishGeneration = generation,
+        ) ?: return@launch
+        fishTestGeneration = generation
+        _uiState.value = launch.state
+        try {
+            val engine = persistFishAudioConfig(notifyError = true, requireKey = true) ?: return@launch
+            testEngineConnection(engine, launch.fishSnapshot)
+        } finally {
+            finishEngineConnectionTest()
+        }
+    }
+
+    private fun openFishAudioVoiceBrowser() = viewModelScope.launch {
+        fishSaveJob?.cancel()
+        val engine = persistFishAudioConfig(notifyError = true, requireKey = true) ?: return@launch
+        _effects.tryEmit(CloudTtsEffect.ShowFishAudioVoiceBrowser(engine))
+    }
+
+    private fun markFishAudioKeyInvalid() {
+        val fish = _uiState.value.fishAudio
+        if (fish.apiKey.isBlank()) return
+        val engine = engines.firstOrNull {
+            it.provider == CloudTtsProviderType.FishAudio &&
+                (fish.engineId == null || it.id == fish.engineId)
+        }
+        val baseUrl = engine?.baseUrl.orEmpty()
+        _uiState.update { state ->
+            val current = state.fishAudio
+            state.copy(
+                fishAudio = current.copy(
+                    status = FishAudioQuickStatus.InvalidKey,
+                    statusFingerprint = fishAudioConfigFingerprint(
+                        current.apiKey,
+                        current.model,
+                        baseUrl,
+                    ),
+                )
+            )
+        }
+        FishAudioConnectionStatusHolder.record(
+            engineId = engine?.id ?: fish.engineId,
+            apiKey = fish.apiKey,
+            model = fish.model,
+            baseUrl = baseUrl,
+            state = FishAudioConnectionState.AuthError,
+        )
+    }
+
+    private fun syncFishAudioConfig(current: FishAudioQuickConfigUi): FishAudioQuickConfigUi {
+        if (current.dirty) return current
+        val engine = engines.firstOrNull { it.provider == CloudTtsProviderType.FishAudio }
+        return if (engine == null) {
+            if (current.engineId == null && current.apiKey.isBlank() &&
+                current.status == FishAudioQuickStatus.NotConfigured
+            ) {
+                current
+            } else {
+                current.copy(
+                    engineId = null,
+                    apiKey = "",
+                    model = CloudTtsFishAudio.FREE_MODEL,
+                    status = FishAudioQuickStatus.NotConfigured,
+                    statusFingerprint = null,
+                )
+            }
+        } else {
+            val model = engine.model.takeIf { it in CloudTtsFishAudio.ALLOWED_MODELS }
+                ?: CloudTtsFishAudio.FREE_MODEL
+            val fingerprint = fishAudioConfigFingerprint(engine.apiKey, model, engine.baseUrl)
+            val keepStatus = current.engineId == engine.id &&
+                current.statusFingerprint == fingerprint &&
+                (current.status == FishAudioQuickStatus.Connected ||
+                    current.status == FishAudioQuickStatus.InvalidKey)
+            current.copy(
+                engineId = engine.id,
+                apiKey = engine.apiKey,
+                model = model,
+                status = when {
+                    engine.apiKey.isBlank() -> FishAudioQuickStatus.NotConfigured
+                    keepStatus -> current.status
+                    else -> FishAudioQuickStatus.Configured
+                },
+                statusFingerprint = if (keepStatus) fingerprint else null,
+            )
+        }
+    }
+
+    private fun addFishAudioVoice(descriptor: CloudTtsVoiceDescriptor) = viewModelScope.launch {
+        fishSaveJob?.cancel()
+        val engine = persistFishAudioConfig(notifyError = true, requireKey = true) ?: return@launch
+        runCatching {
+            val voiceId = SpeechIdentity.voiceId(ReadAloudVoice.ENGINE_CLOUD, engine.id, descriptor.id)
+            val existing = voices.firstOrNull { it.id == voiceId } ?: voiceGateway.getVoice(voiceId)
+            voiceGateway.upsertVoice(buildFishAudioReadAloudVoice(engine.id, descriptor, existing))
+        }.onSuccess {
+            _uiState.update { state ->
+                state.copy(fishAudioVoiceIds = (state.fishAudioVoiceIds + descriptor.id).toPersistentSet())
+            }
+            toast(application.getString(R.string.fish_tts_voice_added_toast))
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
+            showError(formatError(error))
+        }
+    }
+
     private fun toast(message: String) { _effects.tryEmit(CloudTtsEffect.ShowToast(message)) }    private fun showError(message: String) { _uiState.update { it.copy(activeDialog = CloudTtsDialog.Error(message)) } }
     private fun copyError() {
         val message = (_uiState.value.activeDialog as? CloudTtsDialog.Error)?.message ?: return
@@ -1303,6 +1734,82 @@ class CloudTtsViewModel(
             append("\n\n").append(it.joinToString("\nCaused by: "))
         }
     }
+}
+
+/**
+ * 合并云 TTS 音色画像：新发现 descriptor 的画像字段优先（非空且非 unknown），
+ * 缺失时才回退到旧画像；非画像字段（locale/instructions/速度等）保留旧值，交由编辑器覆盖。
+ */
+internal fun mergeCloudTtsVoiceConfig(
+    base: CloudTtsVoiceConfig,
+    discovered: CloudTtsVoiceConfig?,
+    discoveredGender: String = "",
+    discoveredSampleAudioUrl: String? = null,
+): CloudTtsVoiceConfig {
+    fun known(value: String?): String? =
+        value?.takeIf { it.isNotBlank() && it != "unknown" }
+    val gender = known(discovered?.voiceGender)
+        ?: known(discoveredGender)
+        ?: base.voiceGender
+    val ageBand = known(discovered?.ageBand) ?: base.ageBand
+    val timbreTags = discovered?.timbreTags
+        ?.filter(String::isNotBlank)
+        ?.takeIf { it.isNotEmpty() }
+        ?: base.timbreTags
+    val narratorScore = discovered?.narratorScore?.takeIf { it > 0 } ?: base.narratorScore
+    val sampleAudioUrl = discovered?.sampleAudioUrl?.takeIf(String::isNotBlank)
+        ?: discoveredSampleAudioUrl?.takeIf(String::isNotBlank)
+        ?: base.sampleAudioUrl
+    return base.copy(
+        voiceGender = gender,
+        ageBand = ageBand,
+        timbreTags = timbreTags,
+        narratorScore = narratorScore,
+        sampleAudioUrl = sampleAudioUrl,
+    )
+}
+
+private const val FISH_AUDIO_SAVE_DEBOUNCE_MILLIS = 600L
+
+/** 空 Key 跳过防抖立即写入，其余输入保持 600ms 防抖。 */
+internal fun fishAudioSaveDelayMillis(apiKeyInput: String): Long =
+    if (apiKeyInput.isBlank()) 0L else FISH_AUDIO_SAVE_DEBOUNCE_MILLIS
+
+/**
+ * 把 Fish 快捷配置写入引擎表。
+ *
+ * 显式允许空 [apiKeyInput]：用户清空 Key 时要把空串真正写回引擎，不能因 blank 提前返回，
+ * 否则重启后旧 Key 会复活；仅当从未建过 Fish 引擎且 Key 为空时无事可做。
+ */
+internal suspend fun persistFishAudioEngineConfig(
+    engineGateway: CloudTtsEngineGateway,
+    existing: CloudTtsEngine?,
+    current: FishAudioQuickConfigUi,
+    apiKeyInput: String,
+    modelInput: String,
+    now: Long = System.currentTimeMillis(),
+): CloudTtsEngine? {
+    val key = apiKeyInput.trim()
+    if (existing == null && key.isBlank()) return null
+    val model = modelInput.takeIf { it in CloudTtsFishAudio.ALLOWED_MODELS }
+        ?: CloudTtsFishAudio.FREE_MODEL
+    val engine = CloudTtsEngine(
+        id = existing?.id ?: current.engineId ?: Uuid.random().toString(),
+        name = existing?.name?.takeIf(String::isNotBlank) ?: "Fish Audio",
+        provider = CloudTtsProviderType.FishAudio,
+        baseUrl = existing?.baseUrl.orEmpty(),
+        apiKey = key,
+        secretKey = existing?.secretKey.orEmpty(),
+        region = existing?.region.orEmpty(),
+        appId = existing?.appId.orEmpty(),
+        model = model,
+        optionsJson = existing?.optionsJson ?: "{}",
+        enabled = existing?.enabled ?: true,
+        createdAt = existing?.createdAt ?: now,
+        updatedAt = now,
+    )
+    if (existing != engine) engineGateway.upsert(engine)
+    return engine
 }
 
 private fun String.isHttpTtsImportUri(): Boolean {

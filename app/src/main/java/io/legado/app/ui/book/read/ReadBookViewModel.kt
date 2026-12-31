@@ -1394,6 +1394,8 @@ class ReadBookViewModel(
             is ReadBookIntent.SetSpeechAnalysisReasoningLevel -> readAloudDelegate.setSpeechAnalysisReasoningLevel(intent.value)
             is ReadBookIntent.SetUseMultiSpeaker ->
                 readAloudDelegate.setUseMultiSpeaker(intent.value)
+            is ReadBookIntent.SetEnableSpeechEmotion ->
+                readAloudDelegate.setEnableSpeechEmotion(intent.value)
             is ReadBookIntent.SetMultiRoleCast -> readAloudDelegate.setMultiRoleCast(intent.value)
             is ReadBookIntent.SetBgmAssign -> readAloudDelegate.setBgmAssign(intent.value)
             is ReadBookIntent.SetReadChapterTitle -> readAloudDelegate.setReadChapterTitle(intent.value)
@@ -1411,9 +1413,13 @@ class ReadBookViewModel(
                 readAloudDelegate.setDefaultInterface(intent.value)
             is ReadBookIntent.OpenSystemTtsSettings -> readAloudDelegate.openSystemTtsSettings()
             is ReadBookIntent.ClearTtsCache -> readAloudDelegate.clearTtsCache()
-            ReadBookIntent.OpenTtsEnginesAndVoices -> readAloudDelegate.openTtsEnginesAndVoices()
+            is ReadBookIntent.OpenTtsEnginesAndVoices ->
+                readAloudDelegate.openTtsEnginesAndVoices(intent.initialTab)
             ReadBookIntent.OpenTtsCache -> readAloudDelegate.openTtsCache()
             ReadBookIntent.OpenBookVoiceCasting -> readAloudDelegate.openBookVoiceCasting()
+            ReadBookIntent.OpenChapterSpeechPreview ->
+                readAloudDelegate.openChapterSpeechPreview()
+            ReadBookIntent.OpenAiSettings -> readAloudDelegate.openAiSettings()
             is ReadBookIntent.OpenReadAloudSubPage ->
                 readAloudDelegate.openReadAloudSubPage(intent.page)
             ReadBookIntent.OpenReadAloudPlayer -> readAloudDelegate.openPlayer()

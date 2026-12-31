@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_aloud_degrade_ai_failed">AI analysis is temporarily unavailable; reading with basic rules</string>
+    <string name="read_aloud_degrade_ai_timeout">AI analysis timed out; reading with basic rules</string>
+    <string name="read_aloud_degrade_ai_not_configured">No AI analysis model configured; reading with basic rules</string>
+    <string name="read_aloud_degrade_ai_with_detail">%1$s (%2$s)</string>
+    <string name="read_aloud_degrade_voice_fallback">Some character voices are unavailable; using fallback voices: %1$s</string>
+    <string name="read_aloud_degrade_voice_fallback_plain">Some character voices are unavailable; using fallback voices</string>
+    <string name="read_aloud_degrade_name_separator">, </string>
+    <string name="read_aloud_degrade_check_settings">Check settings</string>
+    <string name="read_aloud_degrade_change_voice">Change</string>
+    <string name="read_aloud_degrade_dismiss">Dismiss hint</string>
+    <string name="read_aloud_speaker_capsule_action">View speech lines</string>
+    <string name="read_aloud_speaker_capsule_cd">Current speaker %1$s, voice %2$s. Tap to view speech lines.</string>
+    <string name="read_aloud_speaker_character">Character</string>
+    <string name="read_aloud_speaker_thought">Inner voice</string>
+    <string name="read_aloud_speaker_unknown">Unknown speaker</string>
+    <string name="read_aloud_emotion_neutral">Plain</string>
+    <string name="read_aloud_emotion_cheerful">Cheerful</string>
+    <string name="read_aloud_emotion_sad">Sad</string>
+    <string name="read_aloud_emotion_angry">Angry</string>
+    <string name="read_aloud_emotion_fearful">Fearful</string>
+    <string name="read_aloud_emotion_surprised">Surprised</string>
+    <string name="read_aloud_emotion_disgusted">Disgusted</string>
+    <string name="read_aloud_emotion_whispering">Whispering</string>
+    <string name="read_aloud_emotion_calm">Calm</string>
+</resources>

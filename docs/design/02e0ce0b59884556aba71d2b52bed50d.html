@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport"/>
+<title>台词预览与纠错 - BookReader</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#4C662B",
+            "background-light": "#f7f7f6",
+            "background-dark": "#191d15",
+          },
+          fontFamily: {
+            "display": ["Public Sans", "Inter", "sans-serif"]
+          },
+          borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
+        },
+      },
+    }
+  </script>
+<style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #F9FAEF;
+      color: #1A1C16;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+    }
+    .icon-filled {
+      font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+</head>
+<body class="min-h-screen flex justify-center bg-background-light text-stone-900">
+<div class="w-full max-w-md min-h-screen flex flex-col bg-[#F9FAEF]">
+<!-- 1. TopAppBar -->
+<header class="sticky top-0 z-20 bg-[#F9FAEF] px-4 py-3 flex items-center justify-between">
+<div class="flex items-center gap-3 min-w-0">
+<button aria-label="返回" class="w-12 h-12 -ml-2 rounded-full flex items-center justify-center text-stone-800 hover:bg-stone-200/60 active:scale-95 transition-all duration-200 min-w-[48px] min-h-[48px]" type="button">
+<span class="material-symbols-outlined" data-icon="arrow_back">arrow_back</span>
+</button>
+<div class="min-w-0">
+<h1 class="text-xl font-semibold text-stone-900 leading-tight truncate">台词预览与纠错</h1>
+<p class="text-xs font-medium text-stone-600 truncate mt-0.5">第四十二章 暗潮涌动</p>
+</div>
+</div>
+<button aria-label="AI 重新分析" class="w-12 h-12 -mr-2 rounded-full flex items-center justify-center text-primary hover:bg-primary/10 active:scale-95 transition-all duration-200 min-w-[48px] min-h-[48px]" title="AI 重新分析" type="button">
+<span class="material-symbols-outlined" data-icon="auto_awesome">auto_awesome</span>
+</button>
+</header>
+<!-- 2. Horizontal Scrolling FilterChip Bar -->
+<div class="px-4 py-2">
+<div aria-label="台词筛选" class="flex items-center gap-2 overflow-x-auto no-scrollbar" role="tablist">
+<button aria-selected="true" class="filter-chip shrink-0 h-9 px-3.5 rounded-lg bg-[#CDEDA3] text-[#354E16] text-xs font-medium flex items-center gap-1.5 transition-all active:scale-95" role="tab" type="button">
+<span class="material-symbols-outlined text-base" data-icon="check">check</span>
+<span>全部 (28)</span>
+</button>
+<button aria-selected="false" class="filter-chip shrink-0 h-9 px-3.5 rounded-lg bg-[#EEEFE3] text-stone-700 border border-[#C5C8BA] text-xs font-medium flex items-center gap-1.5 hover:bg-[#E8E9DE] transition-all active:scale-95" role="tab" type="button">
+<span>AI 推断 (9)</span>
+</button>
+<button aria-selected="false" class="filter-chip shrink-0 h-9 px-3.5 rounded-lg bg-[#EEEFE3] text-stone-700 border border-[#C5C8BA] text-xs font-medium flex items-center gap-1.5 hover:bg-[#E8E9DE] transition-all active:scale-95" role="tab" type="button">
+<span>待确认 (2)</span>
+</button>
+<button aria-selected="false" class="filter-chip shrink-0 h-9 px-3.5 rounded-lg bg-[#EEEFE3] text-stone-700 border border-[#C5C8BA] text-xs font-medium flex items-center gap-1.5 hover:bg-[#E8E9DE] transition-all active:scale-95" role="tab" type="button">
+<span>已锁定 (4)</span>
+</button>
+</div>
+</div>
+<!-- 3. Non-blocking Status Banner -->
+<div class="px-4 pt-1 pb-2">
+<div class="rounded-xl bg-amber-50 border border-amber-200/80 px-3.5 py-2.5 flex flex-col">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-amber-700 text-lg shrink-0" data-icon="warning">warning</span>
+<p class="text-xs font-medium text-amber-900 leading-relaxed">AI 分析暂时不可用，当前按基础规则朗读</p>
+</div>
+<div class="flex justify-end items-center gap-4 mt-1.5">
+<button class="px-2 py-1 rounded-md text-xs font-semibold text-amber-800 hover:bg-amber-100 active:scale-95 transition-all min-h-[44px] inline-flex items-center" type="button">重试</button>
+<button class="px-2 py-1 rounded-md text-xs font-semibold text-amber-800 hover:bg-amber-100 active:scale-95 transition-all min-h-[44px] inline-flex items-center" type="button">检查设置</button>
+</div>
+</div>
+</div>
+<!-- 4. Vertical Scrolling Dialogue Segment List -->
+<main class="flex-1 px-4 pt-1 pb-6 flex flex-col gap-3">
+<!-- 片段 1（旁白片段） -->
+<article class="rounded-lg bg-[#F3F4E9] border border-[#C5C8BA]/60 p-4 flex items-center justify-between gap-3">
+<div class="min-w-0 flex-1">
+<div class="flex flex-wrap items-center gap-1.5 mb-2">
+<span class="px-2 py-0.5 rounded-md bg-[#E2E3D8] text-stone-700 text-[11px] font-medium">旁白</span>
+<span class="text-xs font-medium text-[#44483D]">沉稳男声·青松</span>
+<span class="text-[11px] text-[#44483D]">· 规则</span>
+</div>
+<p class="text-sm text-stone-800 leading-relaxed line-clamp-2">
+            夜风穿过空荡的长廊，吹得窗棂微微作响，远处隐约传来几声犬吠。
+          </p>
+</div>
+<button aria-label="试听旁白" class="play-btn w-12 h-12 shrink-0 rounded-full bg-[#E8E9DE] text-stone-800 flex items-center justify-center hover:bg-[#DCE7C8] active:scale-95 transition-all min-w-[48px] min-h-[48px]" type="button">
+<span class="material-symbols-outlined icon-filled" data-icon="play_arrow">play_arrow</span>
+</button>
+</article>
+<!-- 片段 2（角色对白片段 1，正在试听态） -->
+<article class="rounded-lg bg-white border-2 border-primary p-4 flex items-center justify-between gap-3">
+<div class="min-w-0 flex-1">
+<div class="flex flex-wrap items-center gap-1.5 mb-2">
+<span class="px-2 py-0.5 rounded-md bg-[#BCECE7] text-[#1F4E4B] text-[11px] font-semibold">林墨</span>
+<span class="text-xs font-medium text-[#44483D]">清朗少年音</span>
+<span class="px-1.5 py-0.5 rounded bg-[#DCE7C8] text-[#354E16] text-[11px] font-medium">低语</span>
+<span class="text-[11px] text-[#44483D]">· AI</span>
+</div>
+<p class="text-sm text-stone-900 font-medium leading-relaxed line-clamp-2">
+            “别出声，有人正往这边走来，我们先退到屏风后面。”
+          </p>
+</div>
+<button aria-label="暂停试听" class="play-btn w-12 h-12 shrink-0 rounded-full bg-primary text-white flex items-center justify-center hover:opacity-90 active:scale-95 transition-all min-w-[48px] min-h-[48px]" type="button">
+<span class="material-symbols-outlined icon-filled" data-icon="pause">pause</span>
+</button>
+</article>
+<!-- 片段 3（心理活动片段） -->
+<article class="rounded-lg bg-[#EEEFE3] border border-[#C5C8BA] p-4 flex items-center justify-between gap-3">
+<div class="min-w-0 flex-1">
+<div class="flex flex-wrap items-center gap-1.5 mb-2">
+<span class="px-2 py-0.5 rounded-md bg-[#DCE7C8] text-[#354E16] text-[11px] font-semibold">苏晚 · 心声</span>
+<span class="text-xs font-medium text-[#44483D]">温柔女声·知夏</span>
+<span class="px-1.5 py-0.5 rounded bg-stone-200/80 text-stone-700 text-[11px] font-medium">紧张</span>
+<span class="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#44483D]">
+<span class="material-symbols-outlined text-[13px]" data-icon="lock">lock</span>
+              已锁定
+            </span>
+</div>
+<p class="text-sm text-stone-800 leading-relaxed line-clamp-2">
+            他的手心竟然这么凉，难道刚才在巷口遇见的黑衣人真的盯上我们了？
+          </p>
+</div>
+<button aria-label="试听心声" class="play-btn w-12 h-12 shrink-0 rounded-full bg-[#E2E3D8] text-stone-800 flex items-center justify-center hover:bg-[#DCE7C8] active:scale-95 transition-all min-w-[48px] min-h-[48px]" type="button">
+<span class="material-symbols-outlined icon-filled" data-icon="play_arrow">play_arrow</span>
+</button>
+</article>
+<!-- 片段 4（待确认片段） -->
+<article class="rounded-lg bg-amber-50/90 border border-amber-300 p-4 flex items-center justify-between gap-3 cursor-pointer hover:bg-amber-50 transition-colors">
+<div class="min-w-0 flex-1">
+<div class="flex flex-wrap items-center gap-1.5 mb-2">
+<span class="px-2 py-0.5 rounded-md bg-amber-200/80 text-amber-950 text-[11px] font-semibold">待确认角色</span>
+<span class="text-xs font-medium text-amber-800">点击指定说话人</span>
+<span class="text-[11px] text-[#44483D]">· AI</span>
+</div>
+<p class="text-sm text-stone-900 font-medium leading-relaxed truncate">
+            “别回头，快走！”
+          </p>
+</div>
+<button aria-label="试听待确认台词" class="play-btn w-12 h-12 shrink-0 rounded-full bg-amber-200/70 text-amber-950 flex items-center justify-center hover:bg-amber-200 active:scale-95 transition-all min-w-[48px] min-h-[48px]" type="button">
+<span class="material-symbols-outlined icon-filled" data-icon="play_arrow">play_arrow</span>
+</button>
+</article>
+<!-- 片段 5（角色对白片段 2） -->
+<article class="rounded-lg bg-[#F3F4E9] border border-[#C5C8BA] p-4 flex items-center justify-between gap-3">
+<div class="min-w-0 flex-1">
+<div class="flex flex-wrap items-center gap-1.5 mb-2">
+<span class="px-2 py-0.5 rounded-md bg-[#E1E4D5] text-stone-900 text-[11px] font-semibold">陈老爷子</span>
+<span class="text-xs font-medium text-[#44483D]">沧桑长者</span>
+<span class="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[11px] font-medium">愤怒</span>
+<span class="text-[11px] text-[#44483D]">· AI</span>
+</div>
+<p class="text-sm text-stone-800 leading-relaxed line-clamp-2">
+            “混账东西！陈家的祖业岂能毁在你们这群不肖子孙手里！”
+          </p>
+</div>
+<button aria-label="试听对白" class="play-btn w-12 h-12 shrink-0 rounded-full bg-[#E8E9DE] text-stone-800 flex items-center justify-center hover:bg-[#DCE7C8] active:scale-95 transition-all min-w-[48px] min-h-[48px]" type="button">
+<span class="material-symbols-outlined icon-filled" data-icon="play_arrow">play_arrow</span>
+</button>
+</article>
+</main>
+</div>
+<script>
+    // Lightweight interactive toggle for audition play/pause buttons
+    document.querySelectorAll('.play-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const icon = btn.querySelector('.material-symbols-outlined');
+        const isPlaying = icon.textContent.trim() === 'pause';
+
+        // Reset all buttons
+        document.querySelectorAll('.play-btn').forEach(otherBtn => {
+          const otherIcon = otherBtn.querySelector('.material-symbols-outlined');
+          otherIcon.textContent = 'play_arrow';
+          otherBtn.classList.remove('bg-primary', 'text-white');
+          otherBtn.classList.add('bg-[#E8E9DE]', 'text-stone-800');
+        });
+
+        if (!isPlaying) {
+          icon.textContent = 'pause';
+          btn.classList.remove('bg-[#E8E9DE]', 'text-stone-800');
+          btn.classList.add('bg-primary', 'text-white');
+        }
+      });
+    });
+
+    // Lightweight interactive toggle for filter chips
+    document.querySelectorAll('.filter-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        document.querySelectorAll('.filter-chip').forEach(c => {
+          c.setAttribute('aria-selected', 'false');
+          c.classList.remove('bg-[#CDEDA3]', 'text-[#354E16]');
+          c.classList.add('bg-[#EEEFE3]', 'text-stone-700', 'border', 'border-[#C5C8BA]');
+          const checkIcon = c.querySelector('[data-icon="check"]');
+          if (checkIcon) checkIcon.remove();
+        });
+
+        chip.setAttribute('aria-selected', 'true');
+        chip.classList.remove('bg-[#EEEFE3]', 'text-stone-700', 'border', 'border-[#C5C8BA]');
+        chip.classList.add('bg-[#CDEDA3]', 'text-[#354E16]');
+        const check = document.createElement('span');
+        check.className = 'material-symbols-outlined text-base';
+        check.setAttribute('data-icon', 'check');
+        check.textContent = 'check';
+        chip.prepend(check);
+      });
+    });
+  </script>
+</body></html>

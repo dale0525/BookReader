@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_aloud_ai_section_title">AI 多角色朗读</string>
+    <string name="read_aloud_ai_master_title">AI 多角色朗读</string>
+    <string name="read_aloud_ai_master_summary">自动区分旁白与角色对话，按人设匹配专属音色</string>
+    <string name="read_aloud_ai_emotion_title">情绪语气演绎</string>
+    <string name="read_aloud_ai_emotion_summary">根据上下文自动表现低语、愤怒、轻笑等语气，可随时关闭回平实朗读</string>
+
+    <string name="read_aloud_ai_readiness_title">AI 朗读准备度</string>
+    <string name="read_aloud_ai_fish_title">Fish Audio 语音引擎</string>
+    <string name="read_aloud_ai_fish_ready">已就绪 · %1$s</string>
+    <string name="read_aloud_ai_fish_not_ready">未配置 · 需要 API Key 与模型</string>
+    <string name="read_aloud_ai_fish_invalid_key">密钥无效 · 去检查</string>
+    <string name="read_aloud_ai_narrator_title">默认旁白音色</string>
+    <string name="read_aloud_ai_narrator_not_selected">未选择 · 使用默认引擎朗读</string>
+    <string name="read_aloud_ai_model_title">AI 分析模型</string>
+    <string name="read_aloud_ai_model_not_configured">未配置 · 当前按基础规则朗读（可选）</string>
+    <string name="read_aloud_ai_action_configure">去配置</string>
+    <string name="read_aloud_ai_action_manage">管理</string>
+    <string name="read_aloud_ai_action_select_voice">去选音色</string>
+    <string name="read_aloud_ai_action_change">更换</string>
+    <string name="read_aloud_ai_cd_configure_fish">配置 Fish Audio 语音引擎</string>
+    <string name="read_aloud_ai_cd_configure_narrator">选择默认旁白音色</string>
+    <string name="read_aloud_ai_cd_configure_model">配置 AI 分析模型</string>
+
+    <string name="read_aloud_ai_quick_casting_title">角色配音表</string>
+    <string name="read_aloud_ai_quick_casting_summary">查看本书角色、替换与锁定音色</string>
+    <string name="read_aloud_ai_quick_preview_title">本章台词纠错</string>
+    <string name="read_aloud_ai_quick_preview_summary">预览本章台词并修正说话人或情绪</string>
+</resources>

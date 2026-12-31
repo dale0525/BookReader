@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>云语音引擎 - BookReader</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Public+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#4C662B",
+            "background-light": "#f7f7f6",
+            "background-dark": "#191d15",
+          },
+          fontFamily: {
+            "display": ["Public Sans"]
+          },
+          borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
+        },
+      },
+    }
+  </script>
+<style>
+    :root {
+      --m3-surface: #F9FAEF;
+      --m3-on-surface: #1A1C16;
+      --m3-surface-container-lowest: #FFFFFF;
+      --m3-surface-container-low: #F3F4E9;
+      --m3-surface-container: #EEEFE3;
+      --m3-surface-container-high: #E8E9DE;
+      --m3-on-surface-variant: #44483D;
+      --m3-primary: #4C662B;
+      --m3-on-primary: #FFFFFF;
+      --m3-primary-container: #CDEDA3;
+      --m3-on-primary-container: #354E16;
+      --m3-secondary-container: #DCE7C8;
+      --m3-on-secondary-container: #18200D;
+      --m3-outline: #75796C;
+      --m3-outline-variant: #C5C8BA;
+    }
+
+    body {
+      font-family: 'Inter', 'Public Sans', system-ui, -apple-system, sans-serif;
+      background-color: var(--m3-surface);
+      color: var(--m3-on-surface);
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .bg-surface { background-color: var(--m3-surface); }
+    .bg-surface-container-lowest { background-color: var(--m3-surface-container-lowest); }
+    .bg-surface-container-low { background-color: var(--m3-surface-container-low); }
+    .bg-surface-container { background-color: var(--m3-surface-container); }
+    .bg-surface-container-high { background-color: var(--m3-surface-container-high); }
+    .text-on-surface { color: var(--m3-on-surface); }
+    .text-on-surface-variant { color: var(--m3-on-surface-variant); }
+    .bg-primary-container { background-color: var(--m3-primary-container); }
+    .text-on-primary-container { color: var(--m3-on-primary-container); }
+    .text-on-primary { color: var(--m3-on-primary); }
+    .bg-secondary-container { background-color: var(--m3-secondary-container); }
+    .text-on-secondary-container { color: var(--m3-on-secondary-container); }
+    .border-outline-variant { border-color: var(--m3-outline-variant); }
+    .border-outline { border-color: var(--m3-outline); }
+
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      user-select: none;
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface min-h-screen flex justify-center">
+<div class="w-full max-w-md min-h-screen bg-surface flex flex-col">
+<header class="sticky top-0 z-20 bg-surface-container-low flex items-center justify-between w-full px-4 h-16">
+<div class="flex items-center gap-2">
+<button aria-label="返回" class="w-12 h-12 -ml-2 rounded-full flex items-center justify-center text-on-surface hover:bg-surface-container active:scale-95 transition-all duration-150" type="button">
+<span class="material-symbols-outlined text-2xl">arrow_back</span>
+</button>
+<h1 class="font-display text-xl font-semibold text-on-surface tracking-tight">云语音引擎</h1>
+</div>
+<div class="w-10"></div>
+</header>
+<nav aria-label="语音引擎视图切换" class="bg-surface-container-low px-4 flex items-center">
+<button class="flex-1 h-12 flex flex-col items-center justify-center relative text-primary font-semibold text-sm transition-colors" type="button">
+<span>引擎配置</span>
+<span class="absolute bottom-0 w-16 h-[3px] bg-primary rounded-t-full"></span>
+</button>
+<button class="flex-1 h-12 flex flex-col items-center justify-center relative text-on-surface-variant font-medium text-sm hover:bg-surface-container/60 rounded-t-lg transition-colors" type="button">
+<span>音色池</span>
+</button>
+</nav>
+<main class="flex-1 px-4 py-4 space-y-3">
+<section aria-label="Fish Audio 配置" class="bg-surface-container-lowest border border-outline-variant rounded-lg p-4 space-y-4">
+<div class="flex items-start justify-between gap-3">
+<div>
+<h2 class="text-lg font-semibold text-on-surface leading-snug">Fish Audio</h2>
+<p class="text-xs text-on-surface-variant mt-0.5">S3-Pro 多角色与情绪演绎</p>
+</div>
+<span class="inline-flex items-center gap-1.5 bg-primary-container text-on-primary-container text-xs font-medium px-2.5 py-1 rounded-full shrink-0">
+<span class="w-1.5 h-1.5 rounded-full bg-primary"></span>
+            已连接
+          </span>
+</div>
+<div>
+<div class="relative">
+<label class="absolute -top-2 left-3 bg-surface-container-lowest px-1 text-xs font-medium text-primary z-10" for="fish-api-key">
+              API Key
+            </label>
+<div class="flex items-center border border-outline rounded-lg bg-surface-container-lowest focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all">
+<input class="w-full h-12 pl-3.5 pr-2 bg-transparent border-0 text-sm text-on-surface tracking-widest focus:ring-0" id="fish-api-key" readonly="" type="password" value="sk-fish-8f92a4c7e1b34d60"/>
+<button aria-label="切换密钥显示" class="w-12 h-12 flex items-center justify-center text-on-surface-variant hover:text-on-surface rounded-r-lg active:scale-95 transition-all" id="toggle-key-visibility" type="button">
+<span class="material-symbols-outlined text-xl" id="visibility-icon">visibility_off</span>
+</button>
+</div>
+</div>
+<p class="text-xs text-on-surface-variant mt-1.5 px-1">在 fish.audio 控制台获取，本地加密保存</p>
+</div>
+<div>
+<div class="text-sm font-semibold text-on-surface mb-2">合成模型</div>
+<div aria-label="选择合成模型" class="grid grid-cols-2 gap-2.5" role="radiogroup">
+<button aria-checked="true" class="model-option text-left p-3 rounded-lg border-2 border-primary bg-primary-container/35 transition-all active:scale-95" data-model="s3-pro-free" role="radio" type="button">
+<div class="flex items-center justify-between gap-1 flex-wrap">
+<span class="text-sm font-semibold text-on-surface">s3-pro-free</span>
+<span class="bg-primary text-on-primary text-[11px] font-medium px-1.5 py-0.5 rounded">免费推荐</span>
+</div>
+<p class="text-xs text-on-surface-variant mt-1.5 leading-snug">免费额度 · 本地变速</p>
+</button>
+<button aria-checked="false" class="model-option text-left p-3 rounded-lg border border-outline-variant bg-surface-container-low hover:bg-surface-container transition-all active:scale-95" data-model="s3-pro" role="radio" type="button">
+<div class="flex items-center justify-between gap-1">
+<span class="text-sm font-semibold text-on-surface">s3-pro</span>
+</div>
+<p class="text-xs text-on-surface-variant mt-1.5 leading-snug">付费高 SLA</p>
+</button>
+</div>
+<p class="text-xs text-on-surface-variant mt-2 px-0.5">切换至 s3-pro 将按 Fish Audio 账户余额计费</p>
+</div>
+<div class="bg-surface-container-low rounded-lg px-3 py-2.5 flex items-start gap-2">
+<span class="material-symbols-outlined text-on-surface-variant text-base mt-0.5 shrink-0">info</span>
+<p class="text-xs text-on-surface-variant leading-relaxed">
+            使用免费模型时，朗读文本将经 Fish 服务器合成，不承诺用完即焚
+          </p>
+</div>
+<div class="flex items-center gap-3 pt-1">
+<button class="flex-1 h-12 rounded-full bg-secondary-container text-on-secondary-container text-sm font-medium flex items-center justify-center gap-1.5 hover:opacity-90 active:scale-95 transition-all duration-150" id="test-connection-btn" type="button">
+<span class="material-symbols-outlined text-lg">wifi_tethering</span>
+<span id="test-btn-label">连接测试</span>
+</button>
+<button class="flex-1 h-12 rounded-full bg-primary text-on-primary text-sm font-medium flex items-center justify-center gap-1.5 hover:opacity-95 active:scale-95 transition-all duration-150" type="button">
+<span class="material-symbols-outlined text-lg">graphic_eq</span>
+<span>浏览在线音色</span>
+</button>
+</div>
+</section>
+<div class="space-y-2.5 pt-1">
+<button class="w-full bg-surface-container-low border border-outline-variant rounded-lg px-4 min-h-[56px] flex items-center justify-between hover:bg-surface-container active:scale-[0.99] transition-all" type="button">
+<div class="flex items-center gap-2 text-left">
+<span class="text-sm font-medium text-on-surface">微软 Azure TTS</span>
+<span class="text-xs text-on-surface-variant">· 未配置</span>
+</div>
+<span class="material-symbols-outlined text-on-surface-variant text-xl">expand_more</span>
+</button>
+<button class="w-full bg-surface-container-low border border-outline-variant rounded-lg px-4 min-h-[56px] flex items-center justify-between hover:bg-surface-container active:scale-[0.99] transition-all" type="button">
+<div class="flex items-center gap-2 text-left">
+<span class="text-sm font-medium text-on-surface">火山引擎 TTS</span>
+<span class="text-xs text-on-surface-variant">· 未配置</span>
+</div>
+<span class="material-symbols-outlined text-on-surface-variant text-xl">expand_more</span>
+</button>
+<button class="w-full bg-surface-container-low border border-outline-variant rounded-lg px-4 min-h-[56px] flex items-center justify-between hover:bg-surface-container active:scale-[0.99] transition-all" type="button">
+<div class="flex items-center gap-2 text-left">
+<span class="text-sm font-medium text-on-surface">阿里云智能语音</span>
+<span class="text-xs text-on-surface-variant">· 未配置</span>
+</div>
+<span class="material-symbols-outlined text-on-surface-variant text-xl">expand_more</span>
+</button>
+</div>
+</main>
+</div>
+<script>
+    const apiKeyInput = document.getElementById('fish-api-key');
+    const toggleBtn = document.getElementById('toggle-key-visibility');
+    const visibilityIcon = document.getElementById('visibility-icon');
+
+    toggleBtn.addEventListener('click', () => {
+      const isPassword = apiKeyInput.type === 'password';
+      apiKeyInput.type = isPassword ? 'text' : 'password';
+      apiKeyInput.classList.toggle('tracking-widest', !isPassword);
+      visibilityIcon.textContent = isPassword ? 'visibility' : 'visibility_off';
+    });
+
+    const modelOptions = document.querySelectorAll('.model-option');
+    modelOptions.forEach(option => {
+      option.addEventListener('click', () => {
+        modelOptions.forEach(btn => {
+          btn.setAttribute('aria-checked', 'false');
+          btn.classList.remove('border-2', 'border-primary', 'bg-primary-container/35');
+          btn.classList.add('border', 'border-outline-variant', 'bg-surface-container-low');
+        });
+        option.setAttribute('aria-checked', 'true');
+        option.classList.remove('border', 'border-outline-variant', 'bg-surface-container-low');
+        option.classList.add('border-2', 'border-primary', 'bg-primary-container/35');
+      });
+    });
+
+    const testBtn = document.getElementById('test-connection-btn');
+    const testLabel = document.getElementById('test-btn-label');
+    testBtn.addEventListener('click', () => {
+      const original = testLabel.textContent;
+      testLabel.textContent = '延迟 128ms · 正常';
+      setTimeout(() => {
+        testLabel.textContent = original;
+      }, 2000);
+    });
+  </script>
+</body></html>

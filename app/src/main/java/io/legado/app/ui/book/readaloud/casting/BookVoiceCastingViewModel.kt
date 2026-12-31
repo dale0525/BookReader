@@ -8,10 +8,14 @@ import io.legado.app.domain.gateway.BookKnowledgeGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.gateway.ReadStyleGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.help.readaloud.cast.BookCastStore
+import io.legado.app.help.readaloud.cast.CastVoicePicker
 import io.legado.app.help.readaloud.cast.VoicePoolStore
 import io.legado.app.ui.book.knowledge.deleteCharacterAvatar
+import io.legado.app.ui.book.readaloud.cloudtts.buildFishAudioReadAloudVoice
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +65,7 @@ class BookVoiceCastingViewModel(
             is BookVoiceCastingIntent.SetNarratorVoice -> setNarratorVoice(intent.voiceId)
             is BookVoiceCastingIntent.SaveCharacterOrder -> saveCharacterOrder(intent.characterIds)
             is BookVoiceCastingIntent.SetAvatar -> setAvatar(intent.characterId, intent.avatarUri)
+            is BookVoiceCastingIntent.AddAndLockFishAudioVoice -> addAndLockFishAudioVoice(intent)
         }
     }
 
@@ -282,6 +287,44 @@ class BookVoiceCastingViewModel(
         }
     }
 
+    /**
+     * 选用 Fish 在线音色：先落库音色池（按 [buildFishAudioReadAloudVoice] 完整合并 traitsJson 与
+     * sampleAudioUrl），再为目标角色/旁白写入 locked=true、source=user 的绑定。
+     */
+    private fun addAndLockFishAudioVoice(intent: BookVoiceCastingIntent.AddAndLockFishAudioVoice) {
+        val engineId = intent.engineId.takeIf(String::isNotBlank) ?: return
+        val subjectId = intent.subjectId.takeIf(String::isNotBlank) ?: return
+        val descriptor: CloudTtsVoiceDescriptor = intent.descriptor
+        if (descriptor.id.isBlank()) return
+        val currentProfiles = profiles
+        val currentRows = castRows
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    persistFishAudioVoiceAndLock(
+                        voiceGateway = voiceGateway,
+                        bookUrl = bookUrl,
+                        subjectType = intent.subjectType,
+                        subjectId = subjectId,
+                        engineId = engineId,
+                        descriptor = descriptor,
+                        profiles = currentProfiles,
+                        rowsById = currentRows,
+                    )
+                }
+                _effects.tryEmit(
+                    BookVoiceCastingEffect.ShowToast(
+                        appCtx.getString(R.string.fish_tts_voice_locked_toast)
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showSaveError(e)
+            }
+        }
+    }
+
     private fun showSaveError(error: Throwable) {
         _effects.tryEmit(
             BookVoiceCastingEffect.ShowToast(
@@ -289,6 +332,74 @@ class BookVoiceCastingViewModel(
             )
         )
     }
+}
+
+/**
+ * 选用 Fish 在线音色时把「写音色池」与「写绑定锁」放进同一个事务原子提交：
+ * 绑定失败就回滚音色，避免留下没人引用的孤儿音色。
+ */
+internal suspend fun persistFishAudioVoiceAndLock(
+    voiceGateway: ReadAloudVoiceGateway,
+    bookUrl: String,
+    subjectType: String,
+    subjectId: String,
+    engineId: String,
+    descriptor: CloudTtsVoiceDescriptor,
+    profiles: List<BookCharacterProfile>,
+    rowsById: Map<String, BookCastStore.BookCharacterRow>,
+    now: Long = System.currentTimeMillis(),
+): String = voiceGateway.withTransaction {
+    val voiceId = SpeechIdentity.voiceId(ReadAloudVoice.ENGINE_CLOUD, engineId, descriptor.id)
+    val existing = voiceGateway.getVoice(voiceId)
+    val voice = buildFishAudioReadAloudVoice(engineId, descriptor, existing, now)
+    voiceGateway.upsertVoice(voice)
+    fishAudioLockSubjectIds(subjectType, subjectId, profiles, rowsById).forEach { id ->
+        val existingBinding = voiceGateway.getBinding(bookUrl, subjectType, id)
+        voiceGateway.upsertBinding(
+            BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = subjectType,
+                subjectId = id,
+                voiceId = voice.id,
+                locked = true,
+                source = BookVoiceBinding.SOURCE_USER,
+                confidence = 1f,
+                createdAt = existingBinding?.createdAt ?: now,
+                updatedAt = now,
+            )
+        )
+    }
+    voice.id
+}
+
+/**
+ * 一次锁定要写哪些主体：角色卡拿到的 id 可能是配音角色行 id，也可能是人物档案 id，
+ * 两者不一致时按 [CastVoicePicker.resolveCanonicalProfile] 对齐并都写锁，绝不只查自己。
+ */
+internal fun fishAudioLockSubjectIds(
+    subjectType: String,
+    subjectId: String,
+    profiles: List<BookCharacterProfile>,
+    rowsById: Map<String, BookCastStore.BookCharacterRow>,
+): List<String> {
+    if (subjectType != BookVoiceBinding.SUBJECT_CHARACTER) {
+        return listOfNotNull(subjectId.takeIf(String::isNotBlank))
+    }
+    val row = rowsById[subjectId]
+    val profile = profiles.firstOrNull { it.id == subjectId }
+    val name = row?.name?.takeIf(String::isNotBlank) ?: profile?.name.orEmpty()
+    val canonical = CastVoicePicker.resolveCanonicalProfile(name, subjectId, profiles)
+    val ids = linkedSetOf(subjectId)
+    canonical?.id?.takeIf(String::isNotBlank)?.let(ids::add)
+    // 卡片主体是档案 id、角色行 id 又不同时，也把同名的唯一角色行一并锁住
+    if (name.isNotBlank()) {
+        val namedRows = rowsById.values.filter { it.name == name }
+        if (namedRows.size == 1) {
+            namedRows.single().id.takeIf(String::isNotBlank)?.let(ids::add)
+        }
+    }
+    row?.id?.takeIf(String::isNotBlank)?.let(ids::add)
+    return ids.filter(String::isNotBlank)
 }
 
 /**

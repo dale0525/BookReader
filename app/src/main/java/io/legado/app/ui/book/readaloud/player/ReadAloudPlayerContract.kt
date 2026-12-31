@@ -52,6 +52,16 @@ data class ReadAloudPlayerUiState(
     val voices: ImmutableList<ReadAloudVoiceItemUi> = persistentListOf(),
     /** AI 分析降级 + 音色回退的只读状态（T3 只消费渲染，不做视图决策）。 */
     val degrade: ReadAloudDegradeUi = ReadAloudDegradeUi(),
+    /** 当前活跃朗读单元的说话人音色名；空 = 无多角色说话人信息。 */
+    val currentVoiceName: String = "",
+    /** 当前活跃朗读单元的情绪 storage 值；空 = 无情绪。 */
+    val currentEmotion: String = "",
+    /** 当前活跃朗读单元对应的分析片段 id；空 = 无（用于台词预览定位）。 */
+    val currentSegmentId: String = "",
+    /** 当前活跃朗读单元的 canonical 段落索引；-1 = 无有效值。 */
+    val currentParagraphIndex: Int = -1,
+    /** 全局「情绪语气演绎」开关；关闭时隐藏情绪微标签。 */
+    val enableSpeechEmotion: Boolean = true,
 )
 
 @Stable

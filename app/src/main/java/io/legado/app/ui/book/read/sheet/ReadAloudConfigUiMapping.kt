@@ -26,6 +26,7 @@ fun ReadAloudSettingsUiState.asReadBookUiState(): ReadBookUiState = ReadBookUiSt
     speechAnalysisMode = speechAnalysisMode,
     speechAnalysisReasoningLevel = speechAnalysisReasoningLevel,
     useMultiSpeaker = useMultiSpeaker,
+    enableSpeechEmotion = enableSpeechEmotion,
     multiRoleCast = multiRoleCast,
     bgmAssign = bgmAssign,
     readChapterTitle = readChapterTitle,

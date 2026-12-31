@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_aloud_degrade_ai_failed">AI 分析暂时不可用，当前按基础规则朗读</string>
+    <string name="read_aloud_degrade_ai_timeout">AI 分析超时，当前按基础规则朗读</string>
+    <string name="read_aloud_degrade_ai_not_configured">未配置 AI 分析模型，当前按基础规则朗读</string>
+    <string name="read_aloud_degrade_ai_with_detail">%1$s（%2$s）</string>
+    <string name="read_aloud_degrade_voice_fallback">部分角色音色不可用，已使用备用音色：%1$s</string>
+    <string name="read_aloud_degrade_voice_fallback_plain">部分角色音色不可用，已使用备用音色</string>
+    <string name="read_aloud_degrade_name_separator">、</string>
+    <string name="read_aloud_degrade_check_settings">检查设置</string>
+    <string name="read_aloud_degrade_change_voice">更换</string>
+    <string name="read_aloud_degrade_dismiss">关闭提示</string>
+    <string name="read_aloud_speaker_capsule_action">查看台词纠错</string>
+    <string name="read_aloud_speaker_capsule_cd">当前说话人 %1$s，音色 %2$s，点击查看台词纠错</string>
+    <string name="read_aloud_speaker_character">角色</string>
+    <string name="read_aloud_speaker_thought">内心独白</string>
+    <string name="read_aloud_speaker_unknown">未知角色</string>
+    <string name="read_aloud_emotion_neutral">平实</string>
+    <string name="read_aloud_emotion_cheerful">欢快</string>
+    <string name="read_aloud_emotion_sad">悲伤</string>
+    <string name="read_aloud_emotion_angry">愤怒</string>
+    <string name="read_aloud_emotion_fearful">恐惧</string>
+    <string name="read_aloud_emotion_surprised">惊讶</string>
+    <string name="read_aloud_emotion_disgusted">厌恶</string>
+    <string name="read_aloud_emotion_whispering">低语</string>
+    <string name="read_aloud_emotion_calm">平静</string>
+</resources>

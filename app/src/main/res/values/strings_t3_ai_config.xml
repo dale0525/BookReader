@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_aloud_ai_section_title">AI multi-role reading</string>
+    <string name="read_aloud_ai_master_title">AI multi-role reading</string>
+    <string name="read_aloud_ai_master_summary">Separate narration and dialogue automatically and match each character with a dedicated voice</string>
+    <string name="read_aloud_ai_emotion_title">Emotion delivery</string>
+    <string name="read_aloud_ai_emotion_summary">Express whispers, anger, laughter and other tones from context; turn off for plain reading</string>
+
+    <string name="read_aloud_ai_readiness_title">AI reading readiness</string>
+    <string name="read_aloud_ai_fish_title">Fish Audio voice engine</string>
+    <string name="read_aloud_ai_fish_ready">Ready · %1$s</string>
+    <string name="read_aloud_ai_fish_not_ready">Not configured · add an API key and model</string>
+    <string name="read_aloud_ai_fish_invalid_key">Invalid key · check config</string>
+    <string name="read_aloud_ai_narrator_title">Default narrator voice</string>
+    <string name="read_aloud_ai_narrator_not_selected">Not selected · using the default engine</string>
+    <string name="read_aloud_ai_model_title">AI analysis model</string>
+    <string name="read_aloud_ai_model_not_configured">Optional · using basic rules</string>
+    <string name="read_aloud_ai_action_configure">Configure</string>
+    <string name="read_aloud_ai_action_manage">Manage</string>
+    <string name="read_aloud_ai_action_select_voice">Select voice</string>
+    <string name="read_aloud_ai_action_change">Change</string>
+    <string name="read_aloud_ai_cd_configure_fish">Configure Fish Audio voice engine</string>
+    <string name="read_aloud_ai_cd_configure_narrator">Select default narrator voice</string>
+    <string name="read_aloud_ai_cd_configure_model">Configure AI analysis model</string>
+
+    <string name="read_aloud_ai_quick_casting_title">Character voice casting</string>
+    <string name="read_aloud_ai_quick_casting_summary">View characters in this book, replace or lock voices</string>
+    <string name="read_aloud_ai_quick_preview_title">Chapter line correction</string>
+    <string name="read_aloud_ai_quick_preview_summary">Preview this chapter\'s lines and fix speakers or emotions</string>
+</resources>

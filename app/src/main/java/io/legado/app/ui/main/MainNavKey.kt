@@ -229,8 +229,21 @@ data class MainRouteBookVoiceCasting(
     val bookUrl: String,
 ) : MainRoute
 
+/** 本章台词纠错预览：定位到指定片段/段落，供听书页与朗读设置跳转。 */
 @Serializable
-data class MainRouteCloudTtsEngines(val bookUrl: String? = null) : MainRoute
+data class MainRouteChapterSpeechPreview(
+    val bookUrl: String,
+    val chapterIndex: Int,
+    val initialSegmentId: String? = null,
+    val initialParagraphIndex: Int? = null,
+) : MainRoute
+
+@Serializable
+data class MainRouteCloudTtsEngines(
+    val bookUrl: String? = null,
+    /** 初始页签：CloudTtsTab.ordinal；null = 保持页面默认。 */
+    val initialTab: Int? = null,
+) : MainRoute
 
 @Serializable
 data object MainRouteTtsCache : MainRoute

@@ -41,9 +41,11 @@ import io.legado.app.core.ui.morph.BookCoverMorphAnchors
 import io.legado.app.core.ui.morph.isAnchorVisibleInScreen
 import io.legado.app.core.ui.player.PlayerMorphAppearance
 import io.legado.app.core.ui.player.PlayerMorphHost
+import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.model.BookSearchScope
 import io.legado.app.domain.model.PlaybackCapsuleSource
 import io.legado.app.domain.model.PlaybackCapsuleState
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.settings.AppUiConfiguration
 import io.legado.app.feature.reader.platform.ReaderPerfTrace
 import io.legado.app.model.AudioPlay
@@ -120,6 +122,7 @@ import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsScreen
 import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsViewModel
 import io.legado.app.ui.book.readaloud.morph.ReadAloudMorphState
 import io.legado.app.ui.book.readaloud.player.rememberPlayerThemeOverride
+import io.legado.app.ui.book.readaloud.preview.ChapterSpeechPreviewScreen
 import io.legado.app.ui.book.search.SearchIntent
 import io.legado.app.ui.book.search.SearchRouteScreen
 import io.legado.app.ui.book.search.SearchViewModel
@@ -1019,11 +1022,26 @@ fun MainActivity.mainEntryProvider(
                 onOpenVoiceCasting = { bookUrl ->
                     onNavigateToRoute(MainRouteBookVoiceCasting(bookUrl))
                 },
+                onOpenChapterSpeechPreview = { bookUrl, chapterIndex, segmentId ->
+                    onNavigateToRoute(
+                        MainRouteChapterSpeechPreview(
+                            bookUrl = bookUrl,
+                            chapterIndex = chapterIndex,
+                            initialSegmentId = segmentId,
+                        )
+                    )
+                },
+                onOpenAiSettings = { onNavigateToRoute(MainRouteSettingsAi) },
                 onOpenReadAloudSubPage = { page ->
                     onNavigateToRoute(page.toMainRoute())
                 },
-                onOpenTtsEnginesAndVoices = {
-                    onNavigateToRoute(MainRouteCloudTtsEngines(route.bookUrl))
+                onOpenTtsEnginesAndVoices = { initialTab ->
+                    onNavigateToRoute(
+                        MainRouteCloudTtsEngines(
+                            bookUrl = route.bookUrl,
+                            initialTab = initialTab,
+                        )
+                    )
                 },
                 onOpenTtsCache = {
                     onNavigateToRoute(MainRouteTtsCache)
@@ -1629,6 +1647,14 @@ fun MainActivity.mainEntryProvider(
             key = "BookVoiceCasting:${route.bookUrl}",
             parameters = { parametersOf(route.bookUrl) },
         )
+        val cloudTtsEngineGateway: CloudTtsEngineGateway =
+            org.koin.compose.koinInject()
+        val fishEngine = cloudTtsEngineGateway.observeAll()
+            .map { engines ->
+                engines.firstOrNull { it.provider == CloudTtsProviderType.FishAudio }
+            }
+            .collectAsStateWithLifecycle(initialValue = null)
+            .value
         BookVoiceCastingScreen(
             state = viewModel.uiState.collectAsStateWithLifecycle().value,
             onIntent = viewModel::onIntent,
@@ -1638,6 +1664,18 @@ fun MainActivity.mainEntryProvider(
             onOpenCharacterDetail = { characterId ->
                 onNavigateToRoute(MainRouteBookCharacterDetail(route.bookUrl, characterId))
             },
+            fishEngine = fishEngine,
+        )
+    }
+
+    entry<MainRouteChapterSpeechPreview> { route ->
+        ChapterSpeechPreviewScreen(
+            bookUrl = route.bookUrl,
+            chapterIndex = route.chapterIndex,
+            initialSegmentId = route.initialSegmentId,
+            initialParagraphIndex = route.initialParagraphIndex,
+            onBackClick = { onNavigateBack() },
+            onOpenSettings = { onNavigateToRoute(MainRouteSettingsAi) },
         )
     }
 
@@ -1677,6 +1715,7 @@ fun MainActivity.mainEntryProvider(
             onIntent = viewModel::onIntent,
             effects = viewModel.effects,
             onBack = { onNavigateBack() },
+            initialTab = route.initialTab,
         )
     }
 

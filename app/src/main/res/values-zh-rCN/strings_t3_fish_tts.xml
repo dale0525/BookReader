@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fish Audio 快捷配置卡 -->
+    <string name="fish_tts_title">Fish Audio</string>
+    <string name="fish_tts_subtitle">S3-Pro 多角色与情绪演绎</string>
+    <string name="fish_tts_status_connected">已连接</string>
+    <string name="fish_tts_status_not_configured">未配置</string>
+    <string name="fish_tts_status_configured">已配置 · 待验证</string>
+    <string name="fish_tts_status_invalid_key">密钥异常</string>
+    <string name="fish_tts_api_key_label">API Key</string>
+    <string name="fish_tts_api_key_hint">在 fish.audio 控制台获取，本地加密保存</string>
+    <string name="fish_tts_show_key">显示密钥</string>
+    <string name="fish_tts_hide_key">隐藏密钥</string>
+    <string name="fish_tts_model_title">合成模型</string>
+    <string name="fish_tts_model_free_badge">免费推荐</string>
+    <string name="fish_tts_model_free_desc">免费额度 · 本地变速</string>
+    <string name="fish_tts_model_paid_desc">付费高 SLA</string>
+    <string name="fish_tts_billing_hint">切换至 s3-pro 将按 Fish Audio 账户余额计费</string>
+    <string name="fish_tts_privacy_note">使用免费模型时，朗读文本将经 Fish 服务器合成，不承诺用完即焚</string>
+    <string name="fish_tts_test_connection">连接测试</string>
+    <string name="fish_tts_testing">测试中…</string>
+    <string name="fish_tts_browse_voices">浏览在线音色</string>
+    <string name="fish_tts_api_key_required">请先填写 Fish Audio API Key，再连接测试或浏览在线音色</string>
+    <string name="fish_tts_connection_test_text">你好</string>
+
+    <!-- Fish Audio 在线音色选择器 -->
+    <string name="fish_tts_browser_title">浏览 Fish 在线音色</string>
+    <string name="fish_tts_browser_subtitle">试听官方样本不消耗合成额度</string>
+    <string name="fish_tts_close">关闭</string>
+    <string name="fish_tts_search_placeholder">搜索音色名、气质或作者</string>
+    <string name="fish_tts_filter_chinese_popular">中文热门</string>
+    <string name="fish_tts_filter_mine">我的音色</string>
+    <string name="fish_tts_filter_narrator">旁白</string>
+    <string name="fish_tts_filter_male">男声</string>
+    <string name="fish_tts_filter_female">女声</string>
+    <string name="fish_tts_filter_selected">已选择</string>
+    <string name="fish_tts_filter_unselected">未选择</string>
+    <string name="fish_tts_voice_add_to_pool">加入音色池</string>
+    <string name="fish_tts_voice_added">已加入</string>
+    <string name="fish_tts_voice_select_and_lock">选用并锁定</string>
+    <string name="fish_tts_voice_added_toast">已加入音色池</string>
+    <string name="fish_tts_voice_locked_toast">已选用并锁定该音色</string>
+    <string name="fish_tts_preview_play">试听</string>
+    <string name="fish_tts_preview_pause">暂停试听</string>
+    <string name="fish_tts_preview_loading">正在加载试听</string>
+    <string name="fish_tts_preview_unavailable">暂无官方试听样本</string>
+    <string name="fish_tts_browser_loading">正在加载音色…</string>
+    <string name="fish_tts_browser_empty">未找到匹配的音色</string>
+    <string name="fish_tts_browser_clear_filters">清空筛选</string>
+    <string name="fish_tts_browser_load_more">加载更多</string>
+    <string name="fish_tts_browser_loading_more">正在加载更多…</string>
+    <string name="fish_tts_browser_footer_note">试听音频由 Fish 官方样本提供，点击即播</string>
+    <string name="fish_tts_browser_retry">重试</string>
+    <string name="fish_tts_browser_configure">去检查配置</string>
+    <string name="fish_tts_browser_switch_free">切回 s3-pro-free</string>
+    <string name="fish_tts_browser_error_title">加载失败</string>
+
+    <!-- Fish Audio 错误提示 -->
+    <string name="fish_tts_error_invalid_key">API Key 无效或已过期：请到云语音引擎页重新检查 Fish Audio API Key 是否填对，保存后再试。</string>
+    <string name="fish_tts_error_insufficient_balance">Fish Audio 账户余额不足：请切回免费模型 s3-pro-free，或先到 Fish Audio 充值后再试。</string>
+    <string name="fish_tts_error_permission_denied">当前 API Key 没有权限浏览在线音色或调用该模型：请检查密钥所属账号。</string>
+    <string name="fish_tts_error_rate_limited">请求太快了：请稍等几秒后再试。</string>
+    <string name="fish_tts_error_bad_request">请求被 Fish Audio 拒绝：请确认模型为 s3-pro-free 或 s3-pro，且朗读文本不是空白或只有标点。</string>
+    <string name="fish_tts_error_unavailable">Fish Audio 服务暂时不可用：请稍后重试。</string>
+    <string name="fish_tts_error_network">连不上 Fish Audio：请检查网络或代理设置后重试。</string>
+    <string name="fish_tts_error_unknown">Fish Audio 返回了未知错误：请稍后重试或检查配置。</string>
+    <string name="fish_tts_error_not_configured">尚未配置 Fish Audio API Key：请先在 Fish Audio 配置卡中填写。</string>
+
+    <!-- Fish Audio 音色人设标签 -->
+    <string name="fish_tts_gender_male">男声</string>
+    <string name="fish_tts_gender_female">女声</string>
+    <string name="fish_tts_gender_neutral">中性</string>
+    <string name="fish_tts_age_child">童声</string>
+    <string name="fish_tts_age_youth">青年</string>
+    <string name="fish_tts_age_middle">中年</string>
+    <string name="fish_tts_age_elder">老年</string>
+    <string name="fish_tts_narrator_applicable">旁白适用</string>
+    <string name="fish_tts_source_mine">个人自建</string>
+    <string name="fish_tts_source_online">Fish 在线音色</string>
+    <string name="fish_tts_casting_entry">选用 Fish 在线音色</string>
+</resources>

@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport"/>
+<title>台词预览与纠错 - 修正台词归属</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Public+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#4C662B",
+            "background-light": "#f7f7f6",
+            "background-dark": "#191d15",
+          },
+          fontFamily: {
+            "display": ["Public Sans"]
+          },
+          borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
+        },
+      },
+    }
+  </script>
+<style>
+    body {
+      font-family: 'Inter', 'Public Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      user-select: none;
+    }
+    /* Custom scrollbar hiding for clean mobile viewport */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-background-light min-h-screen flex items-center justify-center p-0 sm:p-4">
+<!-- Mobile Portrait Frame (390x844) -->
+<div class="relative w-full max-w-[400px] h-[844px] bg-[#F9FAEF] overflow-hidden sm:rounded-[32px] sm:border sm:border-[#C5C8BA] flex flex-col">
+<!-- Background Layer: 章节台词预览与纠错页 -->
+<div class="flex flex-col flex-1 w-full bg-[#F9FAEF]">
+<!-- TopAppBar (Shared Component) -->
+<header class="docked full-width top-0 bg-[#F9FAEF] flex justify-between items-center w-full px-4 py-3 shrink-0">
+<div class="flex items-center gap-3 min-w-0">
+<button aria-label="返回" class="w-10 h-10 rounded-full flex items-center justify-center text-[#1A1C16] hover:bg-[#E8E9DE] active:scale-95 transition-all duration-200 shrink-0" type="button">
+<span class="material-symbols-outlined text-[24px]" data-icon="arrow_back">arrow_back</span>
+</button>
+<div class="flex flex-col min-w-0">
+<h1 class="text-[20px] leading-[26px] font-semibold text-[#1A1C16] truncate tracking-tight">台词预览与纠错</h1>
+<span class="text-[12px] leading-[16px] text-[#44483D] truncate">第四十二章 暗潮涌动</span>
+</div>
+</div>
+<button aria-label="AI 智能分析" class="w-10 h-10 rounded-full flex items-center justify-center text-primary hover:bg-[#E8E9DE] active:scale-95 transition-all duration-200 shrink-0" type="button">
+<span class="material-symbols-outlined text-[24px]" data-icon="auto_awesome">auto_awesome</span>
+</button>
+</header>
+<!-- Background Content: First two dialogue cards partially visible -->
+<main class="px-4 pt-2 flex flex-col gap-3">
+<!-- Card 1 -->
+<div class="bg-[#F3F4E9] rounded-[16px] p-4 border border-[#C5C8BA]/60">
+<div class="flex items-center justify-between mb-2">
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-[#E8E9DE] text-[#44483D] text-[11px] font-medium">
+              旁白
+            </span>
+<span class="text-[11px] text-[#75796C]">第 1 句</span>
+</div>
+<p class="text-[14px] leading-[20px] text-[#1A1C16]">
+            夜风卷着细雨拍打在青石板路上，巷口尽头传来一阵急促的脚步声。
+          </p>
+</div>
+<!-- Card 2 (Highlighted as currently being edited) -->
+<div class="bg-[#FFFFFF] rounded-[16px] p-4 border border-primary/50">
+<div class="flex items-center justify-between mb-2">
+<div class="flex items-center gap-1.5">
+<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] bg-[#CDEDA3] text-[#1F3701] text-[11px] font-medium">
+                林墨 · 清朗少年音
+              </span>
+<span class="inline-flex items-center px-2 py-1 rounded-[8px] bg-[#DCE7C8] text-[#354E16] text-[11px] font-medium">
+                紧张
+              </span>
+</div>
+<span class="text-[11px] text-[#75796C]">第 2 句</span>
+</div>
+<p class="text-[14px] leading-[20px] text-[#1A1C16]">
+            “别回头，快走！后面的人追上来了！”
+          </p>
+</div>
+</main>
+</div>
+<!-- Scrim Overlay -->
+<div class="absolute inset-0 bg-black/40 z-20 transition-opacity duration-300"></div>
+<!-- ModalBottomSheet -->
+<section aria-labelledby="sheet-title" aria-modal="true" class="absolute bottom-0 left-0 right-0 z-30 bg-[#F9FAEF] rounded-t-[28px] flex flex-col max-h-[86%] overflow-hidden" role="dialog">
+<!-- Drag Handle -->
+<div class="w-full flex justify-center pt-3 pb-1 shrink-0">
+<div class="w-8 h-1 rounded-full bg-[#75796C]/40"></div>
+</div>
+<!-- Sheet Header -->
+<div class="flex items-center justify-between px-5 pt-2 pb-3 shrink-0">
+<h2 class="text-[20px] leading-[28px] font-semibold text-[#1A1C16]" id="sheet-title">修正台词归属</h2>
+<button aria-label="关闭弹窗" class="w-10 h-10 -mr-2 rounded-full flex items-center justify-center text-[#44483D] hover:bg-[#E8E9DE] active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[24px]" data-icon="close">close</span>
+</button>
+</div>
+<!-- Scrollable Sheet Body -->
+<div class="flex-1 overflow-y-auto no-scrollbar px-5 pb-4 flex flex-col gap-5">
+<!-- Original Text Read-Only Preview -->
+<div class="bg-[#F3F4E9] rounded-[12px] px-4 py-3.5">
+<p class="text-[14px] leading-[22px] text-[#1A1C16] font-normal">
+            “别回头，快走！后面的人追上来了！”
+          </p>
+</div>
+<!-- Speaker Selection Section -->
+<div class="flex flex-col gap-2.5">
+<h3 class="text-[14px] leading-[20px] font-semibold text-[#1A1C16]">说话人</h3>
+<div class="flex flex-wrap gap-2" id="speaker-chips">
+<!-- Unselected FilterChip -->
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="speaker" type="button">
+<span>旁白</span>
+</button>
+<!-- Unselected FilterChip -->
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="speaker" type="button">
+<span>心理活动（心声）</span>
+</button>
+<!-- Selected Character FilterChip -->
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-transparent bg-[#CDEDA3] text-[#1F3701] text-[13px] font-medium active:scale-95 transition-all duration-150" data-chip="speaker" data-selected="true" type="button">
+<span class="material-symbols-outlined text-[18px] check-icon" data-icon="check">check</span>
+<span>林墨 · 清朗少年音</span>
+</button>
+<!-- Unselected Character FilterChip -->
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="speaker" type="button">
+<span>苏晚 · 温柔女声</span>
+</button>
+<!-- Unselected Character FilterChip -->
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="speaker" type="button">
+<span>陈老爷子 · 沧桑长者</span>
+</button>
+<!-- AssistChip: + 新建角色 -->
+<button class="inline-flex items-center gap-1 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-primary text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" type="button">
+<span>+ 新建角色</span>
+</button>
+</div>
+</div>
+<!-- Emotion & Tone Selection Section -->
+<div class="flex flex-col gap-2.5">
+<h3 class="text-[14px] leading-[20px] font-semibold text-[#1A1C16]">情绪与语气（可选）</h3>
+<div class="flex flex-wrap gap-2" id="emotion-chips">
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="emotion" type="button">
+<span>平实（无）</span>
+</button>
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="emotion" type="button">
+<span>开心</span>
+</button>
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="emotion" type="button">
+<span>悲伤</span>
+</button>
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="emotion" type="button">
+<span>愤怒</span>
+</button>
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="emotion" type="button">
+<span>低语</span>
+</button>
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="emotion" type="button">
+<span>轻笑</span>
+</button>
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="emotion" type="button">
+<span>叹气</span>
+</button>
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-[#C5C8BA] bg-transparent text-[#44483D] text-[13px] font-medium hover:bg-[#E8E9DE] active:scale-95 transition-all duration-150" data-chip="emotion" type="button">
+<span>惊讶</span>
+</button>
+<!-- Selected Emotion FilterChip -->
+<button class="chip-btn inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] border border-transparent bg-[#CDEDA3] text-[#1F3701] text-[13px] font-medium active:scale-95 transition-all duration-150" data-chip="emotion" data-selected="true" type="button">
+<span class="material-symbols-outlined text-[18px] check-icon" data-icon="check">check</span>
+<span>紧张</span>
+</button>
+</div>
+</div>
+</div>
+<!-- Fixed Bottom Action Area -->
+<div class="px-5 pt-3 pb-6 bg-[#F9FAEF] border-t border-[#C5C8BA]/50 shrink-0 flex flex-col gap-2.5">
+<button class="w-full h-12 rounded-full bg-primary text-[#FFFFFF] text-[15px] font-semibold flex items-center justify-center hover:opacity-95 active:scale-[0.98] transition-all duration-200" type="button">
+          保存并锁定
+        </button>
+<p class="text-[12px] leading-[16px] text-[#44483D] text-center">
+          锁定后，后续 AI 重新分析不会覆盖此句设置
+        </p>
+</div>
+</section>
+</div>
+<!-- Interactive Chip Selection Logic -->
+<script>
+    document.querySelectorAll('.chip-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const group = btn.getAttribute('data-chip');
+        const siblings = document.querySelectorAll(`.chip-btn[data-chip="${group}"]`);
+        
+        siblings.forEach(sib => {
+          sib.removeAttribute('data-selected');
+          sib.classList.remove('bg-[#CDEDA3]', 'text-[#1F3701]', 'border-transparent');
+          sib.classList.add('border-[#C5C8BA]', 'bg-transparent', 'text-[#44483D]');
+          const existingIcon = sib.querySelector('.check-icon');
+          if (existingIcon) existingIcon.remove();
+        });
+
+        btn.setAttribute('data-selected', 'true');
+        btn.classList.remove('border-[#C5C8BA]', 'bg-transparent', 'text-[#44483D]');
+        btn.classList.add('bg-[#CDEDA3]', 'text-[#1F3701]', 'border-transparent');
+
+        const checkSpan = document.createElement('span');
+        checkSpan.className = 'material-symbols-outlined text-[18px] check-icon';
+        checkSpan.setAttribute('data-icon', 'check');
+        checkSpan.textContent = 'check';
+        btn.insertBefore(checkSpan, btn.firstChild);
+      });
+    });
+  </script>
+</body></html>

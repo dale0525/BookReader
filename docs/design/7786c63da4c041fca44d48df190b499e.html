@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport"/>
+<title>朗读设置 - 角色与配乐</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#4C662B",
+            "background-light": "#f7f7f6",
+            "background-dark": "#191d15",
+          },
+          fontFamily: {
+            "display": ["Public Sans"]
+          },
+          borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
+        },
+      },
+    }
+  </script>
+<style>
+    :root {
+      --m3-surface: #F9FAEF;
+      --m3-on-surface: #1A1C16;
+      --m3-surface-container-low: #F3F4E9;
+      --m3-surface-container: #EEEFE3;
+      --m3-surface-container-high: #E8E9DE;
+      --m3-on-surface-variant: #44483D;
+      --m3-primary: #4C662B;
+      --m3-on-primary: #FFFFFF;
+      --m3-primary-container: #CDEDA3;
+      --m3-on-primary-container: #354E16;
+      --m3-outline: #75796C;
+      --m3-outline-variant: #C5C8BA;
+      --m3-amber-status: #8C5000;
+    }
+
+    body {
+      font-family: "Public Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background-color: var(--m3-surface);
+      color: var(--m3-on-surface);
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .bg-surface { background-color: var(--m3-surface); }
+    .text-on-surface { color: var(--m3-on-surface); }
+    .text-on-surface-variant { color: var(--m3-on-surface-variant); }
+    .bg-surface-container-low { background-color: var(--m3-surface-container-low); }
+    .bg-surface-container { background-color: var(--m3-surface-container); }
+    .bg-surface-container-high { background-color: var(--m3-surface-container-high); }
+    .bg-primary-container { background-color: var(--m3-primary-container); }
+    .text-on-primary-container { color: var(--m3-on-primary-container); }
+    .border-outline-variant { border-color: var(--m3-outline-variant); }
+    .text-amber-status { color: var(--m3-amber-status); }
+
+    /* Material 3 Switch */
+    .m3-switch {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      width: 52px;
+      height: 32px;
+      border-radius: 9999px;
+      background-color: var(--m3-surface-container-high);
+      border: 2px solid var(--m3-outline);
+      transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1), border-color 0.2s cubic-bezier(0.2, 0, 0, 1);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .m3-switch[aria-checked="true"] {
+      background-color: var(--m3-primary);
+      border-color: var(--m3-primary);
+    }
+
+    .m3-switch-thumb {
+      position: absolute;
+      left: 6px;
+      width: 16px;
+      height: 16px;
+      border-radius: 9999px;
+      background-color: var(--m3-outline);
+      transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1), width 0.2s, height 0.2s, background-color 0.2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .m3-switch[aria-checked="true"] .m3-switch-thumb {
+      transform: translateX(18px);
+      width: 24px;
+      height: 24px;
+      left: 4px;
+      background-color: var(--m3-on-primary);
+    }
+
+    .m3-switch-thumb .check-icon {
+      font-size: 16px;
+      color: var(--m3-primary);
+      opacity: 0;
+      transform: scale(0.5);
+      transition: opacity 0.15s, transform 0.15s;
+    }
+
+    .m3-switch[aria-checked="true"] .m3-switch-thumb .check-icon {
+      opacity: 1;
+      transform: scale(1);
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="min-h-screen flex justify-center bg-background-light">
+<div class="w-full max-w-[412px] min-h-screen bg-surface flex flex-col">
+<!-- 1. TopAppBar -->
+<header class="sticky top-0 z-20 docked full-width top-0 bg-surface dark:bg-surface flex items-center justify-between w-full px-4 h-16">
+<div class="flex items-center gap-3">
+<button aria-label="返回" class="w-12 h-12 -ml-2 flex items-center justify-center rounded-full text-on-surface hover:bg-surface-container active:scale-95 transition-transform duration-150" type="button">
+<span class="material-symbols-outlined" data-icon="arrow_back">arrow_back</span>
+</button>
+<h1 class="text-[22px] font-semibold leading-7 tracking-tight text-on-surface">朗读设置</h1>
+</div>
+</header>
+<!-- 2. CardTabRow -->
+<nav aria-label="朗读设置分类" class="px-4 pt-1 pb-3">
+<div class="bg-surface-container-low p-1 rounded-xl grid grid-cols-3 gap-1">
+<button class="h-10 rounded-lg text-sm font-medium text-on-surface-variant hover:bg-surface-container active:scale-95 transition-all duration-150" type="button">
+          常规
+        </button>
+<button class="h-10 rounded-lg text-sm font-medium text-on-surface-variant hover:bg-surface-container active:scale-95 transition-all duration-150" type="button">
+          引擎与音色
+        </button>
+<button aria-selected="true" class="h-10 rounded-lg text-sm font-semibold bg-primary-container text-on-primary-container shadow-none transition-all duration-150" type="button">
+          角色与配乐
+        </button>
+</div>
+</nav>
+<!-- 3. 主内容区：AI 多角色朗读 统一设置区块 -->
+<main class="flex-1 px-4 pb-8 flex flex-col gap-3">
+<!-- 区块标题 -->
+<div class="pt-2 pb-0.5 px-1">
+<h2 class="text-sm font-semibold text-primary tracking-wide">AI 多角色朗读</h2>
+</div>
+<!-- 顶部总开关行 & 次级开关行 -->
+<section class="bg-surface-container-low rounded-lg overflow-hidden divide-y divide-outline-variant/40">
+<!-- 顶部总开关行 -->
+<div class="p-4 flex items-center justify-between gap-4 min-h-[72px]">
+<div class="flex-1">
+<div class="text-sm font-semibold text-on-surface leading-5">AI 多角色朗读</div>
+<p class="text-xs text-on-surface-variant leading-4 mt-1">自动区分旁白与角色对话，按人设匹配专属音色</p>
+</div>
+<button aria-checked="true" aria-label="AI 多角色朗读" class="m3-switch" id="master-switch" role="switch" type="button">
+<span class="m3-switch-thumb">
+<span class="material-symbols-outlined check-icon" data-icon="check">check</span>
+</span>
+</button>
+</div>
+<!-- 次级开关行 -->
+<div class="p-4 flex items-center justify-between gap-4 min-h-[72px] transition-opacity duration-200" id="emotion-row">
+<div class="flex-1">
+<div class="text-sm font-semibold text-on-surface leading-5">情绪语气演绎</div>
+<p class="text-xs text-on-surface-variant leading-4 mt-1">根据上下文自动表现低语、愤怒、轻笑等语气，可随时关闭回平实朗读</p>
+</div>
+<button aria-checked="true" aria-label="情绪语气演绎" class="m3-switch" id="emotion-switch" role="switch" type="button">
+<span class="m3-switch-thumb">
+<span class="material-symbols-outlined check-icon" data-icon="check">check</span>
+</span>
+</button>
+</div>
+</section>
+<!-- 紧凑 3 行「AI 朗读准备度」卡片 -->
+<section aria-label="AI 朗读准备度" class="bg-surface-container-low rounded-lg p-4">
+<div class="text-xs font-semibold text-on-surface-variant mb-3">AI 朗读准备度</div>
+<div class="flex flex-col divide-y divide-outline-variant/40">
+<!-- 行 1 -->
+<div class="py-2.5 first:pt-0 flex items-center justify-between gap-3">
+<div class="flex items-start gap-3 min-w-0">
+<span class="material-symbols-outlined text-primary text-[20px] mt-0.5 shrink-0" data-icon="check_circle" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+<div class="min-w-0">
+<div class="text-sm font-medium text-on-surface leading-5 truncate">Fish Audio 语音引擎</div>
+<div class="text-xs text-on-surface-variant leading-4 mt-0.5 truncate">已就绪 · s3-pro-free（免费推荐）</div>
+</div>
+</div>
+<button class="px-3 h-9 rounded-full text-xs font-medium text-on-surface-variant hover:bg-surface-container active:scale-95 transition-all shrink-0" type="button">
+              管理
+            </button>
+</div>
+<!-- 行 2 -->
+<div class="py-2.5 flex items-center justify-between gap-3">
+<div class="flex items-start gap-3 min-w-0">
+<span class="material-symbols-outlined text-primary text-[20px] mt-0.5 shrink-0" data-icon="check_circle" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+<div class="min-w-0">
+<div class="text-sm font-medium text-on-surface leading-5 truncate">默认旁白音色</div>
+<div class="text-xs text-on-surface-variant leading-4 mt-0.5 truncate">青松 · 叙事旁白</div>
+</div>
+</div>
+<button class="px-3 h-9 rounded-full text-xs font-medium text-on-surface-variant hover:bg-surface-container active:scale-95 transition-all shrink-0" type="button">
+              更换
+            </button>
+</div>
+<!-- 行 3 -->
+<div class="py-2.5 last:pb-0 flex items-center justify-between gap-3">
+<div class="flex items-start gap-3 min-w-0">
+<span class="material-symbols-outlined text-amber-status text-[20px] mt-0.5 shrink-0" data-icon="tune">tune</span>
+<div class="min-w-0">
+<div class="text-sm font-medium text-on-surface leading-5 truncate">AI 分析模型</div>
+<div class="text-xs text-on-surface-variant leading-4 mt-0.5 truncate">未配置 · 当前按基础规则朗读（可选）</div>
+</div>
+</div>
+<button class="px-3 h-9 rounded-full text-xs font-semibold text-primary hover:bg-primary-container/50 active:scale-95 transition-all shrink-0" type="button">
+              去配置
+            </button>
+</div>
+</div>
+</section>
+<!-- 快捷入口区块（2 行可点击列表项） -->
+<section aria-label="快捷入口" class="bg-surface-container-low rounded-lg overflow-hidden divide-y divide-outline-variant/40">
+<button class="w-full p-4 flex items-center justify-between gap-3 text-left hover:bg-surface-container active:bg-surface-container-high transition-colors min-h-[68px]" type="button">
+<div class="min-w-0">
+<div class="text-sm font-semibold text-on-surface leading-5">角色配音表</div>
+<div class="text-xs text-on-surface-variant leading-4 mt-1">查看本书角色、替换与锁定音色</div>
+</div>
+<span class="material-symbols-outlined text-on-surface-variant shrink-0" data-icon="chevron_right">chevron_right</span>
+</button>
+<button class="w-full p-4 flex items-center justify-between gap-3 text-left hover:bg-surface-container active:bg-surface-container-high transition-colors min-h-[68px]" type="button">
+<div class="min-w-0">
+<div class="text-sm font-semibold text-on-surface leading-5">本章台词纠错</div>
+<div class="text-xs text-on-surface-variant leading-4 mt-1">预览第四十二章台词并修正说话人或情绪</div>
+</div>
+<span class="material-symbols-outlined text-on-surface-variant shrink-0" data-icon="chevron_right">chevron_right</span>
+</button>
+</section>
+</main>
+</div>
+<script>
+    const masterSwitch = document.getElementById('master-switch');
+    const emotionSwitch = document.getElementById('emotion-switch');
+    const emotionRow = document.getElementById('emotion-row');
+
+    function toggleSwitch(el) {
+      const current = el.getAttribute('aria-checked') === 'true';
+      el.setAttribute('aria-checked', String(!current));
+      return !current;
+    }
+
+    masterSwitch.addEventListener('click', () => {
+      const isOn = toggleSwitch(masterSwitch);
+      emotionRow.style.opacity = isOn ? '1' : '0.45';
+      emotionSwitch.disabled = !isOn;
+    });
+
+    emotionSwitch.addEventListener('click', () => {
+      if (!emotionSwitch.disabled) {
+        toggleSwitch(emotionSwitch);
+      }
+    });
+  </script>
+</body></html>

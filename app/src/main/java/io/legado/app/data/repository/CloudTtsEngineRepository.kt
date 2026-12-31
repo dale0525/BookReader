@@ -25,6 +25,10 @@ class CloudTtsEngineRepository(
             .onEach(::encryptLegacyCredentials)
             .map { engines -> engines.map(::toDomain) }
 
+    /** 纯只读解密映射：绝不回写数据库，避免 UI 观察准备度时触发隐式写库。 */
+    override fun observeAllReadOnly(): Flow<List<CloudTtsEngine>> =
+        dao.observeAll().map { engines -> engines.map(::toDomain) }
+
     override suspend fun getAll(): List<CloudTtsEngine> = withContext(Dispatchers.IO) {
         dao.getAll().also { encryptLegacyCredentials(it) }.map(::toDomain)
     }
