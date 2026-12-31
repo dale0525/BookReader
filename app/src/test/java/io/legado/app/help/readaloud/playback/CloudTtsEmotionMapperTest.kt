@@ -159,6 +159,63 @@ class CloudTtsEmotionMapperTest {
     }
 
     @Test
+    fun `explicit engine snapshot overload synthesizes without querying gateway`() = runBlocking {
+        val capturedEngines = mutableListOf<CloudTtsEngine>()
+        val provider = object : CloudTtsProvider {
+            override val type = CloudTtsProviderType.FishAudio
+            override fun fetchVoices(engine: CloudTtsEngine): List<CloudTtsVoiceDescriptor> = emptyList()
+            override fun synthesize(
+                engine: CloudTtsEngine,
+                request: CloudTtsSynthesisRequest,
+            ): CloudTtsAudio {
+                capturedEngines += engine
+                return CloudTtsAudio(byteArrayOf(1), "mp3")
+            }
+        }
+        val failingGateway = object : CloudTtsEngineGateway {
+            override fun observeAll(): Flow<List<CloudTtsEngine>> = emptyFlow()
+            override suspend fun getAll(): List<CloudTtsEngine> = error("must not query gateway")
+            override suspend fun get(id: String): CloudTtsEngine? = error("must not query gateway")
+            override suspend fun upsert(engine: CloudTtsEngine) = error("must not write gateway")
+            override suspend fun delete(engine: CloudTtsEngine) = error("must not write gateway")
+        }
+        val snapshot = CloudTtsEngine(
+            id = "fish-snapshot",
+            name = "Fish Snapshot",
+            provider = CloudTtsProviderType.FishAudio,
+            baseUrl = "https://api.fish.audio",
+            model = "s3-pro-free",
+        )
+        val voice = ReadAloudVoice(
+            id = "v-snapshot",
+            engineType = ReadAloudVoice.ENGINE_CLOUD,
+            engineId = "fish-snapshot",
+            speakerId = "ref",
+            displayName = "Fish Voice",
+            traitsJson = "{}",
+        )
+        val synthesizer = CloudTtsAudioSynthesizer(
+            failingGateway,
+            CloudTtsProviderRegistry(listOf(provider)),
+        )
+        val output = File.createTempFile("fish-snapshot", ".mp3")
+        try {
+            assertTrue(
+                synthesizer.synthesize(
+                    engine = snapshot,
+                    voice = voice,
+                    text = "你好",
+                    output = output,
+                    enableSpeechEmotion = false,
+                ),
+            )
+            assertEquals(listOf(snapshot), capturedEngines)
+        } finally {
+            output.delete()
+        }
+    }
+
+    @Test
     fun `non fish provider keeps saved legacy style when emotion toggle is off`() = runBlocking {
         val captured = mutableListOf<CloudTtsSynthesisRequest>()
         val provider = object : CloudTtsProvider {

@@ -87,6 +87,44 @@ internal sealed interface PreviewAudioSource {
 
 internal class PreviewAudioCancelledException : Exception("试听音频下载已取消")
 
+/**
+ * 按代际 token 串行化试听下载 Call 的注册/取消。
+ *
+ * 旧代线程即使在首次取消检查后被抢占，也会在 [register] 因 token 过期被拒绝，
+ * 只取消自己的 Call，绝不会覆盖或误取消新代请求。
+ */
+internal class PreviewCallSlot {
+    private val lock = Any()
+    private var latestToken = Int.MIN_VALUE
+    private var currentCall: Call? = null
+
+    fun invalidate(token: Int) {
+        synchronized(lock) {
+            if (token > latestToken) latestToken = token
+            currentCall?.cancel()
+            currentCall = null
+        }
+    }
+
+    fun register(token: Int, call: Call): Boolean = synchronized(lock) {
+        if (token < latestToken) {
+            call.cancel()
+            false
+        } else {
+            currentCall?.cancel()
+            latestToken = token
+            currentCall = call
+            true
+        }
+    }
+
+    fun release(call: Call) {
+        synchronized(lock) {
+            if (currentCall === call) currentCall = null
+        }
+    }
+}
+
 private val PREVIEW_ANY_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
 /**
@@ -145,11 +183,12 @@ internal fun publishPreviewCache(temp: File, target: File) {
     }
 }
 
-internal fun downloadPreviewAudio(
+private fun downloadPreviewAudioCore(
     url: HttpUrl,
     cacheDir: File,
     httpClient: OkHttpClient,
-    activeCall: AtomicReference<Call?>,
+    registerCall: (Call) -> Boolean,
+    releaseCall: (Call) -> Unit,
     isCancelled: () -> Boolean,
 ): File {
     cacheDir.mkdirs()
@@ -158,8 +197,13 @@ internal fun downloadPreviewAudio(
     if (isCancelled()) throw PreviewAudioCancelledException()
     val temp = File.createTempFile("preview_audio_", ".part", cacheDir)
     val call = httpClient.newCall(Request.Builder().url(url).get().build())
-    if (!activeCall.compareAndSet(null, call) || isCancelled()) {
-        activeCall.compareAndSet(call, null)
+    if (!registerCall(call)) {
+        call.cancel()
+        temp.delete()
+        throw PreviewAudioCancelledException()
+    }
+    if (isCancelled()) {
+        releaseCall(call)
         call.cancel()
         temp.delete()
         throw PreviewAudioCancelledException()
@@ -178,10 +222,43 @@ internal fun downloadPreviewAudio(
         publishPreviewCache(temp, target)
         return target
     } finally {
-        activeCall.compareAndSet(call, null)
+        releaseCall(call)
         if (temp.exists()) temp.delete()
     }
 }
+
+internal fun downloadPreviewAudio(
+    url: HttpUrl,
+    cacheDir: File,
+    httpClient: OkHttpClient,
+    activeCall: AtomicReference<Call?>,
+    isCancelled: () -> Boolean,
+): File = downloadPreviewAudioCore(
+    url = url,
+    cacheDir = cacheDir,
+    httpClient = httpClient,
+    registerCall = { call ->
+        !isCancelled() && activeCall.compareAndSet(null, call)
+    },
+    releaseCall = { call -> activeCall.compareAndSet(call, null) },
+    isCancelled = isCancelled,
+)
+
+internal fun downloadPreviewAudio(
+    url: HttpUrl,
+    cacheDir: File,
+    httpClient: OkHttpClient,
+    callSlot: PreviewCallSlot,
+    token: Int,
+    isCancelled: () -> Boolean,
+): File = downloadPreviewAudioCore(
+    url = url,
+    cacheDir = cacheDir,
+    httpClient = httpClient,
+    registerCall = { call -> callSlot.register(token, call) },
+    releaseCall = { call -> callSlot.release(call) },
+    isCancelled = isCancelled,
+)
 
 /**
  * 朗读音色试听用的轻量播放器。
@@ -201,7 +278,7 @@ class PreviewAudioPlayer internal constructor(
 ) {
     constructor(cacheDir: File) : this(
         cacheDir = cacheDir,
-        httpClient = previewHttpClient,
+        httpClient = previewAudioHttpClient,
         playerFactory = PreviewMediaPlayerFactory { AndroidPreviewMediaPlayer() },
         dispatcher = HandlerPreviewDispatcher(),
     )
@@ -211,12 +288,12 @@ class PreviewAudioPlayer internal constructor(
     var onError: ((Throwable) -> Unit)? = null
 
     private val generation = AtomicInteger(0)
-    private val activeCall = AtomicReference<Call?>(null)
+    private val callSlot = PreviewCallSlot()
     private var player: PreviewMediaPlayer? = null
 
     fun play(rawUrl: String) {
         val token = generation.incrementAndGet()
-        cancelActiveCall()
+        callSlot.invalidate(token)
         releasePlayer()
         thread(name = "preview-audio", isDaemon = true) {
             val source = try {
@@ -234,8 +311,8 @@ class PreviewAudioPlayer internal constructor(
     }
 
     fun stop() {
-        generation.incrementAndGet()
-        cancelActiveCall()
+        val token = generation.incrementAndGet()
+        callSlot.invalidate(token)
         releasePlayer()
     }
 
@@ -250,7 +327,8 @@ class PreviewAudioPlayer internal constructor(
                 url = source.url,
                 cacheDir = cacheDir,
                 httpClient = httpClient,
-                activeCall = activeCall,
+                callSlot = callSlot,
+                token = token,
                 isCancelled = { token != generation.get() },
             ).absolutePath
         }
@@ -290,10 +368,6 @@ class PreviewAudioPlayer internal constructor(
         }
     }
 
-    private fun cancelActiveCall() {
-        activeCall.getAndSet(null)?.cancel()
-    }
-
     private fun releasePlayer() {
         val current = player ?: return
         player = null
@@ -303,8 +377,4 @@ class PreviewAudioPlayer internal constructor(
         runCatching { current.stop() }
         runCatching { current.release() }
     }
-}
-
-private val previewHttpClient: OkHttpClient by lazy {
-    cloudTtsHttpClient.newBuilder().build()
 }

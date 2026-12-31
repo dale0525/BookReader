@@ -45,14 +45,14 @@ internal data class FishAudioVoiceQuery(
     val sortBy: String = "",
 )
 
-/** Fish Audio `/model` 单页结果；`offset = (pageNumber - 1) * pageSize`。 */
+/** Fish Audio `/model` 单页结果；`offset = (pageNumber - 1) * pageSize`（Long 防溢出）。 */
 internal data class FishAudioVoicePage(
     val voices: List<CloudTtsVoiceDescriptor>,
     val hasMore: Boolean,
     val pageSize: Int,
     val pageNumber: Int,
 ) {
-    val offset: Int get() = (pageNumber - 1) * pageSize
+    val offset: Long get() = (pageNumber.toLong() - 1L) * pageSize.toLong()
 }
 
 /**
@@ -66,7 +66,7 @@ internal data class FishAudioVoicePage(
  * - 日志与异常提示严禁出现明文 API Key 或用户正文；错误响应原文只用于分类，不回显。
  */
 internal class FishAudioCloudTtsProvider(
-    httpClient: OkHttpClient = cloudTtsHttpClient,
+    httpClient: OkHttpClient = fishAudioHttpClient,
 ) : CloudTtsProvider {
     /**
      * OkHttp 5.5 会在收到 `503 + Retry-After: 0` 时自行重发一次请求，绕过本类的重试上限；
@@ -99,48 +99,64 @@ internal class FishAudioCloudTtsProvider(
         query: FishAudioVoiceQuery,
     ): List<CloudTtsVoiceDescriptor> {
         require(engine.apiKey.isNotBlank()) { "Fish Audio API Key 不能为空" }
-        val normalized = query.copy(
-            pageSize = query.pageSize.coerceIn(1, MAX_PAGE_SIZE),
-            pageNumber = query.pageNumber.coerceAtLeast(1),
-        )
+        if (query.pageNumber < 1 || query.pageSize < 1) return emptyList()
+        val normalized = query.copy(pageSize = query.pageSize.coerceAtMost(MAX_PAGE_SIZE))
         val voices = mutableListOf<CloudTtsVoiceDescriptor>()
         var page = normalized.pageNumber
         while (true) {
-            val offset = (page - 1) * normalized.pageSize
-            if (offset >= MAX_VOICE_OFFSET) break
+            val offset = (page.toLong() - 1L) * normalized.pageSize.toLong()
+            if (offset >= MAX_VOICE_OFFSET.toLong()) break
             val result = fetchVoicePage(engine, normalized.copy(pageNumber = page))
             voices += result.voices
             if (!result.hasMore) break
             // 下一页起始 offset = page * pageSize；必须严格小于 max_offset=1000 才发请求。
-            if (page * normalized.pageSize >= MAX_VOICE_OFFSET) break
+            if (page.toLong() * normalized.pageSize.toLong() >= MAX_VOICE_OFFSET.toLong()) break
             page++
         }
         return voices
     }
 
-    /** 单页查询（暴露全部筛选参数，供调用方分页或单测）。 */
+    /** 单页查询（暴露全部筛选参数，供调用方分页或单测）；越界/非法页在发送前直接返回空页。 */
     internal fun fetchVoicePage(
         engine: CloudTtsEngine,
         query: FishAudioVoiceQuery = FishAudioVoiceQuery(),
     ): FishAudioVoicePage {
         require(engine.apiKey.isNotBlank()) { "Fish Audio API Key 不能为空" }
-        val normalized = query.copy(
-            pageSize = query.pageSize.coerceIn(1, MAX_PAGE_SIZE),
-            pageNumber = query.pageNumber.coerceAtLeast(1),
-        )
+        if (query.pageNumber < 1 || query.pageSize < 1) {
+            return FishAudioVoicePage(
+                voices = emptyList(),
+                hasMore = false,
+                pageSize = query.pageSize,
+                pageNumber = query.pageNumber,
+            )
+        }
+        val pageSize = query.pageSize.coerceAtMost(MAX_PAGE_SIZE)
+        val pageNumber = query.pageNumber
+        val offset = (pageNumber.toLong() - 1L) * pageSize.toLong()
+        if (offset >= MAX_VOICE_OFFSET.toLong()) {
+            return FishAudioVoicePage(
+                voices = emptyList(),
+                hasMore = false,
+                pageSize = pageSize,
+                pageNumber = pageNumber,
+            )
+        }
         val page = fetchModelPage(
             apiKey = engine.apiKey,
-            url = fishModelUrl(engine.baseUrl, normalized),
-            pageSize = normalized.pageSize,
-            pageNumber = normalized.pageNumber,
+            url = fishModelUrl(
+                engine.baseUrl,
+                query.copy(pageSize = pageSize, pageNumber = pageNumber),
+            ),
+            pageSize = pageSize,
+            pageNumber = pageNumber,
         )
         return FishAudioVoicePage(
             voices = page.items.mapNotNull { element ->
                 element.takeIf { it.isJsonObject }?.asJsonObject?.let(::parseVoice)
             },
-            hasMore = page.hasMore,
-            pageSize = normalized.pageSize,
-            pageNumber = normalized.pageNumber,
+            hasMore = page.hasMore && offset + pageSize.toLong() < MAX_VOICE_OFFSET.toLong(),
+            pageSize = pageSize,
+            pageNumber = pageNumber,
         )
     }
 
@@ -398,7 +414,8 @@ internal class FishAudioCloudTtsProvider(
             val trimmed = value?.trim().orEmpty()
             if (trimmed.isEmpty()) return null
             trimmed.toLongOrNull()?.let { seconds ->
-                if (seconds <= 0L) return 0L
+                if (seconds < 0L) return null
+                if (seconds == 0L) return 0L
                 if (seconds > MAX_RETRY_AFTER_MS / 1000L) return Long.MAX_VALUE
                 return seconds * 1000L
             }

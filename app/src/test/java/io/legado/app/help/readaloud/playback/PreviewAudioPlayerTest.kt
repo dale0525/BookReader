@@ -2,6 +2,7 @@ package io.legado.app.help.readaloud.playback
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import io.legado.app.help.http.SSLHelper
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -11,12 +12,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -292,6 +296,58 @@ class PreviewAudioPlayerTest {
         } finally {
             releaseServer.countDown()
         }
+    }
+
+    @Test
+    fun `fish and preview clients use secure platform defaults and disable ssl redirects`() {
+        val defaultClient = OkHttpClient()
+        for (safe in listOf(fishAudioHttpClient, previewAudioHttpClient)) {
+            assertFalse(safe.followSslRedirects)
+            assertEquals(
+                defaultClient.hostnameVerifier.javaClass,
+                safe.hostnameVerifier.javaClass,
+            )
+            assertNotSame(SSLHelper.unsafeHostnameVerifier, safe.hostnameVerifier)
+            assertNotSame(SSLHelper.unsafeSSLSocketFactory, safe.sslSocketFactory)
+        }
+        assertNotSame(fishAudioHttpClient, previewAudioHttpClient)
+    }
+
+    @Test
+    fun `stale generation late registration cannot cancel newer download call`() {
+        val client = OkHttpClient()
+        val slot = PreviewCallSlot()
+
+        // 新代已开始后旧代线程才注册：必须被拒并只取消旧 Call，绝不能误杀新 Call。
+        val staleCall: Call = client.newCall(
+            Request.Builder().url("http://127.0.0.1:1/stale").build(),
+        )
+        val newCall: Call = client.newCall(
+            Request.Builder().url("http://127.0.0.1:1/new").build(),
+        )
+        slot.invalidate(2)
+        assertTrue(slot.register(2, newCall))
+        assertFalse(slot.register(1, staleCall))
+        assertTrue(staleCall.isCanceled())
+        assertFalse("stale late registration must not cancel newer call", newCall.isCanceled())
+        slot.release(staleCall)
+        assertFalse(newCall.isCanceled())
+
+        // 旧代先占槽、随后新代 invalidate 时只取消旧 Call，新代注册不受旧代释放影响。
+        val slot2 = PreviewCallSlot()
+        val oldCall2: Call = client.newCall(
+            Request.Builder().url("http://127.0.0.1:1/old").build(),
+        )
+        val newCall2: Call = client.newCall(
+            Request.Builder().url("http://127.0.0.1:1/newer").build(),
+        )
+        slot2.invalidate(1)
+        assertTrue(slot2.register(1, oldCall2))
+        slot2.invalidate(2)
+        assertTrue(oldCall2.isCanceled())
+        assertTrue(slot2.register(2, newCall2))
+        slot2.release(oldCall2)
+        assertFalse(newCall2.isCanceled())
     }
 
     private fun waitUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean) {

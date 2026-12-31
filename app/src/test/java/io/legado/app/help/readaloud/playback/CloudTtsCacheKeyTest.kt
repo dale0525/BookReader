@@ -32,7 +32,7 @@ class CloudTtsCacheKeyTest {
 
     private fun key(
         voice: ReadAloudVoice = this.voice,
-        engine: CloudTtsEngine? = this.engine,
+        engine: CloudTtsEngine = this.engine,
         emotion: String = "cheerful",
         enableSpeechEmotion: Boolean = true,
         roleType: SpeechRoleType = SpeechRoleType.Unknown,
@@ -74,10 +74,13 @@ class CloudTtsCacheKeyTest {
             key(engine = engine.copy(baseUrl = "https://proxy.example.com")),
         )
         assertNotEquals(key(), key(engine = engine.copy(optionsJson = "{\"k\":1}")))
-        // 尾斜杠规范化后等价，不应无故产生新键。
+        // Fish baseUrl 复用 provider 的结构化规范化：空值默认地址、尾斜杠、重复 /v1 别名同键。
         assertEquals(key(), key(engine = engine.copy(baseUrl = "https://api.fish.audio/")))
-        // 引擎快照缺失时与有快照时也不同，避免旧快照/缺快照误命中。
-        assertNotEquals(key(), key(engine = null))
+        assertEquals(key(), key(engine = engine.copy(baseUrl = "")))
+        assertEquals(
+            key(engine = engine.copy(baseUrl = "https://api.fish.audio/v1/v1/")),
+            key(engine = engine.copy(baseUrl = "https://api.fish.audio")),
+        )
     }
 
     @Test

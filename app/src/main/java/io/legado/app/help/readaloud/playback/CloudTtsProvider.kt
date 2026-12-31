@@ -48,6 +48,24 @@ internal val cloudTtsHttpClient: OkHttpClient by lazy {
         .build()
 }
 
+/**
+ * Fish Audio 与音色试听专用客户端：不继承 HttpHelper 的 trust-all SSL / permissive hostnameVerifier，
+ * 沿用 OkHttp 平台默认的 SSLSocketFactory、X509TrustManager 与 hostnameVerifier，
+ * 并禁止 HTTPS 与明文 HTTP 之间跨协议重定向。
+ */
+private fun secureTtsHttpClient(): OkHttpClient =
+    OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
+        .followSslRedirects(false)
+        .build()
+
+internal val fishAudioHttpClient: OkHttpClient by lazy { secureTtsHttpClient() }
+
+internal val previewAudioHttpClient: OkHttpClient by lazy { secureTtsHttpClient() }
+
 internal fun Response.requireCloudTtsSuccessful(providerName: String): Response {
     if (isSuccessful) return this
     val detail = body.string().trim().take(2_000)

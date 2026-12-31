@@ -19,10 +19,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -399,6 +402,7 @@ class FishAudioCloudTtsProviderTest {
         val now = 1_700_000_000_000L
         assertEquals(2_000L, FishAudioCloudTtsProvider.parseRetryAfterMillis("2", now))
         assertEquals(0L, FishAudioCloudTtsProvider.parseRetryAfterMillis("0", now))
+        assertNull(FishAudioCloudTtsProvider.parseRetryAfterMillis("-1", now))
         assertTrue(
             FishAudioCloudTtsProvider.parseRetryAfterMillis("120", now)!! >
                 FishAudioCloudTtsProvider.MAX_RETRY_AFTER_MS,
@@ -407,6 +411,10 @@ class FishAudioCloudTtsProviderTest {
             .apply { timeZone = TimeZone.getTimeZone("GMT") }
             .format(Date(now + 5_000L))
         assertEquals(5_000L, FishAudioCloudTtsProvider.parseRetryAfterMillis(dateHeader, now))
+        val pastDateHeader = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("GMT") }
+            .format(Date(now - 5_000L))
+        assertEquals(0L, FishAudioCloudTtsProvider.parseRetryAfterMillis(pastDateHeader, now))
         assertNull(FishAudioCloudTtsProvider.parseRetryAfterMillis("not-a-date", now))
 
         captured.clear()
@@ -552,15 +560,37 @@ class FishAudioCloudTtsProviderTest {
             release.await(5, TimeUnit.SECONDS)
             runCatching { respond(exchange, 200, "audio/mpeg", byteArrayOf(1)) }
         }
+        val activeCall = AtomicReference<Call?>()
+        val canceledEvent = CountDownLatch(1)
+        val cancelClient = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .eventListener(object : EventListener() {
+                override fun canceled(call: Call) {
+                    canceledEvent.countDown()
+                }
+            })
+            .addNetworkInterceptor { chain ->
+                activeCall.set(chain.call())
+                chain.proceed(chain.request())
+            }
+            .build()
+        val cancelProvider = FishAudioCloudTtsProvider(cancelClient)
         try {
             val job = async(Dispatchers.Default) {
-                provider.synthesizeAsync(engine(), request())
+                cancelProvider.synthesizeAsync(engine(), request())
             }
             assertTrue(started.await(3, TimeUnit.SECONDS))
+            val call = activeCall.get()
+            assertNotNull(call)
+            assertFalse(call!!.isCanceled())
             val cancelAt = System.currentTimeMillis()
             job.cancelAndJoin()
             assertTrue("cancel should not wait for server", System.currentTimeMillis() - cancelAt < 2_000L)
             assertTrue(job.isCancelled)
+            assertTrue("in-flight OkHttp Call must be canceled", call.isCanceled())
+            assertTrue("OkHttp canceled event must fire", canceledEvent.await(2, TimeUnit.SECONDS))
         } finally {
             release.countDown()
         }
@@ -652,7 +682,7 @@ class FishAudioCloudTtsProviderTest {
             engine(),
             FishAudioVoiceQuery(pageSize = 100, pageNumber = 3),
         )
-        assertEquals(200, page.offset)
+        assertEquals(200L, page.offset)
         assertEquals(false, page.hasMore)
         assertEquals("3", "http://localhost${captured.single().uri}".toHttpUrl().queryParameter("page_number"))
 
@@ -660,6 +690,134 @@ class FishAudioCloudTtsProviderTest {
         val voices = provider.fetchVoices(engine(), FishAudioVoiceQuery(pageSize = 100, pageNumber = 3))
         assertEquals(1, voices.size)
         assertEquals(1, captured.size)
+    }
+
+    @Test
+    fun `single page rejects offset beyond max offset and invalid pages without requests`() {
+        captured.clear()
+        responder = { exchange ->
+            respond(
+                exchange, 200, "application/json",
+                json("""{"items":[{"_id":"v","title":"男声"}],"has_more":true}"""),
+            )
+        }
+        val beyond = provider.fetchVoicePage(
+            engine(),
+            FishAudioVoiceQuery(pageSize = 100, pageNumber = 11),
+        )
+        assertEquals(1_000L, beyond.offset)
+        assertTrue(beyond.voices.isEmpty())
+        assertFalse(beyond.hasMore)
+        assertTrue(captured.isEmpty())
+
+        for (query in listOf(
+            FishAudioVoiceQuery(pageSize = 100, pageNumber = 0),
+            FishAudioVoiceQuery(pageSize = 0, pageNumber = 1),
+            FishAudioVoiceQuery(pageSize = 100, pageNumber = -1),
+        )) {
+            val page = provider.fetchVoicePage(engine(), query)
+            assertTrue("query=$query must return empty page", page.voices.isEmpty())
+            assertFalse(page.hasMore)
+            assertTrue("query=$query must not issue requests", captured.isEmpty())
+        }
+    }
+
+    @Test
+    fun `page ten converges hasMore false at max offset boundary`() {
+        captured.clear()
+        responder = { exchange ->
+            respond(
+                exchange, 200, "application/json",
+                json("""{"items":[{"_id":"v","title":"男声"}],"has_more":true}"""),
+            )
+        }
+        val page = provider.fetchVoicePage(
+            engine(),
+            FishAudioVoiceQuery(pageSize = 100, pageNumber = 10),
+        )
+        assertEquals(900L, page.offset)
+        assertEquals(1, captured.size)
+        assertFalse("offset + pageSize >= 1000 must clamp hasMore=false", page.hasMore)
+    }
+
+    @Test
+    fun `large page numbers use long offset and never overflow or send requests`() {
+        captured.clear()
+        val maxPage = Int.MAX_VALUE
+        val page = provider.fetchVoicePage(
+            engine(),
+            FishAudioVoiceQuery(pageSize = 100, pageNumber = maxPage),
+        )
+        assertEquals((maxPage.toLong() - 1L) * 100L, page.offset)
+        assertTrue(page.voices.isEmpty())
+        assertFalse(page.hasMore)
+        assertTrue(captured.isEmpty())
+
+        val voices = provider.fetchVoices(
+            engine(),
+            FishAudioVoiceQuery(pageSize = 100, pageNumber = maxPage),
+        )
+        assertTrue(voices.isEmpty())
+        assertTrue(captured.isEmpty())
+
+        val bothMax = provider.fetchVoicePage(
+            engine(),
+            FishAudioVoiceQuery(pageSize = Int.MAX_VALUE, pageNumber = Int.MAX_VALUE),
+        )
+        assertTrue(bothMax.voices.isEmpty())
+        assertFalse(bothMax.hasMore)
+        assertTrue(bothMax.offset > 0L)
+        assertTrue(captured.isEmpty())
+    }
+
+    @Test
+    fun `negative retry after falls back to exponential backoff`() {
+        captured.clear()
+        val attempts = AtomicInteger(0)
+        responder = { exchange ->
+            if (attempts.incrementAndGet() == 1) {
+                respond(
+                    exchange, 429, "application/json",
+                    json("""{"code":"rate_limit"}"""),
+                    headers = mapOf("Retry-After" to "-1"),
+                )
+            } else {
+                respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3))
+            }
+        }
+        val startedAt = System.currentTimeMillis()
+        synthesizeSync(request())
+        val elapsed = System.currentTimeMillis() - startedAt
+        assertEquals(2, captured.size)
+        assertTrue("negative Retry-After must not retry immediately, elapsed=$elapsed", elapsed >= 400L)
+    }
+
+    @Test
+    fun `503 with http date retry after passes through network interceptor`() {
+        captured.clear()
+        val attempts = AtomicInteger(0)
+        val targetSecond = ((System.currentTimeMillis() / 1000L) + 2L) * 1000L
+        val futureDate = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("GMT") }
+            .format(Date(targetSecond))
+        responder = { exchange ->
+            if (attempts.incrementAndGet() == 1) {
+                respond(
+                    exchange, 503, "application/json",
+                    json("""{"code":"unavailable"}"""),
+                    headers = mapOf("Retry-After" to futureDate),
+                )
+            } else {
+                respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3))
+            }
+        }
+        val startedAt = System.currentTimeMillis()
+        val audio = synthesizeSync(request())
+        val elapsed = System.currentTimeMillis() - startedAt
+        assertArrayEquals(byteArrayOf(1, 2, 3), audio.bytes)
+        assertEquals(2, captured.size)
+        // 若网络拦截器没把 503 的 Retry-After 日期传进来，会回退 500ms 指数退避而不是等到目标秒。
+        assertTrue("expected HTTP-date wait >= 800ms, elapsed=$elapsed", elapsed >= 800L)
     }
 
     @Test

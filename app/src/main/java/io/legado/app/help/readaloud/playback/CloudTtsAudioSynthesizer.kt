@@ -47,6 +47,30 @@ class CloudTtsAudioSynthesizer internal constructor(
         output.length() > 0
     }
 
+    /**
+     * 使用调用方在 suspend 边界一次性读取的权威引擎快照合成，不再二次查库；
+     * 供朗读服务保证缓存键、静音判定与实际合成使用同一份配置。
+     */
+    suspend fun synthesize(
+        engine: CloudTtsEngine,
+        voice: ReadAloudVoice,
+        text: String,
+        output: File,
+        styleOverride: String = "",
+        characterPerformance: CharacterPerformanceProfile? = null,
+        roleType: SpeechRoleType = SpeechRoleType.Unknown,
+        enableSpeechEmotion: Boolean = true,
+    ): Boolean = synthesizeWithEngine(
+        engine = engine,
+        voice = voice,
+        text = text,
+        output = output,
+        styleOverride = styleOverride,
+        characterPerformance = characterPerformance,
+        roleType = roleType,
+        enableSpeechEmotion = enableSpeechEmotion,
+    )
+
     suspend fun synthesize(
         voice: ReadAloudVoice,
         text: String,
@@ -57,6 +81,28 @@ class CloudTtsAudioSynthesizer internal constructor(
         enableSpeechEmotion: Boolean = true,
     ): Boolean = withContext(Dispatchers.IO) {
         val engine = engineGateway.get(voice.engineId) ?: return@withContext false
+        synthesizeWithEngine(
+            engine = engine,
+            voice = voice,
+            text = text,
+            output = output,
+            styleOverride = styleOverride,
+            characterPerformance = characterPerformance,
+            roleType = roleType,
+            enableSpeechEmotion = enableSpeechEmotion,
+        )
+    }
+
+    private suspend fun synthesizeWithEngine(
+        engine: CloudTtsEngine,
+        voice: ReadAloudVoice,
+        text: String,
+        output: File,
+        styleOverride: String,
+        characterPerformance: CharacterPerformanceProfile?,
+        roleType: SpeechRoleType,
+        enableSpeechEmotion: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
         if (!engine.enabled) return@withContext false
         val config = runCatching {
             GSON.fromJson(voice.traitsJson, CloudTtsVoiceConfig::class.java)
@@ -132,7 +178,7 @@ internal fun shouldSkipCloudSpeech(provider: CloudTtsProviderType?, text: String
  */
 internal fun cloudTtsAudioCacheSourceKey(
     voice: ReadAloudVoice,
-    engine: CloudTtsEngine?,
+    engine: CloudTtsEngine,
     emotion: String,
     enableSpeechEmotion: Boolean,
     roleType: SpeechRoleType,
@@ -140,10 +186,10 @@ internal fun cloudTtsAudioCacheSourceKey(
     characterUpdatedAt: Long,
 ): String {
     val effectiveEmotion = if (enableSpeechEmotion) emotion else ""
-    val engineProvider = engine?.provider?.storageValue.orEmpty()
-    val engineModel = engine?.model?.trim().orEmpty()
-    val engineBaseUrl = normalizeCacheBaseUrl(engine?.baseUrl.orEmpty())
-    val engineOptionsDigest = sha256Hex(engine?.optionsJson.orEmpty())
+    val engineProvider = engine.provider.storageValue
+    val engineModel = engine.model.trim()
+    val engineBaseUrl = normalizeCacheBaseUrl(engine)
+    val engineOptionsDigest = sha256Hex(engine.optionsJson)
     val traitsDigest = sha256Hex(voice.traitsJson)
     return "cloud:${voice.id}:${voice.revision}:" +
         "provider:$engineProvider:model:$engineModel:base:$engineBaseUrl:options:$engineOptionsDigest:" +
@@ -161,8 +207,13 @@ internal fun speakFileKeyMaterial(sourceKey: String, speechRate: Int, content: S
         "$sourceKey-|-$speechRate-|-$content"
     }
 
-private fun normalizeCacheBaseUrl(baseUrl: String): String =
-    baseUrl.trim().trimEnd('/')
+private fun normalizeCacheBaseUrl(engine: CloudTtsEngine): String =
+    if (engine.provider == CloudTtsProviderType.FishAudio) {
+        // 与真实请求同一套结构化规范化：默认地址、尾斜杠、重复 /v1 别名必须命中同一缓存键。
+        FishAudioCloudTtsProvider.fishBaseUrl(engine.baseUrl).toString()
+    } else {
+        engine.baseUrl.trim().trimEnd('/')
+    }
 
 internal fun sha256Hex(input: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))

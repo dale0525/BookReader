@@ -9,6 +9,7 @@ import io.legado.app.support.InMemoryAppDatabaseFixture
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -92,6 +93,28 @@ class CloudTtsEngineRepositoryTest {
         // 同一事务提交后，引擎新配置与 revision 均可见。
         assertEquals("https://proxy.example.com", repo.get("fish-1")?.baseUrl)
         assertEquals("s3-pro", repo.get("fish-1")?.model)
+    }
+
+    @Test
+    fun `engine write rolls back atomically when transaction revision bump fails`() = runBlocking {
+        val repo = repository()
+        repo.upsert(engine())
+        insertCloudVoice("fish-1", revision = 2L)
+        // 用 SQLite trigger 让事务内的 revision bump UPDATE 失败，验证引擎写入一起回滚（不引入 MockK/Koin）。
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_cloud_voice_bump BEFORE UPDATE ON read_aloud_voices " +
+                "BEGIN SELECT RAISE(ABORT, 'bump failed'); END",
+        )
+
+        val error = runCatching {
+            repo.upsert(engine(model = "s3-pro", baseUrl = "https://proxy.example.com"))
+        }.exceptionOrNull()
+        assertNotNull("bump failure must propagate", error)
+
+        assertEquals(2L, revisionOf("voice-fish-1"))
+        val unchanged = repo.get("fish-1")
+        assertEquals("s3-pro-free", unchanged?.model)
+        assertEquals("https://api.fish.audio", unchanged?.baseUrl)
     }
 
     @Test
