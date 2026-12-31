@@ -10,11 +10,34 @@ import io.legado.app.domain.model.readaloud.SpeechRoleType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.core.module.dsl.singleOf
+import org.koin.dsl.module
+import org.koin.core.context.GlobalContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BuildSpeechPlanUseCaseTest {
+
+    @Test
+    fun `koin resolves single argument constructor without Function2 binding`() {
+        startKoin {
+            modules(
+                module {
+                    single<ReadAloudVoiceGateway> { FakeVoiceGateway(emptyList(), emptyList()) }
+                    singleOf(::BuildSpeechPlanUseCase)
+                },
+            )
+        }
+        try {
+            val resolved = GlobalContext.get().get<BuildSpeechPlanUseCase>()
+            assertTrue(resolved != null)
+        } finally {
+            stopKoin()
+        }
+    }
 
     @Test
     fun `uses character voice and deterministic fallbacks`() = runBlocking {
@@ -36,7 +59,7 @@ class BuildSpeechPlanUseCaseTest {
         ).single()
 
         assertEquals(characterVoice, plan.voice)
-        assertEquals(listOf(unknownVoice, narratorVoice), plan.fallbackVoices)
+        assertEquals(listOf(narratorVoice), plan.fallbackVoices)
     }
 
     @Test
@@ -61,7 +84,7 @@ class BuildSpeechPlanUseCaseTest {
     }
 
     @Test
-    fun `leaves route empty when only another character voice exists`() = runBlocking {
+    fun `reuses used voice when pool is exhausted instead of leaving cue unbound`() = runBlocking {
         val otherCharacterVoice = voice("other-character")
         val gateway = FakeVoiceGateway(
             voices = listOf(otherCharacterVoice),
@@ -75,7 +98,8 @@ class BuildSpeechPlanUseCaseTest {
             segments = listOf(segment(SpeechRoleType.Character, "missing")),
         ).single()
 
-        assertEquals(null, plan.voice)
+        // 首次自动选音不预先剔除已用音色；池耗尽时复用已用音色，不再留空不绑定
+        assertEquals(otherCharacterVoice, plan.voice)
         assertEquals(emptyList<ReadAloudVoice>(), plan.fallbackVoices)
     }
 

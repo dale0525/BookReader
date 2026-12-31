@@ -50,6 +50,20 @@ data class ReadAloudPlayerUiState(
     val bgMode: Int = 0,
     val activeSheet: ReadAloudPlayerSheet? = null,
     val voices: ImmutableList<ReadAloudVoiceItemUi> = persistentListOf(),
+    /** AI 分析降级 + 音色回退的只读状态（T3 只消费渲染，不做视图决策）。 */
+    val degrade: ReadAloudDegradeUi = ReadAloudDegradeUi(),
+)
+
+@Stable
+data class ReadAloudDegradeUi(
+    val hasAiDegrade: Boolean = false,
+    /** `not_configured` / `failed` / `timeout`，空 = 无降级。 */
+    val aiReason: String = "",
+    val aiDetail: String = "",
+    val aiChapterIndex: Int = -1,
+    val hasVoiceFallback: Boolean = false,
+    /** 发生音色回退后实际使用的兜底音色名（去重）；无法定位时回落为角色 id。 */
+    val voiceFallbackNames: ImmutableList<String> = persistentListOf(),
 )
 
 @Stable

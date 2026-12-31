@@ -32,6 +32,25 @@ object RuleBasedSpeechSegmenter {
         "(?:说|说道|问|问道|答|答道|喊|喊道|叫|叫道|喝道|笑道|低声道|沉声道|怒道|开口道)$"
     )
 
+    /** 说话动词（仅用于紧贴引号前后锚定判档，避免把叙述里的引用语境误判为台词）。 */
+    private val speechVerbRegex = Regex(
+        "(?:说道|说|问道|问|答道|答|喊道|喊|叫道|叫|喝道|骂道|笑道|吼道|低声道|沉声道|怒道|" +
+            "开口道|开口|嘟囔|嘟哝|呢喃|喃喃|低语|嘀咕|冷笑|嗤笑)"
+    )
+
+    /** 引用/术语语境：`名为“青锋”`、`小说里的'术语'` 这类引号不是角色台词。 */
+    private val termReferenceRegex = Regex(
+        "(?:名为|叫做|叫作|所谓|术语|写着|印着|标着|称作|称为|里的|中的|上的|这个词|这几个字|二字)"
+    )
+
+    /** 剥离引号前后的标点再判断是不是「说话动词收尾」。 */
+    private val cueTrimChars = setOf('：', ':', '，', ',', ' ', '\u3000', '。', '！', '？', '…', '!', '?')
+
+    /** 整段几乎只有这一句引号对白时，句首句尾允许的填充标点。 */
+    private val standalonePunctuation = setOf(
+        '，', ',', '。', '！', '？', '!', '?', '…', '、', '；', ';', ' ', '\u3000',
+    )
+
     fun segment(paragraphs: List<CanonicalSpeechParagraph>): List<SpeechSegmentDraft> =
         segment(paragraphs, ContentSplitPolicy.SentenceLevel)
 
@@ -154,17 +173,62 @@ object RuleBasedSpeechSegmenter {
         output += paragraph.segment(start, end, SpeechRoleType.Narrator, 0.95f)
     }
 
+    /**
+     * 判断一对引号是角色对白（Character）还是叙述里的引用词（Narrator）。
+     *
+     * 短台词（`“好！”`、`“滚！”`、`“嗯”`、`「不」`）不能只按长度判旁白：结合说话动词、
+     * 句末标点与「整段就是一句对白」的对话上下文，才把它们正确识别为角色对白；
+     * `此物名为“青锋”` 这类真正嵌在叙述里的短引用词仍判旁白。
+     */
     private fun quoteRole(text: String, openIndex: Int, closeIndex: Int): SpeechRoleType {
         val contextBefore = text.substring((openIndex - 24).coerceAtLeast(0), openIndex)
         if (thoughtCueRegex.containsMatchIn(contextBefore)) return SpeechRoleType.Thought
         if (closeIndex < 0) return SpeechRoleType.Character
         val inner = text.substring(openIndex + 1, closeIndex).trim()
-        return if (inner.length >= 6 || inner.any(sentencePunctuation::contains)) {
+        if (inner.isEmpty()) return SpeechRoleType.Narrator
+        val contextAfter = text.substring(closeIndex + 1, (closeIndex + 25).coerceAtMost(text.length))
+        val hasTerminal = inner.any(sentencePunctuation::contains)
+        val termContext = termReferenceRegex.containsMatchIn(contextBefore) ||
+            termReferenceRegex.containsMatchIn(contextAfter)
+        // 明确紧邻引号的说话动词优先于「里的/中的」这类弱引用语境：
+        // 「他看着手里的剑喊道：“滚！”」必须判对白，不能被「里的」压掉。
+        val hasSpeechVerb = speechVerbBefore(contextBefore) || speechVerbAfter(contextAfter)
+        val standalone = isStandaloneQuote(text, openIndex, closeIndex)
+        return if (standalone || hasSpeechVerb || hasTerminal && !termContext ||
+            inner.length >= 6 && !termContext
+        ) {
             SpeechRoleType.Character
         } else {
             SpeechRoleType.Narrator
         }
     }
+
+    /** 引号前紧邻的说话动词必须贴着引号收尾（限定长度窗口，不做全文任意匹配）。 */
+    private fun speechVerbBefore(contextBefore: String): Boolean {
+        val stripped = contextBefore.trimEnd { it in cueTrimChars }
+        if (stripped.isEmpty() || stripped.length > 12) return false
+        if (stripped.last() in speechVerbEndings) return true
+        val match = speechVerbRegex.find(stripped) ?: return false
+        return match.range.last == stripped.lastIndex
+    }
+
+    /** 引号后紧邻的说话动词必须以引号结束处开头（允许标点/空白间隔）。 */
+    private fun speechVerbAfter(contextAfter: String): Boolean {
+        val leading = contextAfter.trimStart { it in cueTrimChars }
+        if (leading.isEmpty()) return false
+        val match = speechVerbRegex.find(leading) ?: return false
+        return match.range.first == 0
+    }
+
+    /** 整段除标点/空白外几乎只有这一句引号对白。 */
+    private fun isStandaloneQuote(text: String, openIndex: Int, closeIndex: Int): Boolean {
+        val before = text.substring(0, openIndex).trim { it.isWhitespace() }
+        val after = text.substring(closeIndex + 1).trim { it.isWhitespace() }
+        return before.all { it in standalonePunctuation } && after.all { it in standalonePunctuation }
+    }
+
+    /** 说话动词的常见收尾字。用单字收尾是为了兜住「摇头道」「咬牙道」这类固定搭配。 */
+    private val speechVerbEndings = setOf('道', '说', '问', '答', '喊', '叫')
 
     private fun String.indexOfNextQuote(start: Int): Int {
         var index = start

@@ -2,11 +2,15 @@ package io.legado.app.help.readaloud.cast
 
 import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
+import androidx.room.withTransaction
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.BookVoiceBindingEntity
 import io.legado.app.data.entities.CastCharacter
+import io.legado.app.data.entities.ReadAloudVoiceEntity
+import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.gateway.AiProfileGateway
 import io.legado.app.domain.gateway.AiStreamEvent
 import io.legado.app.domain.gateway.AiTextGateway
@@ -28,6 +32,141 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+
+/** 一次章节分配的一条待写记录（先算后替：全部算完后在单事务内原子落库）。 */
+internal data class CastAssignmentWrite(
+    val quoteOrdinal: Int,
+    val characterId: String,
+    val characterName: String,
+    val voicePoolLabel: String,
+    val thoughtQuote: Boolean,
+)
+
+/** 整章分配计划：所有副作用先在内存里算完，最后一个 Room 事务原子落库。 */
+internal class CastPlanBuilder(
+    val bookUrl: String,
+    val chapterIndex: Int,
+    val reassign: Boolean,
+) {
+    val newCharacters = ArrayList<CastCharacter>()
+    val updatedCharacters = LinkedHashMap<String, CastCharacter>()
+    val profileUpserts = LinkedHashMap<String, BookCharacterProfile>()
+    val bindingUpserts = LinkedHashMap<String, BookVoiceBindingEntity>()
+    /** 自动写绑定前读到的权威音色基线：空串表示原本无绑定，用于事务内识别并发胜者。 */
+    val bindingBaselines = HashMap<String, String>()
+    val aiCreatedProfileIds = ArrayList<String>()
+    val assignments = ArrayList<CastAssignmentWrite>()
+    var memory: String? = null
+
+    fun toCommitPlan() = CastCommitPlan(
+        bookUrl = bookUrl,
+        chapterIndex = chapterIndex,
+        reassign = reassign,
+        newCharacters = newCharacters.distinctBy { it.id },
+        updatedCharacters = updatedCharacters.values.filter { updated ->
+            newCharacters.none { it.id == updated.id }
+        },
+        profileUpserts = profileUpserts.values.toList(),
+        bindingUpserts = bindingUpserts.values.toList(),
+        bindingBaselines = bindingBaselines.toMap(),
+        aiCreatedProfileIds = aiCreatedProfileIds.distinct(),
+        memory = memory,
+        assignments = assignments.toList(),
+    )
+}
+
+/** 全部窗口输出都无效（含合法空数组 []）绝不当成合法空并清空整章。 */
+internal fun validateChapterPlan(plan: CastPlanBuilder) {
+    if (plan.assignments.isEmpty()) {
+        error("AI 未返回任何有效角色分配，保留本章原分配")
+    }
+}
+
+internal data class CastCommitPlan(
+    val bookUrl: String,
+    val chapterIndex: Int,
+    val reassign: Boolean,
+    val newCharacters: List<CastCharacter>,
+    val updatedCharacters: List<CastCharacter>,
+    val profileUpserts: List<BookCharacterProfile>,
+    val bindingUpserts: List<BookVoiceBindingEntity>,
+    val bindingBaselines: Map<String, String>,
+    val aiCreatedProfileIds: List<String>,
+    val memory: String?,
+    val assignments: List<CastAssignmentWrite>,
+)
+
+/**
+ * 单事务原子提交：档案、角色、自动音色绑定（locked=false）、书级记忆、章节分配。
+ *
+ * 任何写入失败（包括事务中途 SQLite 报错）整事务回滚，旧分配/档案/记忆/绑定 100% 保留；
+ * `book_voice_bindings` 中 `locked = true` 的手动锁定永远不会被这里覆盖。
+ * 先算后替：计算阶段根本不会走到这里，所以后窗 AI 失败时前一窗的内存结果也没有落库。
+ */
+internal suspend fun commitCastPlan(plan: CastCommitPlan) {
+    // 统一锁序：先 memoryMutex，再单 Room 事务提交全部业务表（含记忆表/档案镜像），
+    // 事务成功提交后才写偏好账本；任意业务写入失败/取消都会整事务回滚且账本不落盘。
+    AiCastPresetStore.memoryMutex.withLock {
+        val preparedMemory = plan.memory?.takeIf { it.isNotBlank() }?.let { memory ->
+            AiCastPresetStore.prepareMemoryWrite(
+                bookUrl = plan.bookUrl,
+                text = memory,
+                reconcilePools = true,
+                fromAi = true,
+            )
+        }
+        var nextLedger: Map<String, CastMemoryMirror.IdentityOwnership>? = null
+        appDb.withTransaction {
+            CastAssignmentStore.migrateLegacyProfiles(plan.bookUrl)
+            plan.profileUpserts.forEach { appDb.bookKnowledgeDao.upsertCharacterProfile(it) }
+            plan.newCharacters.forEach { appDb.castCharacterDao.insertIgnore(it) }
+            plan.updatedCharacters.forEach { appDb.castCharacterDao.update(it) }
+            plan.bindingUpserts.forEach { binding ->
+                val current = appDb.readAloudVoiceDao.getBinding(
+                    binding.bookUrl, binding.subjectType, binding.subjectId,
+                )
+                val key = "${binding.subjectId}:${binding.subjectId}"
+                val baseline = plan.bindingBaselines[key] ?: ""
+                // 事务内复核：已锁定的手动绑定绝不覆盖；已有/并发胜出的其他权威音色一律让步，
+                // 只有基线未变（含原本无绑定/原本未锁定失效绑定）才写入本次自动/回填结果。
+                if (current?.locked == true) return@forEach
+                if (current != null && current.voiceId.isNotBlank() &&
+                    current.voiceId != baseline
+                ) {
+                    return@forEach
+                }
+                appDb.readAloudVoiceDao.upsertBinding(binding)
+            }
+            if (plan.reassign) {
+                appDb.chapterRoleAssignmentDao.deleteChapter(plan.bookUrl, plan.chapterIndex)
+            }
+            for (write in plan.assignments) {
+                CastAssignmentStore.assign(
+                    bookUrl = plan.bookUrl,
+                    chapterIndex = plan.chapterIndex,
+                    quoteOrdinal = write.quoteOrdinal,
+                    characterId = write.characterId,
+                    characterName = write.characterName,
+                    voicePoolLabel = write.voicePoolLabel,
+                    thoughtQuote = write.thoughtQuote,
+                )
+            }
+            preparedMemory?.let { memory ->
+                nextLedger = AiCastPresetStore.applyMemoryWriteInTransaction(memory)
+            }
+        }
+        if (preparedMemory != null || plan.aiCreatedProfileIds.isNotEmpty()) {
+            val ledger = (nextLedger ?: AiCastPresetStore.identityOwnership(plan.bookUrl))
+                .toMutableMap()
+            plan.aiCreatedProfileIds.forEach { id ->
+                val previous = ledger[id] ?: CastMemoryMirror.IdentityOwnership(id)
+                ledger[id] = previous.copy(aiCreated = true)
+            }
+            AiCastPresetStore.saveIdentityOwnership(plan.bookUrl, ledger)
+        }
+    }
+}
 
 /** AI 分配执行过程中可实时展示的流式片段（供悬浮窗显示，不参与解析）。 */
 sealed interface AiCastStream {
@@ -83,7 +222,10 @@ class AiCastAssignUseCase(
         val plan = castChapterPlan(toc.size, startChapter, chapterCount, endChapter, onlyChapters)
         if (plan.isEmpty()) return Result.success(0)
         val total = plan.size
-        val pools = withContext(Dispatchers.IO) { VoicePoolStore.enabledPoolNames() }
+        val pools = withContext(Dispatchers.IO) {
+            runCatching { VoicePoolStore.enabledPoolNames() }
+                .getOrElse { appDb.voicePoolDao.getEnabled().map { it.name } }
+        }
         val preset = withContext(Dispatchers.IO) { AiCastPresetStore.resolvePreset(presetId) }
         val systemPrompt = AiCastPresetStore.buildSystemPrompt(
             requirement = preset?.instruction ?: AiCastPresetStore.DEFAULT_REQUIREMENT,
@@ -209,15 +351,37 @@ class AiCastAssignUseCase(
             .mapValues { (_, rows) -> rows.maxOf { it.lastChapterIndex } }
         val lastSeenByName = lastSeen.filter { it.characterName.isNotBlank() }.groupBy { it.characterName }
             .mapValues { (_, rows) -> rows.maxOf { it.lastChapterIndex } }
-        // 重新分配在发第一个请求之前就清干净：某一块失败也不该留下半新半旧的分配
-        if (reassign) {
-            appDb.chapterRoleAssignmentDao.deleteChapter(book.bookUrl, chapterIndex)
-        }
-        // 角色档案与本书记忆跨块续用：每块各拿一份空白候选，同一个人会被重复建档
-        CastAssignmentStore.migrateLegacyProfiles(book.bookUrl)
+        // 先算后替：本趟所有写入（记忆/档案/角色/绑定/分配）先在内存中算完，
+        // 各窗口全部成功后再放进同一个 Room 事务原子提交；中途任何失败旧数据 100% 保留。
+        val plan = CastPlanBuilder(book.bookUrl, chapterIndex, reassign)
         val known = appDb.castCharacterDao.getByBook(book.bookUrl).toMutableList()
         // 档案整本取一次给称呼归并用（别名在这里），逐句再查库会把一趟分配变成几百次查询
-        val profiles = appDb.bookKnowledgeDao.getCharacterProfiles(book.bookUrl, 500)
+        val profiles = appDb.bookKnowledgeDao.getCharacterProfiles(book.bookUrl, 500).toMutableList()
+        // 档案里有、cast_characters 还没有的角色先在内存补齐（等 commit 再落库）
+        profiles.filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
+            .filter { profile -> known.none { it.id == profile.id } }
+            .forEach { profile ->
+                val row = CastCharacter(
+                    id = profile.id,
+                    bookUrl = book.bookUrl,
+                    name = profile.name,
+                    poolLabel = VoicePoolStore.poolNameOrEmpty(profile.voiceAgeBand),
+                    voiceId = "",
+                    createdAt = profile.createdAt,
+                    updatedAt = profile.updatedAt,
+                )
+                known += row
+                plan.newCharacters += row
+            }
+        val allVoices = appDb.readAloudVoiceDao.getVoices().associateBy(ReadAloudVoiceEntity::id)
+        val authorBindings = appDb.readAloudVoiceDao.getBindings(book.bookUrl)
+            .filter { it.subjectType == BookVoiceBinding.SUBJECT_CHARACTER }
+            .associate { it.subjectId to it }
+            .toMutableMap()
+        // 计算期不写库：把 legacy cast 镜像纳入内存候选/基准视图，真正落库统一进提交事务。
+        seedLegacyMirrorBindingsInMemory(book.bookUrl, known, profiles, authorBindings, plan)
+        val poolCache = HashMap<String, List<String>>()
+        val voiceContext = VoicePlanContext(allVoices, authorBindings, poolCache, plan)
         var bookMemory = appDb.bookCastMemoryDao.get(book.bookUrl)?.memory.orEmpty()
         var previousSpeakers = emptyList<AiCastPayload.Speaker>()
         for (window in windows) {
@@ -228,7 +392,7 @@ class AiCastAssignUseCase(
                 characters = known.filterNot { isPlaceholderName(it.name) }
                     .map { row ->
                         val profile = profiles.firstOrNull { it.id == row.id }
-                            ?: profiles.firstOrNull { it.name == row.name }
+                            ?: profiles.filter { it.name == row.name }.singleOrNull()
                         AiCastPayload.Character(
                             name = row.name,
                             pool = row.poolLabel,
@@ -267,16 +431,21 @@ class AiCastAssignUseCase(
             // 留着会让这张表一直长，把有名有姓的角色挤出模型的输出预算。
             val nextMemory = parsed.memory?.let(CastMemoryMirror::dropThrowawayExtras).orEmpty()
             if (nextMemory.isNotBlank()) {
-                AiCastPresetStore.setMemory(book.bookUrl, nextMemory, fromAi = true)
+                // 记忆延后到最终事务写入；窗口间继续用最新值作为下一窗上下文
+                plan.memory = nextMemory
                 bookMemory = nextMemory
             }
             val speakerOf = writeAssignments(
                 book.bookUrl, chapterIndex, window, parsed.assignments, pools, known,
-                thoughtOrdinals, profiles,
+                thoughtOrdinals, profiles, voiceContext, plan,
             )
             // 下一块只带最后几条已定说话人：跨块时同一个人接着说不至于换个名字
             previousSpeakers = speakerOf.takeLast(PREVIOUS_SPEAKERS)
         }
+        // 全部窗口输出都无效（含全空 assignments）不得当合法空并清空整章
+        validateChapterPlan(plan)
+        // 所有窗口已解析完毕且无异常，单事务原子提交（中途失败回滚，旧数据 100% 保留）
+        commitCastPlan(plan.toCommitPlan())
     }
 
     /**
@@ -350,12 +519,11 @@ class AiCastAssignUseCase(
         pools: List<String>,
         known: MutableList<CastCharacter>,
         thoughtOrdinals: Set<Int>,
-        profiles: List<BookCharacterProfile>,
+        profiles: MutableList<BookCharacterProfile>,
+        voiceContext: VoicePlanContext,
+        plan: CastPlanBuilder,
     ): List<AiCastPayload.Speaker> {
-        val pending = window.pending.toSet()
-        val byOrdinal = assignments
-            .filter { it.i in pending }
-            .associateBy({ it.i }, { it })
+        val byOrdinal = assignments.associateBy { it.i }
         val speakers = ArrayList<AiCastPayload.Speaker>()
         for (ordinal in window.pending) {
             val answer = byOrdinal[ordinal] ?: continue
@@ -364,23 +532,23 @@ class AiCastAssignUseCase(
             val name = raw.take(24)
             // 池只给全新角色挑；已有角色一律原样复用，否则同一个人会被换出一堆音色
             val pool = resolvePool(answer.pool, pools, known)
-            var character = matchOrCreate(bookUrl, name, pool, known, profiles)
+            var character = matchOrCreateInMemory(bookUrl, name, pool, known, profiles, plan)
             if (character.poolLabel.isBlank() && pool.isNotBlank()) {
                 // 档案里池为空时补上；非空一律不改，改了就等于换声音
                 character = character.copy(poolLabel = pool, updatedAt = System.currentTimeMillis())
-                appDb.castCharacterDao.update(character)
+                plan.updatedCharacters[character.id] = character
+                val knownIndex = known.indexOfFirst { it.id == character.id }
+                if (knownIndex >= 0) known[knownIndex] = character
                 // 补上的池也要出现在人物详情页：档案里那一列一直空着就是「没分配过」的假象
-                CastProfileMirror.ensure(character)
+                planEnsureProfile(character, profiles, plan)
             }
-            // 音色由本地按池补（不联网、不猜），AI 永远没有改音色的权力
-            if (character.voiceId.isBlank()) {
-                character = CastVoicePicker.ensureVoice(character)
-            }
+            // 音色由本地按池补（不联网、不猜），AI 永远没有改音色的权力；
+            // 每次都先按权威绑定对齐镜像（包括禁用锁定同步为权威值，绝不回退旧镜像）
+            character = ensureVoiceInMemory(character, profiles, voiceContext)
             val knownIndex = known.indexOfFirst { it.id == character.id }
             if (knownIndex >= 0) known[knownIndex] = character else known += character
-            CastAssignmentStore.assign(
-                bookUrl = bookUrl,
-                chapterIndex = chapterIndex,
+            // 只攒待写记录，真正的落库推迟到所有窗口算完后的单事务原子提交
+            plan.assignments += CastAssignmentWrite(
                 quoteOrdinal = ordinal,
                 characterId = character.id,
                 characterName = character.name,
@@ -392,22 +560,21 @@ class AiCastAssignUseCase(
         return speakers
     }
 
-    /**
-     * 名字命中已有角色就**原样复用**（池与音色都不动）。
-     *
-     * 同名命中不改池与音色：AI 给的池可能来自「用得最少的启用池」兜底，
-     * 一命中就改池会让同一个名字被配出多种声音。
-     * 只有本书从没出现过的名字才新建档案，此时才需要挑池。
-     *
-     * 匹配先过 [canonicalCastName]：AI 常按书里的叫法给称呼（「小花」而不是「李小花」），
-     * 只按主名精确匹配会把同一个人拆成两条角色档案。
-     */
-    private suspend fun matchOrCreate(
+    internal class VoicePlanContext(
+        val voices: Map<String, ReadAloudVoiceEntity>,
+        val bindings: MutableMap<String, BookVoiceBindingEntity>,
+        val poolCache: MutableMap<String, List<String>>,
+        val plan: CastPlanBuilder,
+    )
+
+    /** 先算后替版 matchOrCreate：不写库，只改内存 known/profiles 并记录待写。 */
+    private fun matchOrCreateInMemory(
         bookUrl: String,
         name: String,
         pool: String,
-        characters: List<CastCharacter>,
-        profiles: List<BookCharacterProfile>,
+        characters: MutableList<CastCharacter>,
+        profiles: MutableList<BookCharacterProfile>,
+        plan: CastPlanBuilder,
     ): CastCharacter {
         canonicalCastName(name, characters, profiles)
             ?.let { main -> characters.firstOrNull { it.name == main }?.let { return it } }
@@ -417,12 +584,194 @@ class AiCastAssignUseCase(
             name = name,
             poolLabel = pool,
         )
-        val inserted = appDb.castCharacterDao.insertIgnore(created)
-        CastProfileMirror.ensure(created)
-        if (inserted > 0 && profiles.none { it.name == name }) {
-            AiCastPresetStore.recordAiCreatedProfile(bookUrl, created.id)
+        val hadSameNameProfile = profiles.any { it.name == name }
+        plan.newCharacters += created
+        planEnsureProfile(created, profiles, plan)
+        if (!hadSameNameProfile) {
+            plan.aiCreatedProfileIds += created.id
         }
+        characters += created
         return created
+    }
+
+    /** 先算后替版 CastProfileMirror.ensure：只改内存 profiles 并记录待写。 */
+    private fun planEnsureProfile(
+        character: CastCharacter,
+        profiles: MutableList<BookCharacterProfile>,
+        plan: CastPlanBuilder,
+    ) {
+        if (character.name.isBlank()) return
+        val bookUrl = character.bookUrl
+        val byId = profiles.indexOfFirst { it.id == character.id }
+        val targetIndex = if (byId >= 0) byId else profiles.indexOfFirst {
+            it.bookUrl == bookUrl && it.name == character.name && it.id != character.id
+        }
+        val now = System.currentTimeMillis()
+        if (targetIndex >= 0) {
+            val target = profiles[targetIndex]
+            val sameIdentity = target.name == character.name &&
+                VoicePoolStore.poolNameOrEmpty(target.voiceAgeBand) == character.poolLabel
+            if (sameIdentity && target.status == BookCharacterProfile.STATUS_ACTIVE) return
+            val updated = target.copy(
+                name = character.name,
+                voiceAgeBand = character.poolLabel,
+                status = BookCharacterProfile.STATUS_ACTIVE,
+                updatedAt = now,
+            )
+            profiles[targetIndex] = updated
+            plan.profileUpserts[updated.id] = updated
+            return
+        }
+        val created = BookCharacterProfile(
+            id = character.id,
+            bookUrl = bookUrl,
+            name = character.name,
+            voiceAgeBand = character.poolLabel,
+            source = BookCharacterProfile.SOURCE_USER,
+            createdAt = character.createdAt,
+            updatedAt = now,
+        )
+        profiles += created
+        plan.profileUpserts[created.id] = created
+    }
+
+    /**
+     * 把旧镜像 `cast_characters.voiceId` 只读投影进内存绑定视图，并记入提交计划的
+     * import 绑定草稿（baseline = 镜像音色，提交事务里 `migrateLegacyProfiles` 回填后才允许
+     * 按原口径修正自动选音）。任何后窗失败都不会提前修改 `book_voice_bindings`。
+     */
+    private fun seedLegacyMirrorBindingsInMemory(
+        bookUrl: String,
+        characters: List<CastCharacter>,
+        profiles: List<BookCharacterProfile>,
+        bindings: MutableMap<String, BookVoiceBindingEntity>,
+        plan: CastPlanBuilder,
+    ) {
+        val active = profiles.filter {
+            it.status == BookCharacterProfile.STATUS_ACTIVE && it.name.isNotBlank()
+        }
+        val byId = active.groupBy { it.id }
+        val byName = active.groupBy { it.name }
+        val byAlias = HashMap<String, MutableList<BookCharacterProfile>>()
+        for (profile in active) {
+            CastVoicePicker.parseTags(profile.aliasesJson).forEach { alias ->
+                byAlias.getOrPut(alias) { ArrayList() }.add(profile)
+            }
+        }
+        val now = System.currentTimeMillis()
+        for (character in characters) {
+            val voiceId = character.voiceId
+            if (voiceId.isBlank()) continue
+            val idMatches = byId[character.id].orEmpty()
+            val exact = if (idMatches.isNotEmpty()) idMatches else byName[character.name].orEmpty()
+            if (exact.size > 1) continue
+            val aliasMatches = if (exact.isEmpty()) byAlias[character.name].orEmpty() else emptyList()
+            if (exact.isEmpty() && aliasMatches.size > 1) continue
+            val subjectId = exact.singleOrNull()?.id
+                ?: aliasMatches.singleOrNull()?.id
+                ?: character.id
+            if (bindings.containsKey(subjectId)) continue
+            if (subjectId != character.id && bindings.containsKey(character.id)) continue
+            val binding = BookVoiceBindingEntity(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+                subjectId = subjectId,
+                voiceId = voiceId,
+                locked = false,
+                source = BookVoiceBinding.SOURCE_IMPORT,
+                createdAt = now,
+                updatedAt = now,
+            )
+            bindings[subjectId] = binding
+            val key = "$subjectId:$subjectId"
+            // migrateLegacyProfiles 会在同一提交事务内先回填出这条 import 绑定，因此基准是它。
+            plan.bindingBaselines[key] = voiceId
+            plan.bindingUpserts[key] = binding
+        }
+    }
+
+    /** 先算后替版 ensureVoice：权威绑定优先、锁定不覆盖、自动选音写 locked=false。 */
+    private suspend fun ensureVoiceInMemory(
+        character: CastCharacter,
+        profiles: List<BookCharacterProfile>,
+        context: VoicePlanContext,
+    ): CastCharacter {
+        val bookUrl = character.bookUrl
+        val voices = context.voices
+        val usable = { id: String ->
+            voices[id]?.let { it.enabled && it.available && !it.excluded } == true
+        }
+        val profile = CastVoicePicker.resolveCanonicalProfile(character.name, character.id, profiles)
+        val subjectId = profile?.id ?: character.id
+        val existing = context.bindings[subjectId] ?: context.bindings[character.id]
+        val now = System.currentTimeMillis()
+        if (existing != null && existing.voiceId.isNotBlank()) {
+            if (usable(existing.voiceId)) {
+                if (character.voiceId == existing.voiceId) return character
+                val mirrored = character.copy(voiceId = existing.voiceId, updatedAt = now)
+                context.plan.updatedCharacters[mirrored.id] = mirrored
+                return mirrored
+            }
+            if (existing.locked) {
+                // 禁用/失效的手动锁定：把 cast 镜像同步为权威绑定 B（绝不保留或回退旧镜像 A）
+                if (character.voiceId == existing.voiceId) return character
+                val mirrored = character.copy(voiceId = existing.voiceId, updatedAt = now)
+                context.plan.updatedCharacters[mirrored.id] = mirrored
+                return mirrored
+            }
+        }
+        // 只有完全无权威绑定时才允许沿用 cast 镜像；有绑定但失效时按池自动重选
+        val currentVoice = if (existing == null) character.voiceId else ""
+        if (currentVoice.isNotBlank() && usable(currentVoice)) {
+            val binding = BookVoiceBindingEntity(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+                subjectId = subjectId,
+                voiceId = currentVoice,
+                locked = false,
+                source = BookVoiceBinding.SOURCE_AUTO,
+            )
+            val key = "$subjectId:$subjectId"
+            context.bindings[subjectId] = binding
+            context.plan.bindingBaselines.getOrPut(key) { existing?.voiceId.orEmpty() }
+            context.plan.bindingUpserts[key] = binding
+            return character
+        }
+        val poolVoiceIds = context.poolCache.getOrPut(character.poolLabel) {
+            // 由 CastVoicePicker 统一封装：优先 VoicePoolStore，缺失时直读池表兜底
+            CastVoicePicker.enabledPoolVoiceIds(character.poolLabel)
+        }
+        val picked = CastVoicePicker.pickAutoVoiceId(
+            bookUrl = bookUrl,
+            characterId = subjectId,
+            canonicalName = profile?.name ?: character.name,
+            profile = profile,
+            bindings = context.bindings.values,
+            voices = voices,
+            poolVoiceIds = poolVoiceIds,
+        ) ?: return character
+        if (existing?.locked != true) {
+            val binding = existing?.copy(
+                voiceId = picked,
+                locked = false,
+                source = BookVoiceBinding.SOURCE_AUTO,
+                updatedAt = now,
+            ) ?: BookVoiceBindingEntity(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+                subjectId = subjectId,
+                voiceId = picked,
+                locked = false,
+                source = BookVoiceBinding.SOURCE_AUTO,
+            )
+            val key = "$subjectId:$subjectId"
+            context.bindings[subjectId] = binding
+            context.plan.bindingBaselines.getOrPut(key) { existing?.voiceId.orEmpty() }
+            context.plan.bindingUpserts[key] = binding
+        }
+        val updated = character.copy(voiceId = picked, updatedAt = now)
+        context.plan.updatedCharacters[updated.id] = updated
+        return updated
     }
 
     /**
@@ -572,26 +921,57 @@ class AiCastAssignUseCase(
      * 结构在但读不出 assignments = 抛错。两者必须区分，否则断网重连后拿到半截回复、
      * 服务商改了输出格式这类问题，界面上一个字的提示都没有。
      */
-    private fun parseResponse(raw: String): AiCastPayload.Response? {
+    internal fun parseResponse(raw: String): AiCastPayload.Response? {
         val start = raw.indexOf('{')
         val end = raw.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         return runCatching {
-            val root = JsonParser.parseString(raw.substring(start, end + 1)).asJsonObject
-            val assignments = root.getAsJsonArray("assignments")?.map { element ->
+            val parsed = JsonParser.parseString(raw.substring(start, end + 1))
+            require(parsed.isJsonObject) { "根节点不是 JSON 对象" }
+            val root = parsed.asJsonObject
+            // 严格校验：`assignments` 必须存在且为数组，明确区分合法空数组 [] 与缺失/格式错误
+            val assignmentsElement = root.get("assignments")
+                ?: error("缺少 assignments 字段")
+            require(assignmentsElement.isJsonArray) { "assignments 字段不是数组" }
+            val assignments = assignmentsElement.asJsonArray.map { element ->
+                require(element.isJsonObject) { "assignments 项不是对象" }
                 val obj = element.asJsonObject
+                val iElement = obj.get("i")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                    ?: error("assignments 项缺少数字 i")
+                val iRaw = iElement.asJsonPrimitive.asString
+                require(STRICT_INT_REGEX.matches(iRaw)) { "assignments 项 i 不是精确整数" }
+                val ordinal = iRaw.toIntOrNull() ?: error("assignments 项 i 越界")
+                require(ordinal >= 0) { "assignments 项 i 不能为负数" }
+                val nameElement = obj.get("name")?.takeIf {
+                    it.isJsonPrimitive && it.asJsonPrimitive.isString
+                } ?: error("assignments 项缺少字符串 name")
+                val poolElement = obj.get("pool")
+                if (poolElement != null && !poolElement.isJsonNull &&
+                    !(poolElement.isJsonPrimitive && poolElement.asJsonPrimitive.isString)
+                ) {
+                    error("assignments 项 pool 不是字符串")
+                }
                 AiCastPayload.Assignment(
-                    i = obj.get("i").asInt,
-                    name = obj.get("name").asString,
-                    pool = obj.get("pool")?.asString.orEmpty(),
+                    i = ordinal,
+                    name = nameElement.asString,
+                    pool = poolElement?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
                 )
-            }.orEmpty()
+            }
             val memoryElement = root.get("memory")
-            val memory = memoryElement?.takeIf { it.isJsonPrimitive }?.asString
+            if (memoryElement != null && !memoryElement.isJsonNull &&
+                !(memoryElement.isJsonPrimitive && memoryElement.asJsonPrimitive.isString)
+            ) {
+                error("memory 字段不是字符串")
+            }
+            val memory = memoryElement?.takeIf {
+                it.isJsonPrimitive && it.asJsonPrimitive.isString
+            }?.asString
             AiCastPayload.Response(assignments, memory)
         }.getOrElse { error("AI 返回的 JSON 读不出来：${failureReason(it)}") }
     }
 }
+
+private val STRICT_INT_REGEX = Regex("^-?(?:0|[1-9]\\d*)$")
 
 /** 锚点标记：`⟦序号⟧` 插在开引号之后，正文里不会出现这两个括号，模型只需回序号。 */
 private const val ANCHOR_OPEN = "⟦"
@@ -650,12 +1030,20 @@ internal fun canonicalCastName(
     profiles: List<BookCharacterProfile>,
 ): String? {
     val byName = characters.firstOrNull { it.name == name }
-    val anchor = profiles.firstOrNull { profile ->
+    val matches = profiles.filter { profile ->
         profile.status == BookCharacterProfile.STATUS_ACTIVE &&
             (profile.name == name || profile.aliasNames().contains(name))
-    } ?: return byName?.name
-    val resolved = characters.firstOrNull { it.id == anchor.id }
-        ?: characters.firstOrNull { it.name == anchor.name }
+    }
+    // 多于 1 个档案命中视为歧义，不任取其一、不静默错绑
+    if (matches.size > 1) return null
+    val anchor = matches.singleOrNull() ?: return byName?.name
+    val byId = characters.filter { it.id == anchor.id }
+    if (byId.size > 1) return null
+    val byAnchorName = if (byId.isEmpty()) {
+        characters.filter { it.name == anchor.name }
+    } else emptyList()
+    if (byAnchorName.size > 1) return null
+    val resolved = byId.singleOrNull() ?: byAnchorName.singleOrNull()
     return (resolved ?: byName)?.name
 }
 
@@ -703,7 +1091,7 @@ private val PlaceholderNames = setOf(
  * debug / noR8 包名字完好，所以这个问题只在正式包上出现，真机验证时极易误判成提示词写得不好。
  * 解析侧不受影响：parseResponse 用 JsonParser 读字面量键名，字符串常量不参与混淆。
  */
-private object AiCastPayload {
+internal object AiCastPayload {
     data class Character(
         @SerializedName("name") val name: String,
         @SerializedName("pool") val pool: String,

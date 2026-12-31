@@ -4,28 +4,62 @@ import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
+import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.SpeechVoiceSelection
+import io.legado.app.help.readaloud.cast.CastAssignmentStore
+import io.legado.app.help.readaloud.cast.CastVoicePicker
 
+/**
+ * 生成章节朗读计划：音色解析严格遵循「角色权威绑定 → 同性别未占用备用音色 → 书籍旁白 → 全局默认」。
+ *
+ * 首次出现且无权威绑定的角色与旁白会走 [CastVoicePicker] 的人设打分选音（写 `locked = false` 的
+ * 自动绑定），已有 `locked = true` 手动锁定永远不会被覆盖。任何实际发生的降级都会通过
+ * [onVoiceFallback] 上报，供播放器降级状态通道消费。
+ *
+ * 两阶段执行：
+ * 1. 先一次性回填旧镜像绑定并确定整章所有角色的权威/自动绑定；
+ * 2. 再基于整章最终已占用绑定集合为失效角色构建降级链，避免备用音色被后续自动绑定抢走。
+ */
 class BuildSpeechPlanUseCase(
     private val voiceGateway: ReadAloudVoiceGateway,
 ) {
+
+    private data class CharacterResolution(
+        val boundVoice: ReadAloudVoice? = null,
+        val fallbackRequestedId: String? = null,
+        val fallbackReason: String? = null,
+        val noBinding: Boolean = false,
+    )
 
     /** 标题不经过正文的正则角色覆盖，也不要求正文中必须存在旁白片段。 */
     suspend fun narrationVoice(
         bookUrl: String,
         preferredDefaultVoiceId: String? = null,
         useMultiSpeaker: Boolean = true,
+        /** 建计划前的一次性老用户回填；测试等无 DB 环境失败时容错不阻断纯内存规划。 */
+        backfillLegacyBindings: suspend (String) -> Unit = { target ->
+            CastAssignmentStore.backfillVoiceBindings(target)
+        },
     ): SpeechVoiceSelection {
-        val voices = voiceGateway.getEnabledVoices().associateBy(ReadAloudVoice::id)
-        val bindings = voiceGateway.getBindings(bookUrl).associateBy { it.subjectType to it.subjectId }
-        return narrationVoice(
-            bindings.voice(BookVoiceBinding.SUBJECT_NARRATOR, BookVoiceBinding.SUBJECT_NARRATOR, voices),
-            preferredDefaultVoiceId?.let(voices::get),
-            useMultiSpeaker,
+        val voices = voiceGateway.getEnabledVoices()
+        val voicesById = voices.associateBy(ReadAloudVoice::id)
+        val defaultVoice = preferredDefaultVoiceId?.let(voicesById::get)
+        // 关闭多角色时严禁执行旁白自动选音写库
+        if (!useMultiSpeaker) return narrationVoice(null, defaultVoice, false)
+        runCatching { backfillLegacyBindings(bookUrl) }
+        val bindings = voiceGateway.getBindings(bookUrl)
+            .associateBy { it.subjectType to it.subjectId }
+            .toMutableMap()
+        val usage = characterUsage(bindings.values)
+        val traitsById = voices.associate { it.id to CastVoicePicker.parseTraits(it.traitsJson) }
+        val narrator = resolveNarrator(
+            bookUrl, bindings, voices, voicesById, usage, onVoiceFallback = {},
+            defaultVoice = defaultVoice, traitsById = traitsById,
         )
+        return narrationVoice(narrator, defaultVoice, true)
     }
 
     private fun narrationVoice(
@@ -49,110 +83,440 @@ class BuildSpeechPlanUseCase(
         preferredDefaultVoiceId: String? = null,
         characterPerformances: Map<String, CharacterPerformanceProfile> = emptyMap(),
         useMultiSpeaker: Boolean = true,
+        /** 角色绑定音色不可用/禁用/缺失、按固定降级链回退时的只读通知（供降级状态通道消费）。 */
+        onVoiceFallback: (ReadAloudDegradeState.VoiceFallbackNotice) -> Unit = {},
+        /** 建计划前的一次性老用户回填；默认实现走 CastAssignmentStore，失败不阻断纯内存规划。 */
+        backfillLegacyBindings: suspend (String) -> Unit = { target ->
+            CastAssignmentStore.backfillVoiceBindings(target)
+        },
     ): List<SpeechPlanItem> {
         val voices = voiceGateway.getEnabledVoices()
         val voicesById = voices.associateBy(ReadAloudVoice::id)
+        val defaultVoice = preferredDefaultVoiceId?.let(voicesById::get)
+        if (!useMultiSpeaker) {
+            // 关闭多角色：不解析/不自动写旁白或角色绑定，整章回到默认音色
+            return segments.map { segment ->
+                SpeechPlanItem(
+                    segment = segment,
+                    voice = defaultVoice,
+                    fallbackVoices = emptyList(),
+                    characterPerformance = segment.characterId?.let(characterPerformances::get),
+                )
+            }
+        }
+        // 建计划前先做一次性 legacy 回填，再接权威绑定，防止旧绑定 A 被自动选音 B 抢占
+        runCatching { backfillLegacyBindings(bookUrl) }
         val bindings = voiceGateway.getBindings(bookUrl)
             .associateBy { it.subjectType to it.subjectId }
-        val narrator = bindings.voice(
-            BookVoiceBinding.SUBJECT_NARRATOR,
-            BookVoiceBinding.SUBJECT_NARRATOR,
-            voicesById,
+            .toMutableMap()
+        val traitsById = voices.associate { it.id to CastVoicePicker.parseTraits(it.traitsJson) }
+        val narrator = resolveNarrator(
+            bookUrl, bindings, voices, voicesById, characterUsage(bindings.values),
+            onVoiceFallback, defaultVoice = defaultVoice, traitsById = traitsById,
         )
-        val unknown = bindings.voice(
-            BookVoiceBinding.SUBJECT_UNKNOWN,
-            BookVoiceBinding.SUBJECT_UNKNOWN,
-            voicesById,
-        )
-        // 默认音色只认「朗读引擎与音色」里选的那一个：配音页的旁白绑定属于多角色那一层，
-        // 绝不能在这种时候顶替它，否则关掉多角色朗读旁白还是配音页那个人。
-        val defaultVoice = preferredDefaultVoiceId?.let(voicesById::get)
-        val narration = narrationVoice(narrator, defaultVoice, useMultiSpeaker)
+        fun presentableView(roleType: SpeechRoleType): Pair<ReadAloudVoice?, List<ReadAloudVoice>> =
+            when (roleType) {
+                SpeechRoleType.Narrator -> {
+                    val primary = narrator ?: defaultVoice
+                    primary to listOfNotNull(defaultVoice)
+                        .filterNot { it.id == primary?.id }
+                }
 
+                SpeechRoleType.Unknown -> {
+                    val primary = narrator ?: defaultVoice
+                    primary to listOfNotNull(narrator, defaultVoice)
+                        .distinctBy(ReadAloudVoice::id)
+                        .filterNot { it.id == primary?.id }
+                }
+
+                else -> defaultVoice to emptyList()
+            }
+
+        // 角色主名索引：同角色可能跨段出现，取任意一段的非空主名（绝不回落角色 id）
+        val canonicalNames = HashMap<String, String>()
+        for (segment in segments) {
+            val characterId = segment.characterId?.takeIf { it.isNotBlank() } ?: continue
+            if (segment.characterName.isNotBlank() && !canonicalNames.containsKey(characterId)) {
+                canonicalNames[characterId] = segment.characterName
+            }
+        }
+        // Phase 1：一次性确定整章所有角色（Character/Thought）的权威或自动绑定
+        val resolutions = LinkedHashMap<String, CharacterResolution>()
+        for (segment in segments) {
+            if (segment.roleType !in setOf(SpeechRoleType.Character, SpeechRoleType.Thought)) continue
+            val characterId = segment.characterId?.takeIf { it.isNotBlank() } ?: continue
+            if (resolutions.containsKey(characterId)) continue
+            val performance = characterPerformances[characterId]
+            val canonicalName = canonicalNames[characterId]
+                ?: segment.characterName.takeIf { it.isNotBlank() }
+                ?: ""
+            resolutions[characterId] = resolveCharacterVoice(
+                bookUrl = bookUrl,
+                characterId = characterId,
+                canonicalName = canonicalName,
+                performance = performance,
+                bindings = bindings,
+                voices = voices,
+                voicesById = voicesById,
+                traitsById = traitsById,
+            )
+        }
+        // Phase 2：基于整章最终已占用绑定集合构建计划与固定降级链
+        val usageFinal = characterUsage(bindings.values)
         return segments.map { segment ->
             val performance = segment.characterId?.let(characterPerformances::get)
-            // 角色（男主/女主/男配/女配）绑定的音色，优先级低于角色专属绑定、高于性别兜底
-            val roleVoice = performance?.roleSubject()?.let { subject ->
-                bindings.voice(subject, subject, voicesById)
-            }
-            val primary = if (!useMultiSpeaker) {
-                // 多角色朗读关闭：整章不接管音色，defaultVoice 为空时由 SpeechVoiceRouter 落到引擎默认
-                defaultVoice
-            } else {
-                val characterVoice = segment.characterId?.let { characterId ->
-                    bindings.voice(
-                        BookVoiceBinding.SUBJECT_CHARACTER,
-                        characterId,
-                        voicesById,
-                    )
+            var primary: ReadAloudVoice?
+            var fallbackVoices: List<ReadAloudVoice>
+            var notice: ReadAloudDegradeState.VoiceFallbackNotice? = null
+            when (segment.roleType) {
+                SpeechRoleType.Narrator,
+                SpeechRoleType.Unknown -> {
+                    val resolved = presentableView(segment.roleType)
+                    primary = resolved.first
+                    fallbackVoices = resolved.second
                 }
-                val genderFallback = when (performance?.resolvedGender()) {
-                    "male" -> bindings.voice(
-                        BookVoiceBinding.SUBJECT_UNKNOWN_MALE,
-                        BookVoiceBinding.SUBJECT_UNKNOWN_MALE,
-                        voicesById,
-                    )
 
-                    "female" -> bindings.voice(
-                        BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
-                        BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
-                        voicesById,
-                    )
-                    else -> null
-                }
-                when (segment.roleType) {
-                    SpeechRoleType.Character,
-                    SpeechRoleType.Thought -> characterVoice ?: roleVoice ?: genderFallback
-                        ?: unknown ?: narrator ?: defaultVoice
-                    SpeechRoleType.Unknown -> unknown ?: narrator ?: defaultVoice
-                    SpeechRoleType.Narrator -> narration.voice
-                }
-            }
-            val fallbackVoices = if (segment.roleType == SpeechRoleType.Narrator) {
-                narration.fallbackVoices
-            } else if (!useMultiSpeaker) {
-                emptyList()
-            } else {
-                buildList {
-                    if (segment.roleType != SpeechRoleType.Narrator) {
-                        add(roleVoice)
-                        add(
-                            when (performance?.resolvedGender()) {
-                                "male" -> bindings.voice(
-                                BookVoiceBinding.SUBJECT_UNKNOWN_MALE,
-                                BookVoiceBinding.SUBJECT_UNKNOWN_MALE,
-                                voicesById,
-                            )
+                SpeechRoleType.Character,
+                SpeechRoleType.Thought -> {
+                    val characterId = segment.characterId?.takeIf { it.isNotBlank() }
+                    val resolution = characterId?.let(resolutions::get)
+                    val gender = performance?.resolvedGender()
+                    val canonicalName = segment.characterName
+                        .takeIf { it.isNotBlank() }
+                        ?: characterId?.let(canonicalNames::get)
+                        ?: ""
+                    if (resolution?.boundVoice != null) {
+                        primary = resolution.boundVoice
+                        fallbackVoices = fixedFallbackChain(
+                            characterId = characterId,
+                            gender = gender,
+                            bindings = bindings,
+                            voices = voices,
+                            traitsById = traitsById,
+                            narrator = narrator,
+                            defaultVoice = defaultVoice,
+                            usage = usageFinal,
+                            bookUrl = bookUrl,
+                            canonicalName = canonicalName,
+                            excludeId = primary?.id,
+                        )
+                    } else {
+                        val chain = fixedFallbackChain(
+                            characterId = characterId,
+                            gender = gender,
+                            bindings = bindings,
+                            voices = voices,
+                            traitsById = traitsById,
+                            narrator = narrator,
+                            defaultVoice = defaultVoice,
+                            usage = usageFinal,
+                            bookUrl = bookUrl,
+                            canonicalName = canonicalName,
+                            excludeId = null,
+                        )
+                        primary = chain.firstOrNull()
+                        fallbackVoices = chain.drop(1)
+                        val requestedId = resolution?.fallbackRequestedId
+                        when {
+                            requestedId != null -> {
+                                notice = ReadAloudDegradeState.VoiceFallbackNotice(
+                                    characterId = characterId,
+                                    requestedVoiceId = requestedId,
+                                    requestedName = requestedId,
+                                    fallbackVoiceId = primary?.id.orEmpty(),
+                                    fallbackName = primary?.displayName.orEmpty(),
+                                    reason = resolution.fallbackReason
+                                        ?: "角色绑定音色不可用，按固定降级链回退",
+                                )
+                            }
 
-                                "female" -> bindings.voice(
-                                BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
-                                BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
-                                voicesById,
-                            )
-                            else -> null
-                        })
-                        add(unknown)
+                            primary != null -> {
+                                notice = ReadAloudDegradeState.VoiceFallbackNotice(
+                                    characterId = characterId,
+                                    requestedVoiceId = "",
+                                    requestedName = "",
+                                    fallbackVoiceId = primary.id,
+                                    fallbackName = primary.displayName,
+                                    reason = "角色无可用权威绑定，按固定降级链回退",
+                                )
+                            }
+                        }
                     }
-                    add(narrator)
-                    add(defaultVoice)
-                }.filterNotNull()
-                    .distinctBy(ReadAloudVoice::id)
-                    .filterNot { it.id == primary?.id }
+                }
             }
+            if (notice != null) onVoiceFallback(notice)
             SpeechPlanItem(
                 segment = segment,
                 voice = primary,
-                fallbackVoices = fallbackVoices,
+                fallbackVoices = fallbackVoices.distinctBy(ReadAloudVoice::id)
+                    .filterNot { it.id == primary?.id },
                 characterPerformance = performance,
             )
         }
     }
 
-    private fun Map<Pair<String, String>, BookVoiceBinding>.voice(
+    /**
+     * Phase 1 单角色解析：权威角色绑定 → 角色定位绑定（仅当无角色专属绑定时）→ 首次自动选音。
+     * 角色专属绑定失效/禁用时绝不退回 roleVoice，直接按失效绑定的固定降级链处理。
+     */
+    private suspend fun resolveCharacterVoice(
+        bookUrl: String,
+        characterId: String,
+        canonicalName: String,
+        performance: CharacterPerformanceProfile?,
+        bindings: MutableMap<Pair<String, String>, BookVoiceBinding>,
+        voices: List<ReadAloudVoice>,
+        voicesById: Map<String, ReadAloudVoice>,
+        traitsById: Map<String, CastVoicePicker.VoiceTraits>,
+    ): CharacterResolution {
+        val charBinding = bindings[BookVoiceBinding.SUBJECT_CHARACTER to characterId]
+        val requestedChar = charBinding?.voiceId?.takeIf { it.isNotBlank() }
+        if (charBinding != null && requestedChar != null) {
+            val usable = voicesById[requestedChar]
+            return if (usable != null) {
+                CharacterResolution(boundVoice = usable)
+            } else {
+                CharacterResolution(
+                    fallbackRequestedId = requestedChar,
+                    fallbackReason = "角色绑定音色不可用，按固定降级链回退",
+                )
+            }
+        }
+        val roleSubject = performance?.roleSubject()
+        val roleBinding = roleSubject?.let { bindings[it to it] }
+        val requestedRole = roleBinding?.voiceId?.takeIf { it.isNotBlank() }
+        if (roleBinding != null && requestedRole != null) {
+            val usable = voicesById[requestedRole]
+            return if (usable != null) {
+                CharacterResolution(boundVoice = usable)
+            } else {
+                CharacterResolution(
+                    fallbackRequestedId = requestedRole,
+                    fallbackReason = "角色定位音色不可用，按固定降级链回退",
+                )
+            }
+        }
+        val profile = CastVoicePicker.CharacterVoiceProfile(
+            voiceGender = performance?.resolvedGender() ?: "unknown",
+            ageBand = performance?.voiceAgeBand ?: "unknown",
+            timbreTags = performance?.personality.orEmpty()
+                .split('、', '，', ',', ' ', '/', '；', ';')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() },
+        )
+        // 首次自动选音：不预剔已用音色！先按人设分排序，同分才用同书最少使用/未占用决胜，
+        // 再用 stableHash(bookUrl, canonicalName 主名) 确定性收口。
+        val pickedId = CastVoicePicker.chooseVoiceId(
+            candidates = voices.map { voice ->
+                CastVoicePicker.VoiceCandidate(
+                    voice.id,
+                    traitsById[voice.id] ?: CastVoicePicker.VoiceTraits(),
+                )
+            },
+            character = profile,
+            isNarrator = false,
+            usage = characterUsage(bindings.values),
+            bookUrl = bookUrl,
+            canonicalName = canonicalName,
+        ) ?: return CharacterResolution(noBinding = true)
+        val winner = upsertAutoBindingIfAbsent(
+            bookUrl = bookUrl,
+            subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+            subjectId = characterId,
+            voiceId = pickedId,
+        )
+        bindings[BookVoiceBinding.SUBJECT_CHARACTER to characterId] = winner
+        val winnerVoice = voicesById[winner.voiceId]
+        return if (winnerVoice != null) {
+            CharacterResolution(boundVoice = winnerVoice)
+        } else {
+            CharacterResolution(
+                fallbackRequestedId = winner.voiceId,
+                fallbackReason = "角色绑定音色不可用，按固定降级链回退",
+            )
+        }
+    }
+
+    /**
+     * 解析书籍旁白：已有权威绑定且可用则直接用；缺失时按 `narratorScore` 打分自动选音
+     * （事务内复核写 locked = false）；绑定音色失效/禁用时显式上报降级并回落到全局默认。
+     */
+    private suspend fun resolveNarrator(
+        bookUrl: String,
+        bindings: MutableMap<Pair<String, String>, BookVoiceBinding>,
+        voices: List<ReadAloudVoice>,
+        voicesById: Map<String, ReadAloudVoice>,
+        usage: Map<String, Int>,
+        onVoiceFallback: (ReadAloudDegradeState.VoiceFallbackNotice) -> Unit,
+        defaultVoice: ReadAloudVoice?,
+        traitsById: Map<String, CastVoicePicker.VoiceTraits>,
+    ): ReadAloudVoice? {
+        val key = BookVoiceBinding.SUBJECT_NARRATOR to BookVoiceBinding.SUBJECT_NARRATOR
+        val binding = bindings[key]
+        val requested = binding?.voiceId?.takeIf { it.isNotBlank() }
+        if (binding != null && requested != null) {
+            voicesById[requested]?.let { return it }
+            if (binding.locked) {
+                onVoiceFallback(
+                    ReadAloudDegradeState.VoiceFallbackNotice(
+                        characterId = null,
+                        requestedVoiceId = requested,
+                        requestedName = requested,
+                        fallbackVoiceId = defaultVoice?.id.orEmpty(),
+                        fallbackName = defaultVoice?.displayName.orEmpty(),
+                        reason = "旁白绑定音色不可用，按固定降级链回退",
+                    )
+                )
+                return null
+            }
+        }
+        // 旁白无可用绑定：按 narratorScore 打分选音，排除已被角色/其他主体占用的音色
+        val reserved = bindings.values
+            .filter { it.voiceId.isNotBlank() && it.subjectType != BookVoiceBinding.SUBJECT_NARRATOR }
+            .map { it.voiceId }
+            .toSet()
+        val candidates = voices.filter { it.id !in reserved }
+        val picked = CastVoicePicker.chooseVoiceId(
+            candidates = candidates.map { voice ->
+                CastVoicePicker.VoiceCandidate(
+                    voice.id,
+                    traitsById[voice.id] ?: CastVoicePicker.VoiceTraits(),
+                )
+            },
+            character = CastVoicePicker.CharacterVoiceProfile(),
+            isNarrator = true,
+            usage = usage,
+            bookUrl = bookUrl,
+            canonicalName = "旁白",
+        )?.let(voicesById::get)
+        if (picked != null) {
+            val winner = upsertAutoBindingIfAbsent(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_NARRATOR,
+                subjectId = BookVoiceBinding.SUBJECT_NARRATOR,
+                voiceId = picked.id,
+            )
+            bindings[key] = winner
+            val winnerVoice = voicesById[winner.voiceId]
+            if (winnerVoice != null) {
+                if (requested != null) {
+                    onVoiceFallback(
+                        ReadAloudDegradeState.VoiceFallbackNotice(
+                            characterId = null,
+                            requestedVoiceId = requested,
+                            requestedName = requested,
+                            fallbackVoiceId = winnerVoice.id,
+                            fallbackName = winnerVoice.displayName,
+                            reason = "旁白绑定音色不可用，已自动重选",
+                        )
+                    )
+                }
+                return winnerVoice
+            }
+            if (winner.locked) {
+                onVoiceFallback(
+                    ReadAloudDegradeState.VoiceFallbackNotice(
+                        characterId = null,
+                        requestedVoiceId = winner.voiceId,
+                        requestedName = winner.voiceId,
+                        fallbackVoiceId = defaultVoice?.id.orEmpty(),
+                        fallbackName = defaultVoice?.displayName.orEmpty(),
+                        reason = "旁白绑定音色不可用，按固定降级链回退",
+                    )
+                )
+                return null
+            }
+        }
+        if (requested != null) {
+            onVoiceFallback(
+                ReadAloudDegradeState.VoiceFallbackNotice(
+                    characterId = null,
+                    requestedVoiceId = requested,
+                    requestedName = requested,
+                    fallbackVoiceId = defaultVoice?.id.orEmpty(),
+                    fallbackName = defaultVoice?.displayName.orEmpty(),
+                    reason = "旁白绑定音色不可用，按固定降级链回退",
+                )
+            )
+        }
+        return null
+    }
+
+    /**
+     * 事务内复核写自动绑定（locked = false）：先重读当前权威绑定；
+     * 已有绑定（尤其并发手锁 locked=true）绝不覆盖，直接返回 DB 胜出值。
+     */
+    private suspend fun upsertAutoBindingIfAbsent(
+        bookUrl: String,
         subjectType: String,
         subjectId: String,
-        voicesById: Map<String, ReadAloudVoice>,
-    ): ReadAloudVoice? = get(subjectType to subjectId)?.voiceId?.let(voicesById::get)
+        voiceId: String,
+    ): BookVoiceBinding = voiceGateway.withTransaction {
+        val current = voiceGateway.getBinding(bookUrl, subjectType, subjectId)
+        if (current != null && current.voiceId.isNotBlank()) {
+            current
+        } else {
+            val auto = BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = subjectType,
+                subjectId = subjectId,
+                voiceId = voiceId,
+                locked = false,
+                source = BookVoiceBinding.SOURCE_AUTO,
+            )
+            voiceGateway.upsertBinding(auto)
+            auto
+        }
+    }
+
+    /**
+     * 固定降级链：同性别未占用闲置备用音色 → 书籍旁白 → 全局默认。
+     * 同性别备用音色排除整章及本书所有已绑定主体（含旁白/定位/其他角色）占用的音色，绝不串音。
+     */
+    private fun fixedFallbackChain(
+        characterId: String?,
+        gender: String?,
+        bindings: Map<Pair<String, String>, BookVoiceBinding>,
+        voices: List<ReadAloudVoice>,
+        traitsById: Map<String, CastVoicePicker.VoiceTraits>,
+        narrator: ReadAloudVoice?,
+        defaultVoice: ReadAloudVoice?,
+        usage: Map<String, Int>,
+        bookUrl: String,
+        canonicalName: String,
+        excludeId: String?,
+    ): List<ReadAloudVoice> {
+        val boundVoiceIds = bindings.values
+            .mapNotNull { binding -> binding.voiceId.takeIf { it.isNotBlank() } }
+            .toSet()
+        val backupCandidates = if (gender == "male" || gender == "female") {
+            voices.filter { voice ->
+                voice.id != excludeId &&
+                    voice.id !in boundVoiceIds &&
+                    (traitsById[voice.id] ?: CastVoicePicker.VoiceTraits())
+                        .voiceGender == gender
+            }.sortedWith(
+                compareBy<ReadAloudVoice> { usage[it.id] ?: 0 }
+                    .thenBy { CastVoicePicker.stableHash(bookUrl, canonicalName, it.id) },
+            )
+        } else {
+            emptyList()
+        }
+        return buildList {
+            addAll(backupCandidates)
+            if (narrator != null) add(narrator)
+            if (defaultVoice != null) add(defaultVoice)
+        }.distinctBy(ReadAloudVoice::id)
+            .filterNot { it.id == excludeId }
+    }
+
+    private fun characterUsage(bindings: Collection<BookVoiceBinding>): Map<String, Int> =
+        bindings
+            .filter {
+                it.subjectType == BookVoiceBinding.SUBJECT_CHARACTER && it.voiceId.isNotBlank()
+            }
+            .groupingBy { it.voiceId }
+            .eachCount()
 
     /** 只有已知的角色标识才对应绑定主体，避免任意角色文本参与查询 */
     private fun CharacterPerformanceProfile.roleSubject(): String? = when (role) {

@@ -11,7 +11,17 @@ import io.legado.app.data.repository.HighlightRuleRepository
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.gateway.ReadSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
+import io.legado.app.domain.model.AiReasoningLevel
+import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
+import io.legado.app.domain.model.readaloud.ContentSplitPolicies
+import io.legado.app.domain.model.readaloud.ContentSplitPolicy
+import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
+import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
+import io.legado.app.domain.model.readaloud.SpeechAnalysisMode
+import io.legado.app.domain.usecase.PrepareChapterSpeechPlanUseCase
 import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.ui.config.readConfig.ReadConfig
+import io.legado.app.feature.reader.core.readaloud.ReaderReadAloudChapter
 import io.legado.app.feature.reader.core.navigation.ReaderChapterPaginationSnapshot
 import io.legado.app.feature.reader.core.navigation.ReaderPageNavigator
 import io.legado.app.feature.reader.core.source.ReaderChapterSourceParser
@@ -41,8 +51,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import splitties.init.appCtx
@@ -76,23 +89,37 @@ class ReadAloudBookSession : KoinComponent {
     private val otherSettings: OtherSettingsGateway by inject()
     private val readRecords: ReadRecordRepository by inject()
     private val readAloudSettings: ReadAloudSettingsGateway by inject()
+    private val prepareSpeechPlanUseCase: PrepareChapterSpeechPlanUseCase by inject()
     private var lastSavedAt = 0L
     private var lastSavedChapterIndex = -1
     private var readRecord: ReadRecordSession? = null
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 只读降级状态通道：服务写入，播放器 UI 只读（零视图渲染）。 */
+    private val _degradeState = MutableStateFlow(ReadAloudDegradeState())
+    val degradeState = _degradeState.asStateFlow()
+
+    /** 下一章异步限流预分析：串行一张许可，切书/切章时取消。 */
+    private val preAnalysisScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val preAnalysisSemaphore = Semaphore(1)
+    private var preAnalysisJob: Job? = null
+    private var preAnalysisKey: String? = null
 
     fun owns(bookUrl: String?): Boolean = bookUrl != null && bookUrl == book?.bookUrl
 
     @Synchronized
     fun adopt(request: Snapshot) {
         finishReadTime()
+        cancelPreAnalysis()
         _state.value = request.copy(book = request.book?.copy(), generation = _state.value.generation + 1)
+        _degradeState.value = ReadAloudDegradeState()
         lastSavedAt = 0L
         lastSavedChapterIndex = request.book?.durChapterIndex ?: -1
     }
 
     @Synchronized
     fun selectChapter(index: Int) {
+        cancelPreAnalysis()
         val current = _state.value
         _state.value = current.copy(
             chapterIndex = index, chapterPosition = 0,
@@ -100,6 +127,90 @@ class ReadAloudBookSession : KoinComponent {
             pagination = current.pagination?.takeIf { it.chapterIndex == index },
             generation = current.generation + 1,
         )
+        _degradeState.value = ReadAloudDegradeState()
+    }
+
+    /** 停止播放：递增代际使在途预分析/准备全部过期，并取消协程、清理降级状态。 */
+    @Synchronized
+    fun invalidatePlayback() {
+        cancelPreAnalysis()
+        _state.value = _state.value.copy(generation = _state.value.generation + 1)
+        _degradeState.value = ReadAloudDegradeState()
+    }
+
+    fun isLiveChapter(bookUrl: String, chapterIndex: Int): Boolean {
+        val current = _state.value
+        return bookUrl.isNotBlank() && current.book?.bookUrl == bookUrl &&
+            current.chapterIndex == chapterIndex
+    }
+
+    fun currentGeneration(): Long = _state.value.generation
+
+    private fun isExpectationLive(
+        expectedGeneration: Long?,
+        bookUrl: String?,
+        chapterIndex: Int?,
+    ): Boolean {
+        val current = _state.value
+        if (expectedGeneration != null && current.generation != expectedGeneration) return false
+        if (bookUrl != null && current.book?.bookUrl != bookUrl) return false
+        if (chapterIndex != null && current.chapterIndex != chapterIndex) return false
+        return true
+    }
+
+    /** 开始准备新一章时重置降级状态（保留 [chapterIndex] 便于提示定位）；过期代际忽略。 */
+    @Synchronized
+    fun resetDegrade(
+        chapterIndex: Int = -1,
+        expectedGeneration: Long? = null,
+        bookUrl: String? = null,
+    ) {
+        if (!isExpectationLive(expectedGeneration, bookUrl, null)) return
+        _degradeState.value = ReadAloudDegradeState(aiChapterIndex = chapterIndex)
+    }
+
+    /** AI 分析降级/恢复（未配置/失败/超时/None）：过期代际或非活跃章节忽略。 */
+    @Synchronized
+    fun reportAiDegrade(
+        state: ReadAloudDegradeState,
+        expectedGeneration: Long? = null,
+        bookUrl: String? = null,
+        chapterIndex: Int? = null,
+    ) {
+        if (!isExpectationLive(expectedGeneration, bookUrl, chapterIndex)) return
+        _degradeState.value = _degradeState.value.withAi(
+            reason = state.aiReason,
+            detail = state.aiDetail,
+            chapterIndex = state.aiChapterIndex,
+        )
+    }
+
+    /** 音色回退（角色绑定音色失效/禁用后的固定降级链结果）：去重后写入只读通道。 */
+    @Synchronized
+    fun reportVoiceFallback(
+        notice: ReadAloudDegradeState.VoiceFallbackNotice,
+        expectedGeneration: Long? = null,
+        bookUrl: String? = null,
+        chapterIndex: Int? = null,
+    ) {
+        if (!isExpectationLive(expectedGeneration, bookUrl, chapterIndex)) return
+        val current = _degradeState.value
+        val merged = (current.voiceFallbacks + notice)
+            .distinctBy { it.characterId to it.fallbackVoiceId }
+        _degradeState.value = current.copy(voiceFallbacks = merged)
+    }
+
+    @Synchronized
+    fun clearVoiceFallbacks() {
+        _degradeState.value = _degradeState.value.copy(voiceFallbacks = emptyList())
+    }
+
+    /** 切书/切章/停止时取消尚未完成的下一章预分析并丢弃过期结果。 */
+    @Synchronized
+    fun cancelPreAnalysis() {
+        preAnalysisJob?.cancel()
+        preAnalysisJob = null
+        preAnalysisKey = null
     }
 
     /** Reuse visible pagination only when both book and chapter belong to playback. */
@@ -199,6 +310,113 @@ class ReadAloudBookSession : KoinComponent {
         currentCoroutineContext().ensureActive()
         request.copy(input = input, pagination = pagination)
     }
+
+    /**
+     * 下一章异步、限流、去重预分析。
+     *
+     * 只在配置了 AI 分析（[analysisMode] != Rule）时触发；不阻塞当前章首播；
+     * 同一章节/同一配置只跑一次，切书/切章/停止时 [cancelPreAnalysis] 会取消并丢弃过期结果。
+     * 只读**已落盘**正文，不为了预分析触发下载。
+     */
+    fun scheduleNextChapterPreAnalysis(
+        book: Book,
+        currentChapterIndex: Int,
+        analysisMode: SpeechAnalysisMode,
+        reasoningLevel: AiReasoningLevel,
+        policy: ContentSplitPolicy,
+        enableSpeechEmotion: Boolean,
+        expectedGeneration: Long? = null,
+        bookUrl: String? = null,
+    ) {
+        if (analysisMode == SpeechAnalysisMode.Rule) return
+        if (book.bookUrl.isBlank()) return
+        // 只在当前活跃代际/书籍/章节确实是这本书这一章时触发，离线预下载等非播放场景不污染播放状态
+        val generation = _state.value.generation
+        if (expectedGeneration != null && expectedGeneration != generation) return
+        if (!isExpectationLive(expectedGeneration, bookUrl ?: book.bookUrl, currentChapterIndex)) return
+        val nextIndex = currentChapterIndex + 1
+        val key = listOf(
+            book.bookUrl, nextIndex, analysisMode.storageValue,
+            reasoningLevel.name, policy.identifier, enableSpeechEmotion, generation,
+        ).joinToString(":")
+        synchronized(this) {
+            if (!isExpectationLive(expectedGeneration, bookUrl ?: book.bookUrl, currentChapterIndex)) return
+            if (preAnalysisKey == key && preAnalysisJob?.isActive == true) return
+            preAnalysisJob?.cancel()
+            preAnalysisKey = key
+            val request = _state.value.copy(
+                chapterIndex = nextIndex,
+                chapterPosition = 0,
+                input = null,
+                pagination = null,
+            )
+            preAnalysisJob = preAnalysisScope.launch {
+                preAnalysisSemaphore.withPermit {
+                    runCatching {
+                        runPreAnalysis(
+                            request, nextIndex, analysisMode, reasoningLevel, policy,
+                            enableSpeechEmotion, generation, book.bookUrl,
+                        )
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                        // 不再直接打印原始异常/正文，避免日志泄漏正文或鉴权信息
+                        AppLog.put("下一章朗读预分析失败")
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun runPreAnalysis(
+        request: Snapshot,
+        nextIndex: Int,
+        analysisMode: SpeechAnalysisMode,
+        reasoningLevel: AiReasoningLevel,
+        policy: ContentSplitPolicy,
+        enableSpeechEmotion: Boolean,
+        generation: Long,
+        bookUrl: String,
+    ) {
+        if (!isExpectationLive(generation, bookUrl, null)) return
+        val book = request.book ?: return
+        val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, nextIndex) ?: return
+        // 仅读已落盘正文；没下载就放弃这次预分析，绝不触发下载
+        val cached = BookHelp.getContent(book, chapter) ?: return
+        val prepared = prepareChapter(request, cachedContent = cached)
+        val input = prepared.input ?: return
+        val pagination = prepared.pagination ?: return
+        currentCoroutineContext().ensureActive()
+        if (!isExpectationLive(generation, bookUrl, null)) return
+        val splitMode = resolvePreAnalysisSplitMode()
+        val chapterReadAloud = ReaderReadAloudChapter.create(
+            chapterIndex = input.chapter.index,
+            title = input.displayTitle,
+            semanticContent = input.source.semanticContent,
+            pageStarts = pagination.pageStarts,
+            contentSplitMode = splitMode,
+        )
+        val paragraphs: List<CanonicalSpeechParagraph> = chapterReadAloud.canonicalSpeechParagraphs(
+            splitByPage = splitMode == ReadAloudContentSplitMode.Page,
+            policy = policy,
+        )
+        if (paragraphs.isEmpty()) return
+        if (!isExpectationLive(generation, bookUrl, null)) return
+        prepareSpeechPlanUseCase.preAnalyzeChapter(
+            bookUrl = book.bookUrl,
+            chapterIndex = nextIndex,
+            paragraphs = paragraphs,
+            analysisMode = analysisMode,
+            analysisReasoningLevel = reasoningLevel,
+            policy = policy,
+            enableSpeechEmotion = enableSpeechEmotion,
+        )
+    }
+
+    private fun resolvePreAnalysisSplitMode(): ReadAloudContentSplitMode =
+        ContentSplitPolicies.resolve(
+            ReadAloudContentSplitMode.fromStorage(ReadConfig.contentSplitMode),
+            ReadConfig.useMultiSpeaker,
+        )
 
     @Synchronized
     fun updateProgress(position: Int, forceSave: Boolean = false, expectedChapterIndex: Int = chapterIndex) {
