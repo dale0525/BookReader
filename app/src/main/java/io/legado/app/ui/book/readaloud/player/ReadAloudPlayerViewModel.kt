@@ -170,6 +170,9 @@ class ReadAloudPlayerViewModel(
                 ReadAloudConfigOption.UseMultiSpeaker ->
                     readAloudSettingsGateway.update { it.copy(useMultiSpeaker = selected) }
 
+                ReadAloudConfigOption.EnableSpeechEmotion ->
+                    readAloudSettingsGateway.update { it.copy(enableSpeechEmotion = selected) }
+
                 ReadAloudConfigOption.MultiRoleCast ->
                     readAloudSettingsGateway.update { it.copy(multiRoleCast = selected) }
 
@@ -295,6 +298,11 @@ class ReadAloudPlayerViewModel(
             bgMode = bgMode,
             voices = source.voices,
             degrade = source.degrade,
+            currentVoiceName = source.currentVoiceName,
+            currentEmotion = source.currentEmotion,
+            currentSegmentId = source.currentSegmentId,
+            currentParagraphIndex = source.currentParagraphIndex,
+            enableSpeechEmotion = source.enableSpeechEmotion,
             activeSheet = sheet,
         )
     }
@@ -328,6 +336,7 @@ private fun toReadAloudSettingsUiState(
     speechAnalysisMode = aloud.speechAnalysisMode,
     speechAnalysisReasoningLevel = aloud.speechAnalysisReasoningLevel,
     useMultiSpeaker = aloud.useMultiSpeaker,
+    enableSpeechEmotion = aloud.enableSpeechEmotion,
     multiRoleCast = aloud.multiRoleCast,
     bgmAssign = aloud.bgmAssign,
     readChapterTitle = aloud.readChapterTitle,

@@ -161,8 +161,11 @@ fun ReadBookRouteScreen(
     onOpenTocRulePreview: (bookUrl: String, tocRegex: String?) -> Unit = { _, _ -> },
     onOpenReplaceRule: (bookUrl: String?, editor: ReplaceEditRoute?) -> Unit,
     onOpenVoiceCasting: (bookUrl: String) -> Unit = {},
+    onOpenChapterSpeechPreview: (bookUrl: String, chapterIndex: Int, segmentId: String?) -> Unit =
+        { _, _, _ -> },
+    onOpenAiSettings: () -> Unit = {},
     onOpenReadAloudSubPage: (ReadAloudSubPage) -> Unit = {},
-    onOpenTtsEnginesAndVoices: () -> Unit = {},
+    onOpenTtsEnginesAndVoices: (Int?) -> Unit = {},
     onOpenTtsCache: () -> Unit = {},
     onOpenSourceEdit: (sourceUrl: String) -> Unit,
     onNavigateBack: () -> Boolean = { true },
@@ -410,10 +413,19 @@ fun ReadBookRouteScreen(
                             is ReadBookEffect.OpenBookVoiceCasting -> {
                                 onOpenVoiceCasting(effect.bookUrl)
                             }
+                            is ReadBookEffect.OpenChapterSpeechPreview -> {
+                                onOpenChapterSpeechPreview(
+                                    effect.bookUrl,
+                                    effect.chapterIndex,
+                                    effect.initialSegmentId,
+                                )
+                            }
+                            ReadBookEffect.OpenAiSettings -> onOpenAiSettings()
                             is ReadBookEffect.OpenReadAloudSubPage -> {
                                 onOpenReadAloudSubPage(effect.page)
                             }
-                            ReadBookEffect.OpenTtsEnginesAndVoices -> onOpenTtsEnginesAndVoices()
+                            is ReadBookEffect.OpenTtsEnginesAndVoices ->
+                                onOpenTtsEnginesAndVoices(effect.initialTab)
                             ReadBookEffect.OpenTtsCache -> onOpenTtsCache()
                             is ReadBookEffect.MenuSettingReplace -> {
                                 onOpenReplaceRule(ReadBook.book?.bookUrl, null)

@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.readaloud.cloudtts
 
+import io.legado.app.help.readaloud.playback.FishAudioVoiceSearch
 import android.content.ClipData
 import android.media.MediaPlayer
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -48,8 +50,10 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.profile
@@ -101,9 +105,17 @@ fun CloudTtsScreen(
     onIntent: (CloudTtsIntent) -> Unit,
     effects: Flow<CloudTtsEffect>,
     onBack: () -> Unit,
+    initialTab: Int? = null,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
+    val fishBrowserScope = rememberCoroutineScope()
+    val fishBrowserController = rememberFishAudioVoiceBrowserController(
+        scope = fishBrowserScope,
+        searchVoices = FishAudioVoiceSearch.search,
+    )
+    val fishBrowserState by fishBrowserController.state.collectAsStateWithLifecycle()
+    val latestState by rememberUpdatedState(state)
     // tab 是唯一事实源（在 VM 里）：点 tab / 滑页都回到同一个 SelectTab，见 rememberTabPagerState
     val pagerState = rememberTabPagerState(
         selectedIndex = state.selectedTab.ordinal,
@@ -113,6 +125,13 @@ fun CloudTtsScreen(
                 ?.let { onIntent(CloudTtsIntent.SelectTab(it)) }
         },
     )
+    // 仅进入或 initialTab 变化时切换一次；之后用户手动点页签/滑页不被劫持。
+    LaunchedEffect(initialTab) {
+        val target = initialTab?.let { CloudTtsTab.entries.getOrNull(it) } ?: return@LaunchedEffect
+        if (target != state.selectedTab) {
+            onIntent(CloudTtsIntent.SelectTab(target))
+        }
+    }
     var showAddEngineSheet by remember { mutableStateOf(false) }
     var showHttpTtsImportSheet by remember { mutableStateOf(false) }
     var showHttpTtsUrlInput by remember { mutableStateOf(false) }
@@ -157,6 +176,14 @@ fun CloudTtsScreen(
                 CloudTtsEffect.OpenHttpTtsImportPicker,
                 CloudTtsEffect.OpenHttpTtsExportPicker,
                 is CloudTtsEffect.OpenHttpTtsLogin -> Unit
+                is CloudTtsEffect.ShowFishAudioVoiceBrowser -> {
+                    fishBrowserController.updateAddedVoiceIds(latestState.fishAudioVoiceIds)
+                    fishBrowserController.open(
+                        engine = effect.engine,
+                        mode = FishAudioVoiceBrowserMode.AddToPool,
+                        addedVoiceIds = latestState.fishAudioVoiceIds,
+                    )
+                }
             }
         }
     }
@@ -382,7 +409,14 @@ fun CloudTtsScreen(
                     }
                 }
             } else {
-                    item { EngineSectionTitle(R.string.cloud_tts_cloud_engines) }
+                item(key = "fish_audio_quick_config") {
+                    FishAudioQuickConfigCard(
+                        fish = state.fishAudio,
+                        onIntent = onIntent,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+                item { EngineSectionTitle(R.string.cloud_tts_cloud_engines) }
                 items(state.engines, key = { "engine:${it.id}" }) { engine ->
                     TinyClickableSettingItem(
                         title = engine.title,
@@ -649,6 +683,31 @@ fun CloudTtsScreen(
             modifier = Modifier.padding(horizontal = 16.dp),
         )
     }
+    LaunchedEffect(state.fishAudioVoiceIds) {
+        fishBrowserController.updateAddedVoiceIds(state.fishAudioVoiceIds)
+    }
+    LaunchedEffect(fishBrowserState.error?.kind) {
+        val kind = fishBrowserState.error?.kind
+        if (kind == FishAudioVoiceErrorKind.InvalidApiKey ||
+            kind == FishAudioVoiceErrorKind.PermissionDenied
+        ) {
+            onIntent(CloudTtsIntent.MarkFishAudioKeyInvalid)
+        }
+    }
+    FishAudioVoiceBrowserSheet(
+        state = fishBrowserState,
+        onDismiss = { fishBrowserController.dismiss() },
+        onIntent = { fishBrowserController.onIntent(it) },
+        onPrimaryAction = { item ->
+            onIntent(CloudTtsIntent.AddFishAudioVoice(item.descriptor))
+        },
+        onConfigure = { fishBrowserController.dismiss() },
+        onSwitchToFreeModel = {
+            fishBrowserController.dismiss()
+            onIntent(CloudTtsIntent.SelectFishAudioModel(CloudTtsFishAudio.FREE_MODEL))
+            onIntent(CloudTtsIntent.OpenFishAudioVoiceBrowser)
+        },
+    )
 }
 
 @Composable

@@ -9,6 +9,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
@@ -27,14 +30,19 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -45,8 +53,11 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WbTwilight
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -67,7 +78,12 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -94,6 +110,7 @@ import io.legado.app.ui.widget.components.button.series.MediumPlainButton
 import io.legado.app.ui.widget.components.button.series.MediumTonalButton
 import io.legado.app.ui.widget.components.button.series.SmallAnimatedButton
 import io.legado.app.ui.widget.components.card.TextCard
+import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.player.AnimatedPlayPauseButton
 import io.legado.app.ui.widget.components.player.PlayerAdjustmentSlider
@@ -121,6 +138,10 @@ fun ReadAloudPlayerScreenContent(
     onIntent: (ReadAloudPlayerIntent) -> Unit,
     onBack: () -> Unit,
     onOpenConfig: () -> Unit,
+    onOpenSpeechPreview: () -> Unit = {},
+    onRetryAiAnalysis: () -> Unit = {},
+    onOpenAiSettings: () -> Unit = {},
+    onOpenVoiceCasting: () -> Unit = {},
 ) {
     val horizontalPagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     TrackPlayerMorphCoverPage(horizontalPagerState)
@@ -150,8 +171,12 @@ fun ReadAloudPlayerScreenContent(
     LaunchedEffect(horizontalPagerState.currentPage) {
         if (horizontalPagerState.currentPage != 2) isTextPageUserScrolling = false
     }
+    val density = LocalDensity.current
+    var degradeHintVisible by remember { mutableStateOf(false) }
+    var degradeHintHeight by remember { mutableStateOf(0.dp) }
     val pageContentPadding = PaddingValues(
-        top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 88.dp,
+        top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 88.dp +
+            (if (degradeHintVisible) degradeHintHeight else 0.dp),
         bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 216.dp,
     )
     val overlayHazeStyle = HazeLegado.ultraThinPlus(
@@ -187,34 +212,50 @@ fun ReadAloudPlayerScreenContent(
                     .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                     .windowInsetsPadding(WindowInsets.statusBars),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.Start,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AppText(
-                            text = state.bookName,
-                            style = LegadoTheme.typography.titleMediumEmphasized,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        AppText(
-                            text = state.chapterTitle,
-                            style = LegadoTheme.typography.labelSmall,
-                            color = LegadoTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.Start,
+                        ) {
+                            AppText(
+                                text = state.bookName,
+                                style = LegadoTheme.typography.titleMediumEmphasized,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            AppText(
+                                text = state.chapterTitle,
+                                style = LegadoTheme.typography.labelSmall,
+                                color = LegadoTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        MediumTonalButton(
+                            onClick = onOpenConfig,
+                            icon = Icons.Default.Settings,
+                            contentDescription = stringResource(R.string.setting),
                         )
                     }
-                    MediumTonalButton(
-                        onClick = onOpenConfig,
-                        icon = Icons.Default.Settings,
-                        contentDescription = stringResource(R.string.setting),
+                    ReadAloudDegradeHintHost(
+                        degrade = state.degrade,
+                        chapterIndex = state.chapterIndex,
+                        onRetry = onRetryAiAnalysis,
+                        onOpenAiSettings = onOpenAiSettings,
+                        onOpenVoiceCasting = onOpenVoiceCasting,
+                        onVisibilityChanged = { degradeHintVisible = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { size ->
+                                degradeHintHeight = with(density) { size.height.toDp() }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -412,6 +453,7 @@ fun ReadAloudPlayerScreenContent(
                         contentPadding = pageContentPadding,
                         flowingTextModifier = flowingTextModifier,
                         onIntent = onIntent,
+                        onOpenSpeechPreview = onOpenSpeechPreview,
                     )
                     else -> ChapterTextPage(
                         state = state,
@@ -465,6 +507,7 @@ private fun CoverPage(
     contentPadding: PaddingValues,
     flowingTextModifier: Modifier,
     onIntent: (ReadAloudPlayerIntent) -> Unit,
+    onOpenSpeechPreview: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -486,6 +529,11 @@ private fun CoverPage(
                     .aspectRatio(5f / 7f),
             )
         }
+        ReadAloudSpeakerCapsule(
+            state = state,
+            onOpenSpeechPreview = onOpenSpeechPreview,
+            modifier = Modifier.padding(top = 16.dp, bottom = 20.dp),
+        )
         AnimatedContent(
             targetState = state.currentText to state.nextText,
             transitionSpec = {
@@ -541,11 +589,27 @@ private fun CoverPage(
                 }
             }
         }
-        FlowRow(
+        ReadAloudCoverMetaRow(
+            state = state,
+            onIntent = onIntent,
             modifier = Modifier.padding(top = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        )
+    }
+}
+
+/** 封面下方的信息胶囊行：新说话人胶囊展示时隐藏重复的旧「说话人 · 音色」胶囊。 */
+@Composable
+internal fun ReadAloudCoverMetaRow(
+    state: ReadAloudPlayerUiState,
+    onIntent: (ReadAloudPlayerIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (!shouldShowReadAloudSpeakerCapsule(state)) {
             TextCard(
                 text = stringResource(
                     R.string.read_aloud_speaker_engine,
@@ -554,31 +618,31 @@ private fun CoverPage(
                 ),
                 onClick = { onIntent(ReadAloudPlayerIntent.OpenSheet(ReadAloudPlayerSheet.Voice)) },
             )
-            if (state.speed != 5) {
-                TextCard(
-                    text = "${formatReadAloudSpeedLabel(state.speed)}x",
-                    icon = Icons.Default.Speed,
-                    onClick = { onIntent(ReadAloudPlayerIntent.OpenSheet(ReadAloudPlayerSheet.Speed)) },
-                )
-            }
-            val timerRemainingText = when {
-                state.timerMode == ReadAloudTimerMode.Chapter.storageValue && state.timerChapters > 0 ->
-                    stringResource(R.string.timer_chapters, state.timerChapters)
+        }
+        if (state.speed != 5) {
+            TextCard(
+                text = "${formatReadAloudSpeedLabel(state.speed)}x",
+                icon = Icons.Default.Speed,
+                onClick = { onIntent(ReadAloudPlayerIntent.OpenSheet(ReadAloudPlayerSheet.Speed)) },
+            )
+        }
+        val timerRemainingText = when {
+            state.timerMode == ReadAloudTimerMode.Chapter.storageValue && state.timerChapters > 0 ->
+                stringResource(R.string.timer_chapters, state.timerChapters)
 
-                state.timerMode == ReadAloudTimerMode.Minute.storageValue && state.timerMinutes > 0 ->
-                    stringResource(R.string.timer_m, state.timerMinutes)
+            state.timerMode == ReadAloudTimerMode.Minute.storageValue && state.timerMinutes > 0 ->
+                stringResource(R.string.timer_m, state.timerMinutes)
 
-                else -> null
-            }
-            timerRemainingText?.let { timerText ->
-                TextCard(
-                    text = timerText,
-                    icon = Icons.Default.Timer,
-                    onClick = {
-                        onIntent(ReadAloudPlayerIntent.OpenSheet(ReadAloudPlayerSheet.Timer))
-                    },
-                )
-            }
+            else -> null
+        }
+        timerRemainingText?.let { timerText ->
+            TextCard(
+                text = timerText,
+                icon = Icons.Default.Timer,
+                onClick = {
+                    onIntent(ReadAloudPlayerIntent.OpenSheet(ReadAloudPlayerSheet.Timer))
+                },
+            )
         }
     }
 }
@@ -763,6 +827,368 @@ private fun flowingTextBlend(): List<BlendColorEntry> {
                 BlendColorEntry(Color(0xcc4a4a4a), BlurBlendMode.ColorBurn),
                 BlendColorEntry(Color(0xff4f4f4f), BlurBlendMode.LinearLight),
                 BlendColorEntry(Color(0xff1af200), BlurBlendMode.Lab),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ReadAloudDegradeHintHost(
+    degrade: ReadAloudDegradeUi,
+    chapterIndex: Int,
+    onRetry: () -> Unit,
+    onOpenAiSettings: () -> Unit,
+    onOpenVoiceCasting: () -> Unit,
+    modifier: Modifier = Modifier,
+    onVisibilityChanged: (Boolean) -> Unit = {},
+) {
+    val key = DegradeHintKey(
+        chapterIndex = chapterIndex,
+        hasAiDegrade = degrade.hasAiDegrade,
+        aiReason = degrade.aiReason,
+        aiDetail = degrade.aiDetail,
+        aiChapterIndex = degrade.aiChapterIndex,
+        hasVoiceFallback = degrade.hasVoiceFallback,
+        voiceFallbackNames = degrade.voiceFallbackNames,
+    )
+    var dismissed by remember(key) { mutableStateOf(false) }
+    val visible = !dismissed && (degrade.hasAiDegrade || degrade.hasVoiceFallback)
+    val currentOnVisibilityChanged by rememberUpdatedState(onVisibilityChanged)
+    LaunchedEffect(visible) { currentOnVisibilityChanged(visible) }
+    if (!visible) return
+    ReadAloudDegradeHintBar(
+        degrade = degrade,
+        onDismiss = { dismissed = true },
+        onRetry = onRetry,
+        onOpenAiSettings = onOpenAiSettings,
+        onOpenVoiceCasting = onOpenVoiceCasting,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ReadAloudDegradeHintBar(
+    degrade: ReadAloudDegradeUi,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenAiSettings: () -> Unit,
+    onOpenVoiceCasting: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = degradeHintColors()
+    val retryLabel = stringResource(R.string.retry)
+    val checkSettingsLabel = stringResource(R.string.read_aloud_degrade_check_settings)
+    val changeVoiceLabel = stringResource(R.string.read_aloud_degrade_change_voice)
+    val message: String
+    val actions: List<DegradeHintAction>
+    if (degrade.hasAiDegrade) {
+        val baseMessage = when (degrade.aiReason) {
+            "not_configured" -> stringResource(R.string.read_aloud_degrade_ai_not_configured)
+            "timeout" -> stringResource(R.string.read_aloud_degrade_ai_timeout)
+            else -> stringResource(R.string.read_aloud_degrade_ai_failed)
+        }
+        val detail = degrade.aiDetail.trim()
+        message = if (detail.isNotEmpty()) {
+            stringResource(R.string.read_aloud_degrade_ai_with_detail, baseMessage, detail)
+        } else {
+            baseMessage
+        }
+        val retryable = degrade.aiReason == "failed" || degrade.aiReason == "timeout"
+        actions = if (retryable) {
+            listOf(
+                DegradeHintAction(retryLabel, onRetry),
+                DegradeHintAction(checkSettingsLabel, onOpenAiSettings),
+            )
+        } else {
+            listOf(DegradeHintAction(checkSettingsLabel, onOpenAiSettings))
+        }
+    } else {
+        val names = degrade.voiceFallbackNames
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        message = if (names.isEmpty()) {
+            stringResource(R.string.read_aloud_degrade_voice_fallback_plain)
+        } else {
+            val separator = stringResource(R.string.read_aloud_degrade_name_separator)
+            stringResource(
+                R.string.read_aloud_degrade_voice_fallback,
+                names.joinToString(separator),
+            )
+        }
+        actions = listOf(DegradeHintAction(changeVoiceLabel, onOpenVoiceCasting))
+    }
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(colors.container, shape)
+            .border(1.dp, colors.border, shape)
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AppIcon(
+            imageVector = Icons.Outlined.Info,
+            contentDescription = null,
+            tint = colors.content,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        AppText(
+            text = message,
+            modifier = Modifier.weight(1f),
+            style = LegadoTheme.typography.labelMedium,
+            color = colors.content,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        actions.forEach { action ->
+            HintTextAction(
+                text = action.label,
+                color = colors.content,
+                onClick = action.onClick,
+            )
+        }
+        HintDismissButton(
+            color = colors.content,
+            onClick = onDismiss,
+        )
+    }
+}
+
+@Composable
+private fun HintTextAction(
+    text: String,
+    color: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppText(
+            text = text,
+            style = LegadoTheme.typography.labelMediumEmphasized,
+            color = color,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun HintDismissButton(
+    color: Color,
+    onClick: () -> Unit,
+) {
+    val description = stringResource(R.string.read_aloud_degrade_dismiss)
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        AppIcon(
+            imageVector = Icons.Default.Close,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+/** 新说话人胶囊的展示判定：封面胶囊行与胶囊自身共用同一口径，避免重复渲染。 */
+internal fun shouldShowReadAloudSpeakerCapsule(state: ReadAloudPlayerUiState): Boolean {
+    val rawSpeaker = state.speakerName.trim()
+    if (rawSpeaker.isEmpty()) return false
+    val hasEmotion = state.currentEmotion.trim().isNotEmpty()
+    val hasSegment = state.currentSegmentId.isNotBlank()
+    if (state.currentVoiceName.trim().isEmpty() && !hasEmotion && !hasSegment) return false
+    val isGenericNarrator = rawSpeaker.equals("narrator", ignoreCase = true) ||
+        rawSpeaker.equals("unknown", ignoreCase = true)
+    return !(isGenericNarrator && !hasEmotion && !hasSegment)
+}
+
+@Composable
+internal fun ReadAloudSpeakerCapsule(
+    state: ReadAloudPlayerUiState,
+    onOpenSpeechPreview: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    if (!shouldShowReadAloudSpeakerCapsule(state)) return
+    val rawSpeaker = state.speakerName.trim()
+    val voiceName = state.currentVoiceName.trim()
+    val emotion = state.currentEmotion.trim()
+    val speakerName = speakerDisplayName(rawSpeaker)
+    val isDark = LegadoTheme.isDark
+    val colors = LegadoTheme.colorScheme
+    val shape = RoundedCornerShape(50)
+    val containerColor = if (isDark) {
+        colors.surfaceContainerHigh.copy(alpha = 0.72f)
+    } else {
+        colors.surface.copy(alpha = 0.78f)
+    }
+    val borderColor = colors.outlineVariant.copy(alpha = 0.45f)
+    val contentColor = colors.onSurface
+    val secondaryColor = colors.onSurfaceVariant
+    val primaryColor = colors.primary
+    val dotColor = remember(rawSpeaker, isDark) {
+        val hue = ((rawSpeaker.hashCode() and 0x7fffffff) % 360).toFloat()
+        Color.hsl(hue, 0.55f, if (isDark) 0.66f else 0.42f)
+    }
+    val openLabel = stringResource(R.string.read_aloud_speaker_capsule_action)
+    val defaultVoiceLabel = stringResource(R.string.read_aloud_default_tts)
+    val capsuleDescription = stringResource(
+        R.string.read_aloud_speaker_capsule_cd,
+        speakerName,
+        voiceName.ifBlank { defaultVoiceLabel },
+    )
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = modifier
+                .widthIn(max = 340.dp)
+                .minimumInteractiveComponentSize()
+                .clip(shape)
+                .background(containerColor, shape)
+                .border(1.dp, borderColor, shape)
+                .semantics { contentDescription = capsuleDescription }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = openLabel,
+                    onClick = onOpenSpeechPreview,
+                )
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Spacer(Modifier.width(8.dp))
+            AppText(
+                text = speakerName,
+                modifier = Modifier.weight(1f, fill = false),
+                style = LegadoTheme.typography.labelMediumEmphasized,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (voiceName.isNotEmpty()) {
+                AppText(
+                    text = "·",
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    style = LegadoTheme.typography.labelSmall,
+                    color = secondaryColor,
+                )
+                AppText(
+                    text = voiceName,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = LegadoTheme.typography.labelSmall,
+                    color = secondaryColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (state.enableSpeechEmotion && emotion.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
+                AppText(
+                    text = emotionDisplayLabel(emotion),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(primaryColor.copy(alpha = 0.12f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    style = LegadoTheme.typography.labelSmallEmphasized,
+                    color = primaryColor,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            AppIcon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = secondaryColor,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun speakerDisplayName(raw: String): String {
+    val value = raw.trim()
+    return when (value.lowercase()) {
+        "narrator" -> stringResource(R.string.voice_role_narrator)
+        "character" -> stringResource(R.string.read_aloud_speaker_character)
+        "thought" -> stringResource(R.string.read_aloud_speaker_thought)
+        "unknown" -> stringResource(R.string.read_aloud_speaker_unknown)
+        else -> value
+    }
+}
+
+@Composable
+private fun emotionDisplayLabel(raw: String): String {
+    val value = raw.trim()
+    return when (value.lowercase()) {
+        "neutral" -> stringResource(R.string.read_aloud_emotion_neutral)
+        "cheerful" -> stringResource(R.string.read_aloud_emotion_cheerful)
+        "sad" -> stringResource(R.string.read_aloud_emotion_sad)
+        "angry" -> stringResource(R.string.read_aloud_emotion_angry)
+        "fearful" -> stringResource(R.string.read_aloud_emotion_fearful)
+        "surprised" -> stringResource(R.string.read_aloud_emotion_surprised)
+        "disgusted" -> stringResource(R.string.read_aloud_emotion_disgusted)
+        "whispering" -> stringResource(R.string.read_aloud_emotion_whispering)
+        "calm" -> stringResource(R.string.read_aloud_emotion_calm)
+        else -> value
+    }
+}
+
+@Stable
+private data class DegradeHintAction(
+    val label: String,
+    val onClick: () -> Unit,
+)
+
+private data class DegradeHintKey(
+    val chapterIndex: Int,
+    val hasAiDegrade: Boolean,
+    val aiReason: String,
+    val aiDetail: String,
+    val aiChapterIndex: Int,
+    val hasVoiceFallback: Boolean,
+    val voiceFallbackNames: List<String>,
+)
+
+@Stable
+private data class DegradeHintColors(
+    val container: Color,
+    val border: Color,
+    val content: Color,
+)
+
+@Composable
+private fun degradeHintColors(): DegradeHintColors {
+    val isDark = LegadoTheme.isDark
+    return remember(isDark) {
+        if (isDark) {
+            DegradeHintColors(
+                container = Color(0xEB2A2210),
+                border = Color(0xFF6B531D),
+                content = Color(0xFFF4C46A),
+            )
+        } else {
+            DegradeHintColors(
+                container = Color(0xEBFFF3D6),
+                border = Color(0x66D98A16),
+                content = Color(0xFF6E4700),
             )
         }
     }

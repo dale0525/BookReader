@@ -203,6 +203,7 @@ import io.legado.app.domain.usecase.ResolveBookShelfStateUseCase
 import io.legado.app.domain.usecase.ResolveBookshelfConflictUseCase
 import io.legado.app.domain.usecase.ResolveLocalSpeakersUseCase
 import io.legado.app.domain.usecase.SaveBookContentProcessUseCase
+import io.legado.app.domain.usecase.SaveLockedSpeechSegmentUseCase
 import io.legado.app.domain.usecase.SaveMarkingUseCase
 import io.legado.app.domain.usecase.SaveSearchBooksUseCase
 import io.legado.app.domain.usecase.SearchBooksUseCase
@@ -266,6 +267,7 @@ import io.legado.app.ui.book.readRecord.ReadRecordViewModel
 import io.legado.app.ui.book.readaloud.cache.TtsCacheViewModel
 import io.legado.app.ui.book.readaloud.casting.BookVoiceCastingViewModel
 import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsViewModel
+import io.legado.app.ui.book.readaloud.preview.ChapterSpeechPreviewViewModel
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerCoordinator
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerViewModel
 import io.legado.app.ui.book.search.SearchViewModel
@@ -453,6 +455,7 @@ val appModule = module {
     singleOf(::ResolveLocalSpeakersUseCase)
     singleOf(::PrepareChapterSpeechPlanUseCase)
     singleOf(::RefineSpeechWithAiUseCase)
+    singleOf(::SaveLockedSpeechSegmentUseCase)
     singleOf(::SyncReadAloudVoicesUseCase)
     singleOf(::SyncHttpTtsCatalogUseCase)
     singleOf(::CacheBookChaptersUseCase)
@@ -734,6 +737,26 @@ val appModule = module {
         )
     }
     viewModelOf(::CloudTtsViewModel)
+    viewModel { (bookUrl: String, chapterIndex: Int, initialSegmentId: String?, initialParagraphIndex: Int?) ->
+        ChapterSpeechPreviewViewModel(
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+            initialSegmentId = initialSegmentId,
+            initialParagraphIndex = initialParagraphIndex,
+            application = get(),
+            bookRepository = get(),
+            bookKnowledgeGateway = get(),
+            chapterSpeechGateway = get(),
+            prepareChapterSpeechPlan = get(),
+            refineSpeechWithAi = get(),
+            saveLockedSpeechSegment = get(),
+            readAloudSettingsGateway = get(),
+            readAloudVoiceGateway = get(),
+            readSettingsGateway = get(),
+            otherSettingsGateway = get(),
+            cloudTtsEngineGateway = get(),
+        )
+    }
     viewModelOf(::TtsCacheViewModel)
     singleOf(::ReadAloudPlayerCoordinator)
     /**

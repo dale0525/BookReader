@@ -20,6 +20,37 @@ class MainNavigatorReadAloudTest {
     }
 
     @Test
+    fun `opens chapter speech preview on top of reader with all arguments`() {
+        val reader = MainRouteReadBook(bookUrl = "book")
+        val preview = MainRouteChapterSpeechPreview(
+            bookUrl = "book",
+            chapterIndex = 3,
+            initialSegmentId = "segment-1",
+            initialParagraphIndex = 7,
+        )
+        val backStack = mutableListOf<NavKey>(MainRouteHome, reader)
+
+        MainNavigator.navigateToRoute(backStack, preview)
+
+        assertEquals(listOf(MainRouteHome, reader, preview), backStack)
+        val dispatched = backStack.last() as MainRouteChapterSpeechPreview
+        assertEquals("book", dispatched.bookUrl)
+        assertEquals(3, dispatched.chapterIndex)
+        assertEquals("segment-1", dispatched.initialSegmentId)
+        assertEquals(7, dispatched.initialParagraphIndex)
+    }
+
+    @Test
+    fun `chapter speech preview from home is not silently dropped`() {
+        val preview = MainRouteChapterSpeechPreview(bookUrl = "book", chapterIndex = 0)
+        val backStack = mutableListOf<NavKey>(MainRouteHome)
+
+        MainNavigator.navigateToRoute(backStack, preview)
+
+        assertEquals(listOf(MainRouteHome, preview), backStack)
+    }
+
+    @Test
     fun `resets to home before cloud TTS manager from unrelated route`() {
         val cloudTts = MainRouteCloudTtsEngines()
         val backStack = mutableListOf<NavKey>(

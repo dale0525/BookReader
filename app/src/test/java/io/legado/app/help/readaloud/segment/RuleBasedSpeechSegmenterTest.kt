@@ -240,6 +240,125 @@ class RuleBasedSpeechSegmenterTest {
         assertCoverage(listOf(paragraph), result)
     }
 
+    @Test
+    fun `default policy with multi-speaker splits narration and short dialogue`() {
+        val policy = ContentSplitPolicies.forMode(
+            ContentSplitPolicies.resolve(
+                ReadAloudContentSplitMode.Default,
+                useMultiSpeaker = true,
+            )
+        )
+        val paragraphs = listOf(
+            paragraph(0, "林墨低声道：“别出声，有人来了。”", 0),
+            paragraph(1, "“好！”", 17),
+        )
+
+        val result = RuleBasedSpeechSegmenter.segment(paragraphs, policy)
+
+        assertEquals(
+            listOf(
+                SpeechRoleType.Narrator,
+                SpeechRoleType.Character,
+                SpeechRoleType.Character,
+            ),
+            result.map { it.roleType },
+        )
+        assertEquals("林墨低声道：", result[0].text)
+        assertEquals("“别出声，有人来了。”", result[1].text)
+        assertEquals("“好！”", result[2].text)
+        assertCoverage(paragraphs, result)
+    }
+
+    @Test
+    fun `default policy without multi-speaker produces no splits inside paragraphs`() {
+        val policy = ContentSplitPolicies.forMode(
+            ContentSplitPolicies.resolve(
+                ReadAloudContentSplitMode.Default,
+                useMultiSpeaker = false,
+            )
+        )
+        val paragraphs = listOf(
+            paragraph(0, "林墨低声道：“别出声，有人来了。”", 0),
+            paragraph(1, "“好！”", 17),
+        )
+
+        val result = RuleBasedSpeechSegmenter.segment(paragraphs, policy)
+
+        assertEquals(
+            listOf(SpeechRoleType.Narrator, SpeechRoleType.Narrator),
+            result.map { it.roleType },
+        )
+        assertEquals(paragraphs.map { it.text }, result.map { it.text })
+        assertCoverage(paragraphs, result)
+    }
+
+    @Test
+    fun `unquoted inner thought with comma cue becomes thought`() {
+        val paragraph = paragraph(0, "苏晚心想，难道被发现了？")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(listOf("苏晚心想，", "难道被发现了？"), result.map { it.text })
+        assertEquals(
+            listOf(SpeechRoleType.Narrator, SpeechRoleType.Thought),
+            result.map { it.roleType },
+        )
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `unquoted inner thought with colon cue becomes thought`() {
+        val paragraph = paragraph(0, "林墨暗道：不好！")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(listOf("林墨暗道：", "不好！"), result.map { it.text })
+        assertEquals(
+            listOf(SpeechRoleType.Narrator, SpeechRoleType.Thought),
+            result.map { it.roleType },
+        )
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `common unquoted thought cue variants are recognized as thought`() {
+        listOf(
+            "苏晚暗想，难道被发现了？",
+            "苏晚心里想，难道被发现了？",
+            "苏晚心中暗道：难道被发现了？",
+            "苏晚心中默念，千万别被发现。",
+            "苏晚心下暗道，难道被发现了？",
+        ).forEach { text ->
+            val paragraph = paragraph(0, text)
+            val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+            assertEquals(text, SpeechRoleType.Thought, result.last().roleType)
+            assertCoverage(listOf(paragraph), result)
+        }
+    }
+
+    @Test
+    fun `unpunctuated thought-like narration stays narrator`() {
+        val paragraph = paragraph(0, "他心想这件事不对。")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(listOf(SpeechRoleType.Narrator), result.map { it.roleType })
+        assertEquals(listOf(paragraph.text), result.map { it.text })
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `secret passage noun is not mistaken for inner thought`() {
+        val paragraph = paragraph(0, "他走进暗道，四周一片漆黑。")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(listOf(SpeechRoleType.Narrator), result.map { it.roleType })
+        assertEquals(listOf(paragraph.text), result.map { it.text })
+        assertCoverage(listOf(paragraph), result)
+    }
+
     private fun paragraph(index: Int, text: String, chapterPosition: Int = 0) =
         CanonicalSpeechParagraph(index, text, chapterPosition)
 

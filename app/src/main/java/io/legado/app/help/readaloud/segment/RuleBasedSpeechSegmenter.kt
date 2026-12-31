@@ -16,7 +16,7 @@ import io.legado.app.domain.model.readaloud.SpeechSegmentDraft
  */
 object RuleBasedSpeechSegmenter {
 
-    const val VERSION = "rule-segmenter-v3-content-split"
+    const val VERSION = "rule-segmenter-v4-content-split"
 
     private val quotePairs = mapOf(
         '“' to '”',
@@ -27,7 +27,17 @@ object RuleBasedSpeechSegmenter {
         '\'' to '\'',
     )
     private val sentencePunctuation = setOf('。', '！', '？', '…', '!', '?')
-    private val thoughtCueRegex = Regex("(?:心想|心道|暗道|想道)[，,：:\\s]*$")
+
+    /**
+     * 心声动词；`暗道` 前排除「走进/一条」这类名词用法，
+     * 避免把「他走进暗道，四周一片漆黑。」误判成心理活动。
+     */
+    private const val thoughtVerbPattern =
+        "(?:心里想|心中暗道|心中暗想|心中默念|心下暗道|心下暗想|心下想|暗暗想|默默想|" +
+            "心想|心道|暗想|想道|暗忖|思忖|" +
+            "(?<![走进来到穿过入通往向从在出回上的条个座处段有这那见着现])暗道)"
+    private val thoughtCueRegex = Regex("$thoughtVerbPattern[，,：:\\s]*$")
+    private val unquotedThoughtCueRegex = Regex("$thoughtVerbPattern[，,：:、]")
     private val speechCueRegex = Regex(
         "(?:说|说道|问|问道|答|答道|喊|喊道|叫|叫道|喝道|笑道|低声道|沉声道|怒道|开口道)$"
     )
@@ -149,6 +159,12 @@ object RuleBasedSpeechSegmenter {
     ) {
         if (start >= end) return
         val text = paragraph.text
+        val thoughtCueEnd = findUnquotedThoughtCueEnd(text, start, end)
+        if (thoughtCueEnd != null) {
+            output += paragraph.segment(start, thoughtCueEnd, SpeechRoleType.Narrator, 0.9f)
+            output += paragraph.segment(thoughtCueEnd, end, SpeechRoleType.Thought, 0.58f)
+            return
+        }
         val colon = (start until end).firstOrNull { text[it] == '：' || text[it] == ':' }
         if (colon != null) {
             val cue = text.substring(start, colon).trimEnd()
@@ -171,6 +187,16 @@ object RuleBasedSpeechSegmenter {
             }
         }
         output += paragraph.segment(start, end, SpeechRoleType.Narrator, 0.95f)
+    }
+
+    /**
+     * 无引号心声引导词的结束位置（含紧随的停顿标点）；
+     * 没有引导词或引导后没有内容时返回 null，避免产生空的心理活动段。
+     */
+    private fun findUnquotedThoughtCueEnd(text: String, start: Int, end: Int): Int? {
+        val match = unquotedThoughtCueRegex.find(text.substring(start, end)) ?: return null
+        val cueEnd = start + match.range.last + 1
+        return cueEnd.takeIf { it < end }
     }
 
     /**

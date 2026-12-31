@@ -31,6 +31,7 @@ import io.legado.app.ui.book.read.ReadAloudSubPage
 import io.legado.app.ui.book.read.ReadBookIntent
 import io.legado.app.ui.book.read.ReadBookSheet
 import io.legado.app.ui.book.read.ReadBookUiState
+import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsTab
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerIntent
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerUiState
 import io.legado.app.ui.widget.components.SectionTitle
@@ -73,6 +74,11 @@ fun ReadAloudConfigContent(
      * 没有这套宿主，传 false 以免留下点了没反应的死入口。
      */
     bgmSceneActionsEnabled: Boolean = true,
+    /**
+     * AI 朗读准备度只读快照，由宿主（阅读页 / 听书播放页）观察注入；
+     * 面板自身不在渲染期查询或写入任何存储。
+     */
+    aiReadiness: ReadAloudAiReadiness = ReadAloudAiReadiness(),
 ) {
     val pagerState = rememberPagerState(initialPage = selectedTab, pageCount = { 3 })
     val scope = rememberCoroutineScope()
@@ -261,7 +267,7 @@ fun ReadAloudConfigContent(
                     TinyClickableSettingItem(
                         title = stringResource(R.string.read_aloud_engines_and_voices),
                         description = stringResource(R.string.read_aloud_engines_and_voices_summary),
-                        onClick = { onIntent(ReadBookIntent.OpenTtsEnginesAndVoices) },
+                        onClick = { onIntent(ReadBookIntent.OpenTtsEnginesAndVoices()) },
                     )
                     TinyClickableSettingItem(
                         title = stringResource(R.string.sys_tts_config),
@@ -453,15 +459,50 @@ fun ReadAloudConfigContent(
                 } else {
                     // 角色与配乐：谁在读、配什么乐。分片/推理这些决定「谁在说话」的分析项
                     // 留在引擎与音色侧（属合成管线），这里只放多角色与背景音乐本身。
-                    SectionTitle(stringResource(R.string.read_aloud_section_casting))
-                    TinySwitchSettingItem(
-                        title = stringResource(R.string.use_multi_speaker),
-                        description = stringResource(R.string.use_multi_speaker_summary),
-                        checked = state.useMultiSpeaker,
-                        onCheckedChange = {
+                    SectionTitle(stringResource(R.string.read_aloud_ai_section_title))
+                    ReadAloudAiToggleCard(
+                        useMultiSpeaker = state.useMultiSpeaker,
+                        enableSpeechEmotion = state.enableSpeechEmotion,
+                        onUseMultiSpeakerChange = {
                             onIntent(ReadBookIntent.SetUseMultiSpeaker(it))
                         },
+                        onEnableSpeechEmotionChange = {
+                            onIntent(ReadBookIntent.SetEnableSpeechEmotion(it))
+                        },
+                        modifier = Modifier.padding(bottom = 8.dp),
                     )
+                    ReadAloudAiReadinessCard(
+                        readiness = aiReadiness,
+                        onConfigureFish = {
+                            onIntent(
+                                ReadBookIntent.OpenTtsEnginesAndVoices(
+                                    initialTab = CloudTtsTab.Engines.ordinal,
+                                )
+                            )
+                        },
+                        onSelectNarratorVoice = {
+                            onIntent(
+                                ReadBookIntent.OpenTtsEnginesAndVoices(
+                                    initialTab = CloudTtsTab.Voices.ordinal,
+                                )
+                            )
+                        },
+                        onConfigureAi = { onIntent(ReadBookIntent.OpenAiSettings) },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    ReadAloudAiQuickEntriesCard(
+                        onOpenVoiceCasting = {
+                            onIntent(ReadBookIntent.OpenBookVoiceCasting)
+                        },
+                        onOpenSpeechPreview = {
+                            onIntent(ReadBookIntent.OpenChapterSpeechPreview)
+                        },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+
+                    SectionTitle(stringResource(R.string.read_aloud_section_casting))
+                    // 「多角色分配」只控制正文角色高亮胶囊，与上面的 AI 多角色朗读独立：
+                    // 保持原值展示，绝不因为总开关打开就替老用户把它打开。
                     TinySwitchSettingItem(
                         title = stringResource(R.string.multi_role_cast),
                         description = stringResource(R.string.multi_role_cast_summary),
@@ -469,11 +510,6 @@ fun ReadAloudConfigContent(
                         onCheckedChange = {
                             onIntent(ReadBookIntent.SetMultiRoleCast(it))
                         },
-                    )
-                    TinyClickableSettingItem(
-                        title = stringResource(R.string.read_aloud_character_casting),
-                        description = stringResource(R.string.book_voice_casting_entry_summary),
-                        onClick = { onIntent(ReadBookIntent.OpenBookVoiceCasting) },
                     )
                     TinyClickableSettingItem(
                         title = stringResource(R.string.cast_voice_pool),

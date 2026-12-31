@@ -49,12 +49,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import io.legado.app.R
+import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.ui.book.knowledge.CharacterAvatarCropDialog
 import io.legado.app.ui.book.knowledge.CharacterAvatarSourceSheet
 import io.legado.app.ui.book.knowledge.saveCharacterAvatar
+import io.legado.app.ui.book.readaloud.cloudtts.FishAudioVoiceBrowserMode
+import io.legado.app.ui.book.readaloud.cloudtts.FishAudioVoiceBrowserSheet
+import io.legado.app.help.readaloud.playback.FishAudioVoiceSearch
+import io.legado.app.ui.book.readaloud.cloudtts.rememberFishAudioVoiceBrowserController
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.AppScaffold
@@ -87,6 +93,8 @@ fun BookVoiceCastingScreen(
     onBack: () -> Unit,
     onManageCloudTts: () -> Unit,
     onOpenCharacterDetail: (String) -> Unit,
+    /** Wave B 负责传入当前 Fish Audio 引擎快照；缺省 null 时页面保持原有行为，不破坏调用方。 */
+    fishEngine: CloudTtsEngine? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -147,6 +155,8 @@ fun BookVoiceCastingScreen(
                 state = state,
                 onIntent = onIntent,
                 onOpenCharacterDetail = onOpenCharacterDetail,
+                onManageCloudTts = onManageCloudTts,
+                fishEngine = fishEngine,
                 contentPadding = paddingValues,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -161,6 +171,8 @@ private fun VoiceCastingList(
     onOpenCharacterDetail: (String) -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
+    fishEngine: CloudTtsEngine? = null,
+    onManageCloudTts: () -> Unit = {},
 ) {
     val specialItems = state.items.filter { it.kind != CastingSubjectKind.Character }
     val characters = state.items.filter { it.kind == CastingSubjectKind.Character }
@@ -175,6 +187,21 @@ private fun VoiceCastingList(
     val avatarTarget = state.items.firstOrNull { it.subjectId == avatarTargetId }
     val avatarScope = rememberCoroutineScope()
     val bubbleScope = rememberCoroutineScope()
+    val fishScope = rememberCoroutineScope()
+    val fishBrowserController = rememberFishAudioVoiceBrowserController(
+        scope = fishScope,
+        searchVoices = FishAudioVoiceSearch.search,
+    )
+    val fishBrowserState by fishBrowserController.state.collectAsStateWithLifecycle()
+    var fishTarget by remember { mutableStateOf<VoiceCastingItemUi?>(null) }
+    fun openFishBrowser(target: VoiceCastingItemUi) {
+        val engine = fishEngine ?: return
+        fishTarget = target
+        fishBrowserController.open(
+            engine = engine,
+            mode = FishAudioVoiceBrowserMode.SelectAndLock,
+        )
+    }
     val avatarContext = LocalContext.current
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -266,6 +293,9 @@ private fun VoiceCastingList(
                         editingId = null
                         onIntent(BookVoiceCastingIntent.Refresh)
                     },
+                    onBrowseFishVoice = if (fishEngine != null) {
+                        { openFishBrowser(item) }
+                    } else null,
                 )
             }
             item(key = "section", contentType = "section") {
@@ -320,6 +350,9 @@ private fun VoiceCastingList(
                                 editingId = null
                                 onIntent(BookVoiceCastingIntent.Refresh)
                             },
+                            onBrowseFishVoice = if (fishEngine != null) {
+                                { openFishBrowser(item) }
+                            } else null,
                             dragModifier = Modifier
                                 .reorderAccessibility(
                                     index = index,
@@ -381,6 +414,40 @@ private fun VoiceCastingList(
                         onIntent(BookVoiceCastingIntent.Refresh)
                     }
                 }
+            },
+        )
+        FishAudioVoiceBrowserSheet(
+            state = fishBrowserState,
+            onDismiss = {
+                fishTarget = null
+                fishBrowserController.dismiss()
+            },
+            onIntent = { fishBrowserController.onIntent(it) },
+            onPrimaryAction = { item ->
+                val target = fishTarget
+                val engine = fishEngine
+                if (target != null && engine != null) {
+                    onIntent(
+                        BookVoiceCastingIntent.AddAndLockFishAudioVoice(
+                            subjectType = target.subjectType,
+                            subjectId = target.subjectId,
+                            engineId = engine.id,
+                            descriptor = item.descriptor,
+                        )
+                    )
+                }
+                fishTarget = null
+                fishBrowserController.dismiss()
+            },
+            onConfigure = {
+                fishTarget = null
+                fishBrowserController.dismiss()
+                onManageCloudTts()
+            },
+            onSwitchToFreeModel = {
+                fishTarget = null
+                fishBrowserController.dismiss()
+                onManageCloudTts()
             },
         )
         CharacterAvatarSourceSheet(
@@ -445,6 +512,7 @@ private fun VoiceCastingCard(
     onSetBubble: () -> Unit = {},
     onClearBubble: () -> Unit = {},
     onChanged: () -> Unit = onToggleEdit,
+    onBrowseFishVoice: (() -> Unit)? = null,
     dragModifier: Modifier = Modifier,
     dragging: Boolean = false,
 ) {
@@ -595,6 +663,7 @@ private fun VoiceCastingCard(
                     item = item,
                     onSaved = onChanged,
                     onCancel = onToggleEdit,
+                    onBrowseFishVoice = onBrowseFishVoice,
                 )
             } else {
                 CastNarratorEditorPanel(
@@ -605,6 +674,7 @@ private fun VoiceCastingCard(
                         onChanged()
                     },
                     onCancel = onToggleEdit,
+                    onBrowseFishVoice = onBrowseFishVoice,
                 )
             }
         }

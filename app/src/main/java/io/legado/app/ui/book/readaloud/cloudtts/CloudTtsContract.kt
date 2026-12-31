@@ -3,6 +3,10 @@ package io.legado.app.ui.book.readaloud.cloudtts
 import android.net.Uri
 import androidx.compose.runtime.Stable
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.ui.widget.components.importComponents.BaseImportUiState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -43,7 +47,209 @@ data class CloudTtsUiState(
      * 大于 0 时才给「恢复」入口——没有排除项时那个按钮按下去没有任何意义。
      */
     val excludedVoiceCount: Int = 0,
+    /** Fish Audio 快捷配置卡状态（引擎配置 Tab 恒常显示，不依赖引擎列表是否为空）。 */
+    val fishAudio: FishAudioQuickConfigUi = FishAudioQuickConfigUi(),
+    /** 已入池的 Fish 在线音色 speakerId 集合，供在线音色选择器显示「已加入」。 */
+    val fishAudioVoiceIds: ImmutableSet<String> = persistentSetOf(),
 )
+
+enum class FishAudioQuickStatus { NotConfigured, Configured, Connected, InvalidKey }
+
+/** 绑定「最近一次已验证/已判无效」的 Key + model + baseUrl 指纹，配置变更后自动失效。 */
+internal fun fishAudioConfigFingerprint(apiKey: String, model: String, baseUrl: String): String =
+    "${apiKey.trim()}\n${model.trim()}\n${baseUrl.trim()}"
+
+@Stable
+data class FishAudioQuickConfigUi(
+    val engineId: String? = null,
+    val apiKey: String = "",
+    val model: String = CloudTtsFishAudio.FREE_MODEL,
+    val status: FishAudioQuickStatus = FishAudioQuickStatus.NotConfigured,
+    val testing: Boolean = false,
+    /** 本地草稿（用户正在输入/切换）优先于数据库快照，避免回调刷新覆盖未保存输入。 */
+    val dirty: Boolean = false,
+    /** Connected / InvalidKey 只对这份指纹成立；改 Key 或模型后清空并回到「待验证」。 */
+    val statusFingerprint: String? = null,
+)
+
+internal fun FishAudioQuickConfigUi.withApiKey(value: String): FishAudioQuickConfigUi {
+    val keyUnchanged = value.trim() == apiKey.trim()
+    return when {
+        value.isBlank() -> copy(
+            apiKey = value,
+            status = FishAudioQuickStatus.NotConfigured,
+            statusFingerprint = null,
+            dirty = true,
+        )
+        keyUnchanged && status != FishAudioQuickStatus.NotConfigured -> copy(
+            apiKey = value,
+            dirty = true,
+        )
+        else -> copy(
+            apiKey = value,
+            status = FishAudioQuickStatus.Configured,
+            statusFingerprint = null,
+            dirty = true,
+        )
+    }
+}
+
+internal fun FishAudioQuickConfigUi.withModel(model: String): FishAudioQuickConfigUi {
+    if (model !in CloudTtsFishAudio.ALLOWED_MODELS) return this
+    val changed = model != this.model
+    return copy(
+        model = model,
+        status = when {
+            apiKey.isBlank() -> FishAudioQuickStatus.NotConfigured
+            changed -> FishAudioQuickStatus.Configured
+            else -> status
+        },
+        statusFingerprint = if (changed) null else statusFingerprint,
+        dirty = true,
+    )
+}
+
+/**
+ * 旧引擎卡可能直接测试刚编辑/尚未落库的 Fish 引擎：先把快捷卡对齐到被测引擎的
+ * key+model，让快捷卡与旧引擎卡共用同一套连接测试状态；配置变化即复位为待验证。
+ * 用户已有未保存草稿（[dirty]）时保持原样，绝不用被测引擎配置覆盖用户输入。
+ */
+internal fun FishAudioQuickConfigUi.alignToTestedFishEngine(
+    engine: CloudTtsEngine,
+): FishAudioQuickConfigUi {
+    if (engine.provider != CloudTtsProviderType.FishAudio) return this
+    if (dirty) return this
+    val testedModel = engine.model.takeIf { it in CloudTtsFishAudio.ALLOWED_MODELS }
+        ?: CloudTtsFishAudio.FREE_MODEL
+    val fingerprint = fishAudioConfigFingerprint(engine.apiKey, testedModel, engine.baseUrl)
+    if (fishAudioConfigFingerprint(apiKey, model, engine.baseUrl) == fingerprint) return this
+    return copy(
+        apiKey = engine.apiKey.trim(),
+        model = testedModel,
+        status = if (engine.apiKey.isBlank()) {
+            FishAudioQuickStatus.NotConfigured
+        } else {
+            FishAudioQuickStatus.Configured
+        },
+        statusFingerprint = null,
+    )
+}
+
+/** Fish 连接测试发起时的 UI 指纹与请求代际快照；返回写回状态前必须逐项一致。 */
+internal data class FishAudioConnectionTestSnapshot(
+    val generation: Long,
+    val fingerprint: String,
+)
+
+/** 连接测试启动结果：统一忙态后的状态 + Fish 专用快照（非 Fish 为 null）。 */
+internal data class ConnectionTestLaunch(
+    val state: CloudTtsUiState,
+    val fishSnapshot: FishAudioConnectionTestSnapshot?,
+)
+
+internal fun FishAudioQuickConfigUi.beginConnectionTestSnapshot(
+    baseUrl: String,
+    generation: Long,
+): FishAudioConnectionTestSnapshot = FishAudioConnectionTestSnapshot(
+    generation = generation,
+    fingerprint = fishAudioConfigFingerprint(apiKey, model, baseUrl),
+)
+
+/** 返回结果只在请求代际未过期且当前 UI 的 (apiKey, model, baseUrl) 指纹仍与发起时一致时有效。 */
+internal fun FishAudioQuickConfigUi.isConnectionTestResultFresh(
+    snapshot: FishAudioConnectionTestSnapshot,
+    currentGeneration: Long,
+    currentBaseUrl: String,
+): Boolean = snapshot.generation == currentGeneration &&
+    fishAudioConfigFingerprint(apiKey, model, currentBaseUrl) == snapshot.fingerprint
+
+/**
+ * 写回 Fish 连接测试结果：过期请求或测试期间被用户改写的配置一律丢弃，
+ * 既不改写当前输入草稿，也不误标「已连接」/「密钥异常」。
+ */
+internal fun FishAudioQuickConfigUi.applyConnectionTestResult(
+    snapshot: FishAudioConnectionTestSnapshot,
+    currentGeneration: Long,
+    engine: CloudTtsEngine,
+    currentBaseUrl: String,
+    success: Boolean,
+    invalidKey: Boolean = false,
+): FishAudioQuickConfigUi {
+    if (!isConnectionTestResultFresh(snapshot, currentGeneration, currentBaseUrl)) return this
+    return if (success) {
+        afterConnectionTestSuccess(engine)
+    } else {
+        afterConnectionTestFailure(engine, invalidKey)
+    }
+}
+
+/**
+ * 发起连接测试：顶层 testing 与 Fish 快捷卡 testing 统一置忙；
+ * 已在忙时返回 null，保证旧引擎卡与快捷卡共用同一忙态、不可重入。
+ */
+internal fun CloudTtsUiState.beginConnectionTest(
+    engine: CloudTtsEngine,
+    fishGeneration: Long,
+): ConnectionTestLaunch? {
+    if (testing) return null
+    val busyState = copy(testing = true, fishAudio = fishAudio.copy(testing = true))
+    if (engine.provider != CloudTtsProviderType.FishAudio) {
+        return ConnectionTestLaunch(busyState, null)
+    }
+    val aligned = fishAudio.alignToTestedFishEngine(engine)
+    val snapshot = aligned.beginConnectionTestSnapshot(engine.baseUrl, fishGeneration)
+    return ConnectionTestLaunch(
+        state = copy(testing = true, fishAudio = aligned.copy(testing = true)),
+        fishSnapshot = snapshot,
+    )
+}
+
+/** 快捷卡发起 Fish 连接测试：同样置统一忙态并捕获当前 UI 草稿指纹。 */
+internal fun CloudTtsUiState.beginFishConnectionTest(
+    baseUrl: String,
+    fishGeneration: Long,
+): ConnectionTestLaunch? {
+    if (testing) return null
+    val snapshot = fishAudio.beginConnectionTestSnapshot(baseUrl, fishGeneration)
+    return ConnectionTestLaunch(
+        state = copy(testing = true, fishAudio = fishAudio.copy(testing = true)),
+        fishSnapshot = snapshot,
+    )
+}
+
+/** 结束连接测试：同时复位顶层与 Fish 快捷卡忙态，保留用户草稿与验证结果。 */
+internal fun CloudTtsUiState.finishConnectionTest(): CloudTtsUiState =
+    copy(testing = false, fishAudio = fishAudio.copy(testing = false))
+
+internal fun FishAudioQuickConfigUi.afterConnectionTestSuccess(
+    engine: CloudTtsEngine,
+): FishAudioQuickConfigUi {
+    val fingerprint = fishAudioConfigFingerprint(engine.apiKey, engine.model, engine.baseUrl)
+    if (fishAudioConfigFingerprint(apiKey, model, engine.baseUrl) != fingerprint) return this
+    return copy(
+        status = FishAudioQuickStatus.Connected,
+        statusFingerprint = fingerprint,
+    )
+}
+
+internal fun FishAudioQuickConfigUi.afterConnectionTestFailure(
+    engine: CloudTtsEngine,
+    invalidKey: Boolean,
+): FishAudioQuickConfigUi {
+    val fingerprint = fishAudioConfigFingerprint(engine.apiKey, engine.model, engine.baseUrl)
+    if (fishAudioConfigFingerprint(apiKey, model, engine.baseUrl) != fingerprint) return this
+    return when {
+        invalidKey -> copy(
+            status = FishAudioQuickStatus.InvalidKey,
+            statusFingerprint = fingerprint,
+        )
+        status == FishAudioQuickStatus.Connected && statusFingerprint == fingerprint -> copy(
+            status = FishAudioQuickStatus.Configured,
+            statusFingerprint = null,
+        )
+        else -> this
+    }
+}
 
 /** 把音色加进角色声音池的弹层内容：待加的音色 + 可选的池列表。 */
 @Stable
@@ -101,6 +307,10 @@ data class TtsManagedEngineItemUi(
     val locale: String,
     val styles: ImmutableList<String>,
     val roles: ImmutableList<String>,
+    /** Fish 等远端目录的音色画像 JSON，保存音色时合并进 traitsJson。 */
+    val traitsJson: String = "",
+    val sampleAudioUrl: String? = null,
+    val gender: String = "",
 )
 
 @Stable
@@ -201,6 +411,12 @@ sealed interface CloudTtsIntent {
     /** 保存默认试听文本（试听悬浮窗的「确定」）。 */
     data class SavePreviewText(val text: String) : CloudTtsIntent
     data object Save : CloudTtsIntent
+    data class UpdateFishAudioApiKey(val value: String) : CloudTtsIntent
+    data class SelectFishAudioModel(val model: String) : CloudTtsIntent
+    data object TestFishAudioConnection : CloudTtsIntent
+    data object OpenFishAudioVoiceBrowser : CloudTtsIntent
+    data object MarkFishAudioKeyInvalid : CloudTtsIntent
+    data class AddFishAudioVoice(val descriptor: CloudTtsVoiceDescriptor) : CloudTtsIntent
     data object DismissError : CloudTtsIntent
     data object CopyError : CloudTtsIntent
     data class ReportError(val message: String) : CloudTtsIntent
@@ -213,6 +429,7 @@ sealed interface CloudTtsEffect {
     data object OpenHttpTtsImportPicker : CloudTtsEffect
     data object OpenHttpTtsExportPicker : CloudTtsEffect
     data class OpenHttpTtsLogin(val engineId: Long) : CloudTtsEffect
+    data class ShowFishAudioVoiceBrowser(val engine: CloudTtsEngine) : CloudTtsEffect
 }
 
 sealed interface CloudTtsDialog {

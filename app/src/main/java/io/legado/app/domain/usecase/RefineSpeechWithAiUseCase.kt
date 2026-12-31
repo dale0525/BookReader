@@ -72,13 +72,19 @@ class RefineSpeechWithAiUseCase(
         queuedSegmentIds: Set<String> = emptySet(),
         /** 实时队列快照提供器（AI 返回后再次采样，确保请求期间新入队的片段也被保护）。 */
         queuedSegmentIdsProvider: (() -> Set<String>)? = null,
+        /**
+         * true 时跳过缓存直接重新请求 AI 分析（用户点击「AI 重新分析」）；
+         * 仍不覆盖 userLocked=true 的锁定段，请求失败时不写库。
+         */
+        forceRefresh: Boolean = false,
     ): ChapterSpeechAnalysisResult {
         if (mode == SpeechAnalysisMode.Rule) {
             return analysisResult.copy(
                 segments = projectEmotion(analysisResult.segments, enableSpeechEmotion),
             )
         }
-        val fullAiCacheHit = mode == SpeechAnalysisMode.AiUnderstanding &&
+        val fullAiCacheHit = !forceRefresh &&
+            mode == SpeechAnalysisMode.AiUnderstanding &&
             analysisResult.fromCache &&
             analysisResult.segments.all { it.userLocked || it.source == SpeechResolutionSource.Ai }
         val queuedNow = queuedSegmentIdsProvider?.invoke() ?: queuedSegmentIds
@@ -99,15 +105,18 @@ class RefineSpeechWithAiUseCase(
                     reasoningLevel = reasoningLevel,
                     now = now,
                     queuedSegmentIds = queuedNow,
+                    includeAi = forceRefresh,
                 )
                 SpeechAnalysisMode.AiUnderstanding -> {
                     // 整段/整页划分下不能走原子理解：`AiSpeechAtomizer` 会按句末标点把一段重新
                     // 拆成多个片段，让用户显式选择的「一段 = 一个播放单元」失效。此时只让 AI
                     // 补全说话人与情绪，边界仍由规则分段器提供的整单元保持。
-                    if (!policy.allowRoleSplits || protected) {
+                    // forceRefresh 时即使存在锁定段也重跑原子理解：锁定段由下方跨版本合并按范围
+                    // 钉回，绝不覆盖 userLocked=true，同时保证重新分析真的向 AI 发了请求。
+                    if (!policy.allowRoleSplits || (protected && !forceRefresh)) {
                         completeRuleSegments(
                             analysisResult, profiles, preset, reasoningLevel, now,
-                            queuedNow,
+                            queuedNow, includeAi = forceRefresh,
                         )
                     } else {
                         understandAtoms(
@@ -351,16 +360,18 @@ class RefineSpeechWithAiUseCase(
         reasoningLevel: AiReasoningLevel,
         now: Long,
         queuedSegmentIds: Set<String>,
+        /** 强制重新分析时把已是 AI 来源的未锁定段也重新交给 AI 决策。 */
+        includeAi: Boolean = false,
     ): List<ChapterSpeechSegment> {
         val candidates = analysisResult.segments.filter { segment ->
-            segment.id !in queuedSegmentIds &&
-                !segment.userLocked && segment.source != SpeechResolutionSource.Ai && (
+            if (segment.id in queuedSegmentIds || segment.userLocked) return@filter false
+            if (!includeAi && segment.source == SpeechResolutionSource.Ai) return@filter false
+            includeAi ||
                 segment.confidence < HYBRID_CONFIDENCE_THRESHOLD ||
-                    segment.characterId == null && segment.roleType in setOf(
-                        SpeechRoleType.Character,
-                        SpeechRoleType.Thought,
-                    )
-                )
+                (segment.characterId == null && segment.roleType in setOf(
+                    SpeechRoleType.Character,
+                    SpeechRoleType.Thought,
+                ))
         }
         if (candidates.isEmpty()) return analysisResult.segments
         val updates = linkedMapOf<String, AiSegmentDecision>()

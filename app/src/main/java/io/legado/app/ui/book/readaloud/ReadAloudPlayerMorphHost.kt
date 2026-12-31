@@ -23,8 +23,11 @@ import io.legado.app.core.ui.player.PlayerMorphHost
 import io.legado.app.help.IntentHelp
 import io.legado.app.ui.book.read.ReadAloudSubPage
 import io.legado.app.ui.book.read.sheet.ReadAloudConfigContent
+import io.legado.app.model.ReadAloud
 import io.legado.app.ui.book.read.sheet.ReadAloudNumberConfigSheet
 import io.legado.app.ui.book.read.sheet.asReadBookUiState
+import io.legado.app.ui.book.read.sheet.rememberReadAloudAiReadiness
+import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsTab
 import io.legado.app.ui.book.readaloud.morph.ReadAloudMorphState
 import io.legado.app.ui.book.readaloud.player.ReadAloudConfigOption
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerConfigHostAction
@@ -77,9 +80,16 @@ fun ReadAloudPlayerMorphHost(
     onDismiss: () -> Unit,
     onRestore: () -> Unit,
     onSwitchToClassic: (bookUrl: String) -> Unit,
-    onOpenTtsEnginesAndVoices: (bookUrl: String) -> Unit,
+    onOpenTtsEnginesAndVoices: (bookUrl: String, initialTab: Int?) -> Unit,
     onOpenTtsCache: () -> Unit,
     onOpenBookVoiceCasting: (bookUrl: String) -> Unit,
+    onOpenChapterSpeechPreview: (
+        bookUrl: String,
+        chapterIndex: Int,
+        segmentId: String?,
+        initialParagraphIndex: Int?,
+    ) -> Unit = { _, _, _, _ -> },
+    onOpenAiSettings: () -> Unit = {},
     onOpenReadAloudSubPage: (ReadAloudSubPage) -> Unit,
 ) {
     val context = LocalContext.current
@@ -109,6 +119,8 @@ fun ReadAloudPlayerMorphHost(
     val currentOpenTtsEnginesAndVoices by rememberUpdatedState(onOpenTtsEnginesAndVoices)
     val currentOpenTtsCache by rememberUpdatedState(onOpenTtsCache)
     val currentOpenBookVoiceCasting by rememberUpdatedState(onOpenBookVoiceCasting)
+    val currentOpenChapterSpeechPreview by rememberUpdatedState(onOpenChapterSpeechPreview)
+    val currentOpenAiSettings by rememberUpdatedState(onOpenAiSettings)
     val currentOpenReadAloudSubPage by rememberUpdatedState(onOpenReadAloudSubPage)
 
     suspend fun collapsePlayer() {
@@ -142,10 +154,33 @@ fun ReadAloudPlayerMorphHost(
         activeNumberConfig = action
     }
 
+    fun openSpeechPreviewFromState() {
+        navigateFromPlayer {
+            val state = playerViewModel.uiState.value
+            currentOpenChapterSpeechPreview(
+                state.bookUrl,
+                state.chapterIndex,
+                state.currentSegmentId.ifBlank { null },
+                // canonical 段落索引作为跨版本稳定回退定位；绝不拿过滤后的展示行号冒充
+                state.currentParagraphIndex.takeIf { it >= 0 },
+            )
+        }
+    }
+
     fun handleHostAction(action: ReadAloudPlayerConfigHostAction) {
         when (action) {
             ReadAloudPlayerConfigHostAction.OpenTtsEnginesAndVoices -> navigateFromPlayer {
-                currentOpenTtsEnginesAndVoices(playerViewModel.uiState.value.bookUrl)
+                currentOpenTtsEnginesAndVoices(
+                    playerViewModel.uiState.value.bookUrl,
+                    CloudTtsTab.Voices.ordinal,
+                )
+            }
+
+            ReadAloudPlayerConfigHostAction.OpenTtsEngines -> navigateFromPlayer {
+                currentOpenTtsEnginesAndVoices(
+                    playerViewModel.uiState.value.bookUrl,
+                    CloudTtsTab.Engines.ordinal,
+                )
             }
 
             ReadAloudPlayerConfigHostAction.OpenTtsCache -> navigateFromPlayer {
@@ -154,6 +189,12 @@ fun ReadAloudPlayerMorphHost(
 
             ReadAloudPlayerConfigHostAction.OpenBookVoiceCasting -> navigateFromPlayer {
                 currentOpenBookVoiceCasting(playerViewModel.uiState.value.bookUrl)
+            }
+
+            ReadAloudPlayerConfigHostAction.OpenChapterSpeechPreview -> openSpeechPreviewFromState()
+
+            ReadAloudPlayerConfigHostAction.OpenAiSettings -> navigateFromPlayer {
+                currentOpenAiSettings()
             }
 
             ReadAloudPlayerConfigHostAction.OpenVoicePool -> navigateFromPlayer {
@@ -249,6 +290,16 @@ fun ReadAloudPlayerMorphHost(
             onIntent = playerViewModel::onIntent,
             onBack = onCollapse,
             onOpenConfig = { configVisible = true },
+            onOpenSpeechPreview = { openSpeechPreviewFromState() },
+            onRetryAiAnalysis = { ReadAloud.retryAiAnalysis(context) },
+            onOpenAiSettings = {
+                navigateFromPlayer { currentOpenAiSettings() }
+            },
+            onOpenVoiceCasting = {
+                navigateFromPlayer {
+                    currentOpenBookVoiceCasting(playerViewModel.uiState.value.bookUrl)
+                }
+            },
         )
     }
     AppModalBottomSheet(
@@ -267,6 +318,7 @@ fun ReadAloudPlayerMorphHost(
             onTabSelected = { configTab = it },
             // 正文内配乐浮层由阅读器宿主承载，播放页没有这套 ViewModel
             bgmSceneActionsEnabled = false,
+            aiReadiness = rememberReadAloudAiReadiness(playerState.bookUrl),
         )
     }
 

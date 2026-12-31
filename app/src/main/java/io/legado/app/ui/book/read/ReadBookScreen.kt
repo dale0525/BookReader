@@ -40,6 +40,7 @@ import io.legado.app.ui.book.read.sheet.PageAnimConfigSheet
 import io.legado.app.ui.book.read.sheet.PageKeyConfigSheet
 import io.legado.app.ui.book.read.sheet.PhotoSheet
 import io.legado.app.ui.book.read.sheet.ReadAloudConfigContent
+import io.legado.app.ui.book.read.sheet.rememberReadAloudAiReadiness
 import io.legado.app.ui.book.read.sheet.ReadAloudNumberConfigSheet
 import io.legado.app.ui.book.read.sheet.ReaderMoreActionsSheet
 import io.legado.app.ui.book.read.sheet.ShadowSetSheet
@@ -781,6 +782,7 @@ private fun ReadBookSheetContent(
                 onPlayerIntent = aloudPlayerViewModel::onIntent,
                 selectedTab = state.readAloudConfigTab,
                 onTabSelected = { onIntent(ReadBookIntent.SetReadAloudConfigTab(it)) },
+                aiReadiness = rememberReadAloudAiReadiness(state.book?.bookUrl.orEmpty()),
             )
         }
     }

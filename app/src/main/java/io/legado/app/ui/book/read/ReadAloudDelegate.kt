@@ -134,6 +134,7 @@ class ReadAloudDelegate(
                         speechAnalysisMode = prefs.speechAnalysisMode,
                         speechAnalysisReasoningLevel = prefs.speechAnalysisReasoningLevel,
                         useMultiSpeaker = prefs.useMultiSpeaker,
+                        enableSpeechEmotion = prefs.enableSpeechEmotion,
                         multiRoleCast = prefs.multiRoleCast,
                         // 漏填这一项会出现「开关显示关、正文胶囊却还是开」：
                         // 胶囊读的是 ReadConfig.bgmAssign（持久值），开关读的是这里的状态
@@ -291,8 +292,8 @@ class ReadAloudDelegate(
      * `readAloudConfigTab` 记住；朗读设置卡片被整屏页盖住时由 ReadBookScreen
      * 按导航栈顶收起，避免窗口级浮层悬在新页面上面。
      */
-    fun openTtsEnginesAndVoices() {
-        host.emitEffect(ReadBookEffect.OpenTtsEnginesAndVoices)
+    fun openTtsEnginesAndVoices(initialTab: Int? = null) {
+        host.emitEffect(ReadBookEffect.OpenTtsEnginesAndVoices(initialTab))
     }
 
     fun openTtsCache() {
@@ -303,6 +304,19 @@ class ReadAloudDelegate(
         ReadBook.book?.bookUrl?.let { bookUrl ->
             host.emitEffect(ReadBookEffect.OpenBookVoiceCasting(bookUrl))
         }
+    }
+
+    fun openChapterSpeechPreview() {
+        val bookUrl = ReadBook.book?.bookUrl ?: return
+        val chapterIndex = ReadBook.durChapterIndex
+        if (chapterIndex < 0) return
+        host.emitEffect(
+            ReadBookEffect.OpenChapterSpeechPreview(bookUrl, chapterIndex)
+        )
+    }
+
+    fun openAiSettings() {
+        host.emitEffect(ReadBookEffect.OpenAiSettings)
     }
 
     /** 朗读设置里的整屏子页（角色声音池 / 背景音乐池 / 朗读胶囊外观）：只负责把意图发出去。 */
@@ -671,6 +685,14 @@ class ReadAloudDelegate(
                 restartReadAloudWithNewPipeline(resumePlaying, chapterPosition)
             }
         }
+    }
+
+    /** 情绪语气演绎开关：写全局朗读设置并刷界面；不重启服务、不打断当前播放。 */
+    fun setEnableSpeechEmotion(value: Boolean) {
+        scope.launch {
+            readAloudSettingsRepository.update { it.copy(enableSpeechEmotion = value) }
+        }
+        host.updateState { it.copy(enableSpeechEmotion = value) }
     }
 
     /**

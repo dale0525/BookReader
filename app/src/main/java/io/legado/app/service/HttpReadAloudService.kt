@@ -46,10 +46,12 @@ import io.legado.app.data.repository.HttpTtsRepository
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCue
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCursor
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackQueue
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechEngineRoute
+import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.SpeechVoiceRouter
 import io.legado.app.domain.model.readaloud.SystemTtsVoiceConfig
@@ -115,6 +117,71 @@ import java.io.InputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
+
+internal data class EnqueueCueTicket(
+    val sessionGeneration: Long,
+    val segmentId: String,
+)
+
+/** 挂起前原子捕获下标对应的真实片段 id，避免挂起期间计划/代际变化后按旧下标错位登记水位。 */
+internal fun buildEnqueueCueTicket(
+    hasSpeechPlaybackQueue: Boolean,
+    speechPlan: List<SpeechPlanItem>,
+    leadingTitleCueCount: Int,
+    index: Int,
+    sessionGeneration: Long,
+): EnqueueCueTicket? {
+    if (!hasSpeechPlaybackQueue) return null
+    val segmentId = speechPlan.getOrNull(index - leadingTitleCueCount)?.segment?.id ?: return null
+    return EnqueueCueTicket(sessionGeneration, segmentId)
+}
+
+/** 主线程原子捕获的片段快照：cue、合成文本与预留 segmentId 必须来自同一份队列/计划。 */
+internal data class CapturedCueSnapshot(
+    val sessionGeneration: Long,
+    val segmentId: String?,
+    val cue: ReadAloudPlaybackCue?,
+    val text: String,
+)
+
+/**
+ * 主线程一次读齐这一格的 cue、文本与 segmentId 水位：
+ * 队列尾部被同代际替换时，要么整份快照来自旧队列/计划，要么整份来自新队列/计划，
+ * 绝不把新句文本与旧 segmentId 拼在一起。
+ */
+internal fun captureCueSnapshot(
+    hasSpeechPlaybackQueue: Boolean,
+    speechPlan: List<SpeechPlanItem>,
+    leadingTitleCueCount: Int,
+    cues: List<ReadAloudPlaybackCue>,
+    contentList: List<String>,
+    index: Int,
+    sessionGeneration: Long,
+): CapturedCueSnapshot? {
+    val text = contentList.getOrNull(index) ?: return null
+    val cue = cues.getOrNull(index)
+    val ticket = buildEnqueueCueTicket(
+        hasSpeechPlaybackQueue = hasSpeechPlaybackQueue,
+        speechPlan = speechPlan,
+        leadingTitleCueCount = leadingTitleCueCount,
+        index = index,
+        sessionGeneration = sessionGeneration,
+    )
+    return CapturedCueSnapshot(
+        sessionGeneration = sessionGeneration,
+        segmentId = ticket?.segmentId,
+        cue = cue,
+        text = text,
+    )
+}
+
+/** 仅当捕获代际仍为当前会话代际时返回要登记的真实片段 id。 */
+internal fun resolveEnqueuedSegmentId(
+    ticket: EnqueueCueTicket?,
+    currentSessionGeneration: Long,
+): String? = ticket
+    ?.takeIf { it.sessionGeneration == currentSessionGeneration }
+    ?.segmentId
 
 /**
  * 在线朗读
@@ -368,6 +435,13 @@ class HttpReadAloudService : BaseReadAloudService(),
     private var paragraphResumeJob: Coroutine<*>? = null
     private var downloadErrorNo: Int = 0
     private var playErrorNo = 0
+
+    /** 当前活跃播放会话的代际（play 时捕获），路由回退上报按它防串章/过期。 */
+    @Volatile
+    private var liveSessionGeneration: Long = -1L
+
+    /** 已上报过的回退段键，避免同一段在重试/流式双路由里重复刷屏。 */
+    private val reportedFallbackCueKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val downloadTaskActiveLock = Mutex()
     private val systemTtsFileSynthesizer by lazy { SystemTtsFileSynthesizer(this) }
     private val cloudTtsEngineGateway by lazy { GlobalContext.get().get<CloudTtsEngineGateway>() }
@@ -388,6 +462,11 @@ class HttpReadAloudService : BaseReadAloudService(),
                 applyCueVoiceEffect(nowSpeak)
             }
         }
+    }
+
+    override fun onPlaybackStateReplaced() {
+        super.onPlaybackStateReplaced()
+        reportedFallbackCueKeys.clear()
     }
 
     override fun onDestroy() {
@@ -411,6 +490,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun play() {
         playbackGeneration++
+        liveSessionGeneration = bookSession.currentGeneration()
         pageChanged = false
         exoPlayer.stop()
         resetPitchSchedule()
@@ -452,16 +532,19 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (!requestFocus()) return
         if (contentList.isEmpty()) return
         super.play()
+        liveSessionGeneration = bookSession.currentGeneration()
         val httpTts = ReadAloud.httpTTS ?: return
         val index = nowSpeak
         val stream = useStreamPlayback()
         paragraphResumeJob?.cancel()
         // 在本线程（这里是主线程）捕获这一格的不可变输入：contentList / nowSpeak / playbackQueue 都归主线程。
         // 云端引擎配置快照在下面的 IO 协程里 suspend 读取一次，再统一用于缓存键/续播判定。
-        val cueInput = cueSynthesisInputFor(index, httpTts, stream) ?: return
+        val captured = captureCueSynthesis(index) ?: return
         val bookUrl = bookSession.book?.bookUrl
         val generation = playbackGeneration
+        val enqueueTicket = captured.ticket
         paragraphResumeJob = execute(executeContext = IO) {
+            val cueInput = cueSynthesisInputFor(captured, httpTts, stream)
             val cloudSnapshot = resolveCloudCueSnapshot(cueInput.downloadVoice, cueInput.voice)
             val synthesis = buildCueSynthesis(cueInput, cloudSnapshot)
             val downloaded = downloadedSpeechItem(bookUrl, synthesis)
@@ -488,6 +571,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     )
                 }
                 exoPlayer.prepare()
+                recordEnqueuedCue(enqueueTicket)
             }
         }.onError {
             if (it !is CancellationException) failSynthesis(generation, it)
@@ -916,8 +1000,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                 contentList.forEachIndexed { index, _ ->
                     ensureActive()
                     if (index < nowSpeak) return@forEachIndexed
-                    val synthesis = cueSynthesisForSuspend(index, httpTts, stream = false)
-                        ?: return@forEachIndexed
+                    val captured = withContext(Main) {
+                        captureCueSynthesis(index)
+                    } ?: return@forEachIndexed
+                    val synthesis = cueSynthesisForSuspend(captured, httpTts, stream = false)
                     val downloaded = downloadedSpeechItem(bookUrl, synthesis)
                     val routedVoice = synthesis.voice
                     val cue = synthesis.cue
@@ -1013,6 +1099,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                                 if (!pause) {
                                     exoPlayer.prepare()
                                 }
+                                recordEnqueuedCue(captured.ticket)
                             }
                         } else {
                             if (exoPlayer.mediaItemCount == 0) {
@@ -1023,6 +1110,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                             } else {
                                 exoPlayer.addMediaItem(mediaItem)
                             }
+                            recordEnqueuedCue(captured.ticket)
                         }
                     }
                 }
@@ -1360,8 +1448,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                 contentList.forEachIndexed { index, _ ->
                     ensureActive()
                     if (index < nowSpeak) return@forEachIndexed
-                    val synthesis = cueSynthesisForSuspend(index, httpTts, stream = true)
-                        ?: return@forEachIndexed
+                    val captured = withContext(Main) {
+                        captureCueSynthesis(index)
+                    } ?: return@forEachIndexed
+                    val synthesis = cueSynthesisForSuspend(captured, httpTts, stream = true)
                     val downloaded = downloadedSpeechItem(bookUrl, synthesis)
                     val mediaSource = if (downloaded != null) {
                         DefaultMediaSourceFactory(this@HttpReadAloudService).createMediaSource(downloaded)
@@ -1385,6 +1475,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                                 if (!pause) {
                                     exoPlayer.prepare()
                                 }
+                                recordEnqueuedCue(captured.ticket)
                             }
                         } else {
                             if (exoPlayer.mediaItemCount == 0) {
@@ -1395,6 +1486,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                             } else {
                                 exoPlayer.addMediaSource(mediaSource)
                             }
+                            recordEnqueuedCue(captured.ticket)
                         }
                     }
                 }
@@ -1680,7 +1772,14 @@ class HttpReadAloudService : BaseReadAloudService(),
         val voice: ReadAloudVoice,
         val itemHttpTts: HttpTTS,
         val emotion: String,
-        val cue: io.legado.app.domain.model.readaloud.ReadAloudPlaybackCue?,
+        val cue: ReadAloudPlaybackCue?,
+    )
+
+    /** 主线程一次捕获的内存快照与水位票，挂起后不再按旧下标回读可变队列/计划。 */
+    private class CapturedCueSynthesis(
+        val snapshot: CapturedCueSnapshot,
+        val startOffset: Int,
+        val ticket: EnqueueCueTicket?,
     )
 
     private class CueSynthesis(
@@ -1714,19 +1813,23 @@ class HttpReadAloudService : BaseReadAloudService(),
         return CloudCueSnapshot(engine, enableSpeechEmotion)
     }
 
+    /**
+     * 在非主线程路径用已捕获的内存快照补全音色路由与 HTTP 源查询，
+     * 避免把同步 DAO 查询带回主线程阻塞 UI。
+     */
     private fun cueSynthesisInputFor(
-        index: Int,
+        captured: CapturedCueSynthesis,
         default: HttpTTS,
         stream: Boolean,
-    ): CueSynthesisInput? {
-        val content = contentList.getOrNull(index) ?: return null
-        val startOffset = if (index == nowSpeak) paragraphStartPos.coerceIn(0, content.length) else 0
-        val position = HttpReadAloudSpeechPosition(spokenFor(content), startOffset)
-        val cue = playbackQueue.cues.getOrNull(index)
-        val downloadVoice = voiceForCue(playbackQueue, index, default)
+    ): CueSynthesisInput {
+        val snapshot = captured.snapshot
+        val content = snapshot.text
+        val position = HttpReadAloudSpeechPosition(spokenFor(content), captured.startOffset)
+        val cue = snapshot.cue
+        val downloadVoice = voiceForCue(cue, default, isLivePlayback = true)
         // 流式通常已经是 HTTP 路由，复用本次结果，避免在主线程重复查询音色和源表。
         val voice = if (stream && downloadVoice.engineType != ReadAloudVoice.ENGINE_HTTP) {
-            httpVoiceForCue(index, default)
+            httpVoiceForCue(cue, default, isLivePlayback = true)
         } else downloadVoice
         val itemHttpTts = httpSourceForVoice(voice, default)
         return CueSynthesisInput(
@@ -1740,6 +1843,33 @@ class HttpReadAloudService : BaseReadAloudService(),
             emotion = cue?.emotion.orEmpty(),
             cue = cue,
         )
+    }
+
+    /**
+     * 主线程原子捕获：同一份队列/计划的 cue、合成文本、会话代际与 segmentId 水位一次性定型，
+     * 并在同一个 Main 步骤内立即预留该 segmentId 水位后再返回快照，避免挂起读取云配置期间
+     * 同代际尾部替换造成错位；后续跨挂起只消费这份不可变快照，绝不重新按下标去读可变队列/计划。
+     */
+    private fun captureCueSynthesis(index: Int): CapturedCueSynthesis? {
+        val snapshot = captureCueSnapshot(
+            hasSpeechPlaybackQueue = hasSpeechPlaybackQueue,
+            speechPlan = speechPlan,
+            leadingTitleCueCount = playbackQueue.leadingTitleCueCount,
+            cues = playbackQueue.cues,
+            contentList = contentList,
+            index = index,
+            sessionGeneration = liveSessionGeneration,
+        ) ?: return null
+        val startOffset = if (index == nowSpeak) {
+            paragraphStartPos.coerceIn(0, snapshot.text.length)
+        } else {
+            0
+        }
+        val ticket = snapshot.segmentId?.let {
+            EnqueueCueTicket(snapshot.sessionGeneration, it)
+        }
+        recordEnqueuedCue(ticket)
+        return CapturedCueSynthesis(snapshot, startOffset, ticket)
     }
 
     private fun buildCueSynthesis(
@@ -1769,13 +1899,19 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private suspend fun cueSynthesisForSuspend(
-        index: Int,
+        captured: CapturedCueSynthesis,
         default: HttpTTS,
         stream: Boolean,
-    ): CueSynthesis? {
-        val input = cueSynthesisInputFor(index, default, stream) ?: return null
+    ): CueSynthesis {
+        val input = cueSynthesisInputFor(captured, default, stream)
         val cloudSnapshot = resolveCloudCueSnapshot(input.downloadVoice, input.voice)
         return buildCueSynthesis(input, cloudSnapshot)
+    }
+
+    /** 发起合成或送进 ExoPlayer 队列时同步真实已入队片段水位（主线程调用）。 */
+    private fun recordEnqueuedCue(ticket: EnqueueCueTicket?) {
+        val segmentId = resolveEnqueuedSegmentId(ticket, liveSessionGeneration) ?: return
+        recordQueuedSegmentIds(setOf(segmentId))
     }
 
     /**
@@ -1783,7 +1919,25 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 由 suspend 边界一次性读取权威云端引擎快照。
      */
     private fun cueSynthesisFor(index: Int, default: HttpTTS, stream: Boolean): CueSynthesis? {
-        val input = cueSynthesisInputFor(index, default, stream) ?: return null
+        val snapshot = captureCueSnapshot(
+            hasSpeechPlaybackQueue = hasSpeechPlaybackQueue,
+            speechPlan = speechPlan,
+            leadingTitleCueCount = playbackQueue.leadingTitleCueCount,
+            cues = playbackQueue.cues,
+            contentList = contentList,
+            index = index,
+            sessionGeneration = liveSessionGeneration,
+        ) ?: return null
+        val startOffset = if (index == nowSpeak) {
+            paragraphStartPos.coerceIn(0, snapshot.text.length)
+        } else {
+            0
+        }
+        val input = cueSynthesisInputFor(
+            CapturedCueSynthesis(snapshot, startOffset, ticket = null),
+            default,
+            stream,
+        )
         check(
             input.downloadVoice.engineType != ReadAloudVoice.ENGINE_CLOUD &&
                 input.voice.engineType != ReadAloudVoice.ENGINE_CLOUD,
@@ -1899,8 +2053,21 @@ class HttpReadAloudService : BaseReadAloudService(),
         index: Int,
         default: HttpTTS,
         engineIds: Set<String>? = null,
+        isLivePlayback: Boolean = false,
+    ): ReadAloudVoice = voiceForCue(
+        cue = queue.cues.getOrNull(index),
+        default = default,
+        engineIds = engineIds,
+        isLivePlayback = isLivePlayback,
+    )
+
+    private fun voiceForCue(
+        cue: ReadAloudPlaybackCue?,
+        default: HttpTTS,
+        engineIds: Set<String>? = null,
+        isLivePlayback: Boolean = false,
     ): ReadAloudVoice {
-        val cue = queue.cues.getOrNull(index)
+        val resolvedCue = cue
             ?: return ReadAloudVoice(
                 id = "runtime-http:${default.id}",
                 engineType = ReadAloudVoice.ENGINE_HTTP,
@@ -1908,8 +2075,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                 speakerId = "",
                 displayName = default.name,
             )
-        return SpeechVoiceRouter.route(
-            cue = cue,
+        val routed = SpeechVoiceRouter.route(
+            cue = resolvedCue,
             isExecutable = { voice ->
                 voice.engineType != ReadAloudVoice.ENGINE_HTTP ||
                     (engineIds?.contains(voice.engineId) ?: isVoiceExecutable(voice))
@@ -1920,18 +2087,36 @@ class HttpReadAloudService : BaseReadAloudService(),
                 ReadAloudVoice.ENGINE_CLOUD,
             ),
             defaultRoute = coordinatorDefaultRoute(default, engineIds),
-        ).voice!!
+        )
+        reportRoutedVoiceFallback(
+            cue = resolvedCue,
+            routed = routed,
+            isLivePlayback = isLivePlayback,
+            reason = "HTTP 引擎音色不可用，已按可用音色回退",
+            expectedGeneration = liveSessionGeneration.takeIf { it >= 0 },
+            seenCueKeys = reportedFallbackCueKeys,
+        )
+        return routed.voice!!
     }
 
     /** 流式路径用的角色路由结果：带音色 id，合成时要传给源脚本。 */
-    private fun httpVoiceForCue(index: Int, default: HttpTTS): ReadAloudVoice {
-        return httpVoiceForCue(playbackQueue, index, default)
-    }
+    private fun httpVoiceForCue(
+        index: Int,
+        default: HttpTTS,
+        isLivePlayback: Boolean = false,
+    ): ReadAloudVoice = httpVoiceForCue(playbackQueue, index, default, isLivePlayback)
 
     private fun httpVoiceForCue(
         queue: ReadAloudPlaybackQueue,
         index: Int,
         default: HttpTTS,
+        isLivePlayback: Boolean = false,
+    ): ReadAloudVoice = httpVoiceForCue(queue.cues.getOrNull(index), default, isLivePlayback)
+
+    private fun httpVoiceForCue(
+        cue: ReadAloudPlaybackCue?,
+        default: HttpTTS,
+        isLivePlayback: Boolean = false,
     ): ReadAloudVoice {
         val fallback = ReadAloudVoice(
             id = "runtime-http:${default.id}",
@@ -1940,16 +2125,25 @@ class HttpReadAloudService : BaseReadAloudService(),
             speakerId = "",
             displayName = default.name,
         )
-        val cue = queue.cues.getOrNull(index) ?: return fallback
-        return SpeechVoiceRouter.route(
-            cue = cue,
+        val resolvedCue = cue ?: return fallback
+        val routed = SpeechVoiceRouter.route(
+            cue = resolvedCue,
             isExecutable = ::isVoiceExecutable,
             supportedEngineTypes = setOf(ReadAloudVoice.ENGINE_HTTP),
             defaultRoute = SpeechEngineRoute(
                 engineType = ReadAloudVoice.ENGINE_HTTP,
                 engineId = default.id.toString(),
             ),
-        ).voice ?: fallback
+        )
+        reportRoutedVoiceFallback(
+            cue = resolvedCue,
+            routed = routed,
+            isLivePlayback = isLivePlayback,
+            reason = "HTTP 流式引擎音色不可用，已按可用音色回退",
+            expectedGeneration = liveSessionGeneration.takeIf { it >= 0 },
+            seenCueKeys = reportedFallbackCueKeys,
+        )
+        return routed.voice ?: fallback
     }
 
     private fun createSilentSound(fileName: String) {

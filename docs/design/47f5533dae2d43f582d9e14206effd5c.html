@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>台词预览与纠错 - BookReader</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Public+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#B1D18A",
+            "background-light": "#f7f8f6",
+            "background-dark": "#191d15",
+          },
+          fontFamily: {
+            "display": ["Public Sans", "Inter", "system-ui", "sans-serif"]
+          },
+          borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
+        },
+      },
+    }
+  </script>
+<style>
+    :root {
+      --m3-bg: #12140E;
+      --m3-on-surface: #E2E3D8;
+      --m3-on-surface-variant: #C5C8BA;
+      --m3-surface-low: #1A1C16;
+      --m3-surface-container: #1E201A;
+      --m3-surface-high: #282B24;
+      --m3-primary: #B1D18A;
+      --m3-on-primary: #1F3701;
+      --m3-primary-container: #354E16;
+      --m3-on-primary-container: #CDEDA3;
+      --m3-tertiary-container: #1F4E4B;
+      --m3-tertiary: #A0D0CB;
+      --m3-outline-variant: #44483D;
+      --m3-amber-bg: #2A2210;
+      --m3-amber-card: #241E11;
+      --m3-amber-border: #6B531D;
+      --m3-amber-text: #F4C46A;
+      --m3-amber-badge: #3D3014;
+    }
+
+    body {
+      background-color: var(--m3-bg);
+      color: var(--m3-on-surface);
+      font-family: "Inter", "Public Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+    }
+
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    .m3-surface-bg { background-color: var(--m3-bg); }
+    .m3-surface-low { background-color: var(--m3-surface-low); }
+    .m3-surface-container { background-color: var(--m3-surface-container); }
+    .m3-surface-high { background-color: var(--m3-surface-high); }
+    .m3-on-surface { color: var(--m3-on-surface); }
+    .m3-on-surface-variant { color: var(--m3-on-surface-variant); }
+    .m3-primary-container { background-color: var(--m3-primary-container); color: var(--m3-on-primary-container); }
+    .m3-outline-variant { border-color: var(--m3-outline-variant); }
+    .m3-tertiary-badge { background-color: var(--m3-tertiary-container); color: var(--m3-tertiary); }
+    .m3-amber-banner { background-color: var(--m3-amber-bg); border-color: var(--m3-amber-border); color: var(--m3-amber-text); }
+    .m3-amber-card { background-color: var(--m3-amber-card); border-color: var(--m3-amber-border); }
+    .m3-amber-badge { background-color: var(--m3-amber-badge); color: var(--m3-amber-text); }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+</head>
+<body class="m3-surface-bg min-h-screen flex justify-center">
+<!-- Mobile Portrait Container -->
+<div class="w-full max-w-[430px] min-h-screen flex flex-col m3-surface-bg">
+<!-- 1. TopAppBar -->
+<header class="sticky top-0 z-20 m3-surface-bg flex justify-between items-center w-full px-4 min-h-16 py-2">
+<div class="flex items-center gap-2 min-w-0">
+<button aria-label="返回" class="w-12 h-12 -ml-2 rounded-full flex items-center justify-center m3-on-surface hover:bg-white/5 active:scale-95 transition-all duration-200 shrink-0" type="button">
+<span class="material-symbols-outlined text-[24px]">arrow_back</span>
+</button>
+<div class="flex flex-col min-w-0">
+<h1 class="text-[20px] leading-[26px] font-semibold tracking-tight m3-on-surface truncate">台词预览与纠错</h1>
+<p class="text-[12px] leading-[16px] m3-on-surface-variant truncate">第四十二章 暗潮涌动</p>
+</div>
+</div>
+<button aria-label="AI 重新分析" class="w-12 h-12 -mr-2 rounded-full flex items-center justify-center text-primary hover:bg-white/5 active:scale-95 transition-all duration-200 shrink-0" title="AI 重新分析" type="button">
+<span class="material-symbols-outlined text-[24px]">auto_awesome</span>
+</button>
+</header>
+<!-- 2. Horizontal Scrollable FilterChip Bar -->
+<section aria-label="台词筛选" class="px-4 py-2">
+<div class="flex items-center gap-2 overflow-x-auto no-scrollbar" id="filter-chips">
+<button class="filter-chip shrink-0 h-9 px-3.5 rounded-lg text-[13px] font-medium flex items-center gap-1.5 m3-primary-container active:scale-95 transition-all duration-200" data-filter="all" type="button">
+<span class="material-symbols-outlined text-[18px]">check</span>
+<span>全部 (28)</span>
+</button>
+<button class="filter-chip shrink-0 h-9 px-3.5 rounded-lg text-[13px] font-medium flex items-center gap-1.5 m3-surface-container border m3-outline-variant m3-on-surface-variant hover:bg-white/5 active:scale-95 transition-all duration-200" data-filter="ai" type="button">
+<span>AI 推断 (9)</span>
+</button>
+<button class="filter-chip shrink-0 h-9 px-3.5 rounded-lg text-[13px] font-medium flex items-center gap-1.5 m3-surface-container border m3-outline-variant m3-on-surface-variant hover:bg-white/5 active:scale-95 transition-all duration-200" data-filter="pending" type="button">
+<span>待确认 (2)</span>
+</button>
+<button class="filter-chip shrink-0 h-9 px-3.5 rounded-lg text-[13px] font-medium flex items-center gap-1.5 m3-surface-container border m3-outline-variant m3-on-surface-variant hover:bg-white/5 active:scale-95 transition-all duration-200" data-filter="locked" type="button">
+<span>已锁定 (4)</span>
+</button>
+</div>
+</section>
+<!-- 3. Non-blocking Status Banner -->
+<section aria-label="状态提示" class="px-4 mt-1 mb-3">
+<div class="m3-amber-banner border rounded-2xl px-3.5 py-2.5 flex flex-col"><div class="flex items-center gap-2.5"><span class="material-symbols-outlined text-[20px] shrink-0">warning</span><p class="text-[12px] leading-[18px] font-medium">AI 分析暂时不可用，当前按基础规则朗读</p></div><div class="flex justify-end gap-4 mt-2"><button class="px-2 py-1 rounded-lg text-[12px] font-semibold hover:bg-white/5 active:scale-95 transition-all" type="button">重试</button><button class="px-2 py-1 rounded-lg text-[12px] font-semibold hover:bg-white/5 active:scale-95 transition-all" type="button">检查设置</button></div></div>
+</section>
+<!-- 4. Vertical Scrollable Dialogue Segment List -->
+<main class="px-4 pb-8 flex flex-col gap-3">
+<!-- Card 1: 旁白片段 -->
+<article class="dialogue-card m3-surface-low border m3-outline-variant rounded-2xl p-4 flex items-center justify-between gap-3 transition-colors duration-200">
+<div class="flex flex-col gap-2 min-w-0 flex-1">
+<div class="flex items-center flex-wrap gap-2 text-[11px] leading-[16px]">
+<span class="px-2 py-0.5 rounded-lg m3-surface-high m3-on-surface-variant font-medium">旁白</span>
+<span class="m3-on-surface-variant font-medium">沉稳男声·青松</span>
+<span class="m3-on-surface-variant opacity-80">· 规则</span>
+</div>
+<p class="text-[14px] leading-[20px] m3-on-surface">
+            夜风穿过空荡的长廊，吹得窗棂微微作响，远处隐约传来几声犬吠。
+          </p>
+</div>
+<button aria-label="试听旁白" class="play-btn w-12 h-12 rounded-full m3-surface-high m3-on-surface flex items-center justify-center shrink-0 hover:brightness-110 active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">play_arrow</span>
+</button>
+</article>
+<!-- Card 2: 角色对白片段 1（正在试听态） -->
+<article class="dialogue-card active-playing m3-surface-container border-[1.5px] border-primary rounded-2xl p-4 flex items-center justify-between gap-3 transition-colors duration-200">
+<div class="flex flex-col gap-2 min-w-0 flex-1">
+<div class="flex items-center flex-wrap gap-2 text-[11px] leading-[16px]">
+<span class="px-2 py-0.5 rounded-lg m3-tertiary-badge font-semibold">林墨</span>
+<span class="m3-on-surface font-medium">清朗少年音</span>
+<span class="px-1.5 py-0.5 rounded-lg m3-surface-high m3-on-surface-variant">低语</span>
+<span class="m3-on-surface-variant opacity-80">· AI</span>
+</div>
+<p class="text-[14px] leading-[20px] m3-on-surface">
+            “别出声，有人正往这边走来，我们先退到屏风后面。”
+          </p>
+</div>
+<button aria-label="暂停试听" class="play-btn w-12 h-12 rounded-full bg-primary text-[#1F3701] flex items-center justify-center shrink-0 hover:brightness-105 active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">pause</span>
+</button>
+</article>
+<!-- Card 3: 心理活动片段 -->
+<article class="dialogue-card m3-surface-low border m3-outline-variant rounded-2xl p-4 flex items-center justify-between gap-3 transition-colors duration-200">
+<div class="flex flex-col gap-2 min-w-0 flex-1">
+<div class="flex items-center flex-wrap gap-2 text-[11px] leading-[16px]">
+<span class="px-2 py-0.5 rounded-lg m3-primary-container font-semibold">苏晚 · 心声</span>
+<span class="m3-on-surface-variant font-medium">温柔女声·知夏</span>
+<span class="px-1.5 py-0.5 rounded-lg m3-surface-high m3-on-surface-variant">紧张</span>
+<span class="inline-flex items-center gap-0.5 m3-on-surface-variant opacity-80">
+<span class="material-symbols-outlined text-[13px]">lock</span>
+<span>已锁定</span>
+</span>
+</div>
+<p class="text-[14px] leading-[20px] m3-on-surface">
+            他的手心竟然这么凉，难道刚才在巷口遇见的黑衣人真的盯上我们了？
+          </p>
+</div>
+<button aria-label="试听心理活动" class="play-btn w-12 h-12 rounded-full m3-surface-high m3-on-surface flex items-center justify-center shrink-0 hover:brightness-110 active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">play_arrow</span>
+</button>
+</article>
+<!-- Card 4: 待确认片段 -->
+<article class="dialogue-card m3-amber-card border rounded-2xl p-4 flex items-center justify-between gap-3 cursor-pointer hover:brightness-105 transition-all duration-200">
+<div class="flex flex-col gap-2 min-w-0 flex-1">
+<div class="flex items-center flex-wrap gap-2 text-[11px] leading-[16px]">
+<span class="px-2 py-0.5 rounded-lg m3-amber-badge font-semibold">待确认角色</span>
+<span class="text-[#F4C46A] font-medium">点击指定说话人</span>
+<span class="text-[#F4C46A] opacity-80">· AI</span>
+</div>
+<p class="text-[14px] leading-[20px] m3-on-surface">
+            “别回头，快走！”
+          </p>
+</div>
+<button aria-label="试听待确认台词" class="play-btn w-12 h-12 rounded-full m3-amber-badge flex items-center justify-center shrink-0 hover:brightness-110 active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">play_arrow</span>
+</button>
+</article>
+<!-- Card 5: 角色对白片段 2 -->
+<article class="dialogue-card m3-surface-low border m3-outline-variant rounded-2xl p-4 flex items-center justify-between gap-3 transition-colors duration-200">
+<div class="flex flex-col gap-2 min-w-0 flex-1">
+<div class="flex items-center flex-wrap gap-2 text-[11px] leading-[16px]">
+<span class="px-2 py-0.5 rounded-lg m3-surface-high m3-on-surface font-semibold">陈老爷子</span>
+<span class="m3-on-surface-variant font-medium">沧桑长者</span>
+<span class="px-1.5 py-0.5 rounded-lg m3-surface-high m3-on-surface-variant">愤怒</span>
+<span class="m3-on-surface-variant opacity-80">· AI</span>
+</div>
+<p class="text-[14px] leading-[20px] m3-on-surface">
+            “混账东西！陈家的祖业岂能毁在你们这群不肖子孙手里！”
+          </p>
+</div>
+<button aria-label="试听角色对白" class="play-btn w-12 h-12 rounded-full m3-surface-high m3-on-surface flex items-center justify-center shrink-0 hover:brightness-110 active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">play_arrow</span>
+</button>
+</article>
+</main>
+</div>
+<script>
+    // FilterChip interactive selection
+    const filterChips = document.querySelectorAll('.filter-chip');
+    filterChips.forEach(chip => {
+      chip.addEventListener('click', () => {
+        filterChips.forEach(c => {
+          c.classList.remove('m3-primary-container');
+          c.classList.add('m3-surface-container', 'border', 'm3-outline-variant', 'm3-on-surface-variant');
+          const icon = c.querySelector('.material-symbols-outlined');
+          if (icon) icon.remove();
+        });
+        chip.classList.remove('m3-surface-container', 'border', 'm3-outline-variant', 'm3-on-surface-variant');
+        chip.classList.add('m3-primary-container');
+        const checkIcon = document.createElement('span');
+        checkIcon.className = 'material-symbols-outlined text-[18px]';
+        checkIcon.textContent = 'check';
+        chip.prepend(checkIcon);
+      });
+    });
+
+    // Single-line audition play/pause toggle
+    const playButtons = document.querySelectorAll('.play-btn');
+    playButtons.forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const icon = btn.querySelector('.material-symbols-outlined');
+        const isPlaying = icon.textContent.trim() === 'pause';
+
+        // Reset all buttons to play state
+        playButtons.forEach(b => {
+          const bIcon = b.querySelector('.material-symbols-outlined');
+          bIcon.textContent = 'play_arrow';
+          if (b.classList.contains('bg-primary')) {
+            b.classList.remove('bg-primary', 'text-[#1F3701]');
+            b.classList.add('m3-surface-high', 'm3-on-surface');
+          }
+          const card = b.closest('.dialogue-card');
+          if (card && card.classList.contains('border-primary')) {
+            card.classList.remove('border-[1.5px]', 'border-primary', 'm3-surface-container');
+            card.classList.add('border', 'm3-outline-variant', 'm3-surface-low');
+          }
+        });
+
+        // If it wasn't playing, set this one to playing state
+        if (!isPlaying) {
+          icon.textContent = 'pause';
+          btn.classList.remove('m3-surface-high', 'm3-on-surface', 'm3-amber-badge');
+          btn.classList.add('bg-primary', 'text-[#1F3701]');
+          const card = btn.closest('.dialogue-card');
+          if (card && !card.classList.contains('m3-amber-card')) {
+            card.classList.remove('border', 'm3-outline-variant', 'm3-surface-low');
+            card.classList.add('border-[1.5px]', 'border-primary', 'm3-surface-container');
+          }
+        }
+      });
+    });
+  </script>
+</body></html>

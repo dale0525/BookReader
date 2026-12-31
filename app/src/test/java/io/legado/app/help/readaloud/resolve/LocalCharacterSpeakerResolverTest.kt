@@ -64,6 +64,35 @@ class LocalCharacterSpeakerResolverTest {
         assertNull(result.characterId)
     }
 
+    @Test
+    fun `resolves speaker from unquoted thought cue`() {
+        val text = "苏晚心想，难道被发现了？"
+        val paragraph = paragraph(text)
+        val contentStart = text.indexOf("难道")
+        val segment = ChapterSpeechSegment(
+            id = "segment",
+            analysisId = "analysis",
+            bookUrl = "book",
+            chapterIndex = 0,
+            paragraphIndex = paragraph.index,
+            start = contentStart,
+            end = text.length,
+            chapterPosition = contentStart,
+            text = text.substring(contentStart),
+            roleType = SpeechRoleType.Thought,
+            source = SpeechResolutionSource.Rule,
+        )
+
+        val result = LocalCharacterSpeakerResolver.resolve(
+            paragraphs = listOf(paragraph),
+            segments = listOf(segment),
+            characters = listOf(character("su", "苏晚")),
+        ).single()
+
+        assertEquals("su", result.characterId)
+        assertEquals("苏晚", result.characterName)
+    }
+
     private fun resolve(
         paragraph: CanonicalSpeechParagraph,
         segment: ChapterSpeechSegment,

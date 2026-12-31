@@ -346,6 +346,16 @@ object ReadAloud {
         startServiceIntent(context, intent, "刷新角色队列")
     }
 
+    /** 用户手动重试当前章节的 AI 朗读分析；不重启服务、不打断当前播放。 */
+    fun retryAiAnalysis(context: Context = appCtx) {
+        // 以活跃播放会话为准：用户可能在听书播放页听书 A 时同时翻看另一本书，
+        // 不能按阅读页当前书（ReadBook.isCurrentBookReadAloud）判定，否则重试会被直接拦掉。
+        if (!BaseReadAloudService.isRun || bookSession.book == null) return
+        val intent = Intent(context, aloudClass)
+        intent.action = IntentAction.retryReadAloudAiAnalysis
+        startServiceIntent(context, intent, "重试 AI 朗读分析")
+    }
+
     fun selectChapter(context: Context, index: Int) {
         if (!BaseReadAloudService.isRun) return
         val intent = Intent(context, aloudClass).apply {

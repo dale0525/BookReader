@@ -160,6 +160,53 @@ internal class FishAudioCloudTtsProvider(
         )
     }
 
+    /**
+     * 可取消的异步单页查询（与 [fetchVoicePage] 同参数校验、同错误分类、同偏移截断）：
+     * 在 IO 线程发起请求，协程取消时直接取消底层 OkHttp Call，供在线音色浏览器使用。
+     */
+    internal suspend fun fetchVoicePageAsync(
+        engine: CloudTtsEngine,
+        query: FishAudioVoiceQuery = FishAudioVoiceQuery(),
+    ): FishAudioVoicePage = withContext(Dispatchers.IO) {
+        require(engine.apiKey.isNotBlank()) { "Fish Audio API Key 不能为空" }
+        if (query.pageNumber < 1 || query.pageSize < 1) {
+            return@withContext FishAudioVoicePage(
+                voices = emptyList(),
+                hasMore = false,
+                pageSize = query.pageSize,
+                pageNumber = query.pageNumber,
+            )
+        }
+        val pageSize = query.pageSize.coerceAtMost(MAX_PAGE_SIZE)
+        val pageNumber = query.pageNumber
+        val offset = (pageNumber.toLong() - 1L) * pageSize.toLong()
+        if (offset >= MAX_VOICE_OFFSET.toLong()) {
+            return@withContext FishAudioVoicePage(
+                voices = emptyList(),
+                hasMore = false,
+                pageSize = pageSize,
+                pageNumber = pageNumber,
+            )
+        }
+        val page = fetchModelPageAsync(
+            apiKey = engine.apiKey,
+            url = fishModelUrl(
+                engine.baseUrl,
+                query.copy(pageSize = pageSize, pageNumber = pageNumber),
+            ),
+            pageSize = pageSize,
+            pageNumber = pageNumber,
+        )
+        FishAudioVoicePage(
+            voices = page.items.mapNotNull { element ->
+                element.takeIf { it.isJsonObject }?.asJsonObject?.let(::parseVoice)
+            },
+            hasMore = page.hasMore && offset + pageSize.toLong() < MAX_VOICE_OFFSET.toLong(),
+            pageSize = pageSize,
+            pageNumber = pageNumber,
+        )
+    }
+
     override fun synthesize(
         engine: CloudTtsEngine,
         request: CloudTtsSynthesisRequest,
@@ -323,6 +370,48 @@ internal class FishAudioCloudTtsProvider(
                 pageSize = pageSize,
                 pageNumber = pageNumber,
             )
+        }
+    }
+
+    private suspend fun fetchModelPageAsync(
+        apiKey: String,
+        url: HttpUrl,
+        pageSize: Int,
+        pageNumber: Int,
+    ): FishModelPage {
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $apiKey")
+            .get()
+            .build()
+        val call = httpClient.newCall(request)
+        return try {
+            awaitCall(call) { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) {
+                    val payload = parseFishErrorPayload(body)
+                    throw FishAudioError.classify(
+                        httpStatus = response.code,
+                        fishCode = response.header(HEADER_FISH_ERROR_CODE),
+                        jsonCode = payload.code,
+                        reason = payload.reason,
+                    )
+                }
+                val json = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+                    ?: throw FishAudioException(
+                        FishAudioErrorKind.BadRequest,
+                        "Fish Audio 音色列表格式异常（HTTP ${response.code}）：请稍后重试。",
+                    )
+                FishModelPage(
+                    items = json.get("items").arrayOrEmpty().toList(),
+                    hasMore = json.boolOrNull("has_more") ?: false,
+                    pageSize = pageSize,
+                    pageNumber = pageNumber,
+                )
+            }
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw FishAudioError.network()
         }
     }
 

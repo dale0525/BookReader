@@ -1033,10 +1033,13 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
                                 )
                             }
                         },
-                        onOpenTtsEnginesAndVoices = { bookUrl ->
+                        onOpenTtsEnginesAndVoices = { bookUrl, initialTab ->
                             MainNavigator.navigateToRoute(
                                 backStack,
-                                MainRouteCloudTtsEngines(bookUrl.takeIf(String::isNotBlank)),
+                                MainRouteCloudTtsEngines(
+                                    bookUrl = bookUrl.takeIf(String::isNotBlank),
+                                    initialTab = initialTab,
+                                ),
                                 navRouteTracker,
                             )
                         },
@@ -1055,6 +1058,27 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
                                     navRouteTracker,
                                 )
                             }
+                        },
+                        onOpenChapterSpeechPreview = { bookUrl, chapterIndex, segmentId, initialParagraphIndex ->
+                            if (bookUrl.isNotBlank() && chapterIndex >= 0) {
+                                MainNavigator.navigateToRoute(
+                                    backStack,
+                                    MainRouteChapterSpeechPreview(
+                                        bookUrl = bookUrl,
+                                        chapterIndex = chapterIndex,
+                                        initialSegmentId = segmentId,
+                                        initialParagraphIndex = initialParagraphIndex,
+                                    ),
+                                    navRouteTracker,
+                                )
+                            }
+                        },
+                        onOpenAiSettings = {
+                            MainNavigator.navigateToRoute(
+                                backStack,
+                                MainRouteSettingsAi,
+                                navRouteTracker,
+                            )
                         },
                         onOpenReadAloudSubPage = { page ->
                             MainNavigator.navigateToRoute(

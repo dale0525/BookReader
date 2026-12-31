@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.readaloud.casting
 
 import androidx.compose.runtime.Stable
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
@@ -78,6 +79,17 @@ sealed interface BookVoiceCastingIntent {
 
     /** 卡片菜单里直接换头像：写进人物档案，空串 = 不用头像。 */
     data class SetAvatar(val characterId: String, val avatarUri: String) : BookVoiceCastingIntent
+
+    /**
+     * 从 Fish 在线音色选择器选用并锁定：先确保该音色写入音色池（保留完整 traitsJson 与
+     * sampleAudioUrl），再为目标角色/旁白写入 locked=true、source=user 的绑定。
+     */
+    data class AddAndLockFishAudioVoice(
+        val subjectType: String,
+        val subjectId: String,
+        val engineId: String,
+        val descriptor: CloudTtsVoiceDescriptor,
+    ) : BookVoiceCastingIntent
 }
 
 sealed interface BookVoiceCastingEffect {

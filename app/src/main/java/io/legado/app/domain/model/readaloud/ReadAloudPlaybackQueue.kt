@@ -48,6 +48,14 @@ data class ReadAloudPlaybackInfo(
     val roleType: SpeechRoleType = SpeechRoleType.Narrator,
     val chapterTitle: String = "",
     val chapterIndex: Int = -1,
+    /** 当前活跃朗读单元的情绪 storage 值；空 = 无情绪。 */
+    val emotion: String = "",
+    /** 当前活跃朗读单元对应的分析片段 id；空 = 无（用于台词预览定位）。 */
+    val segmentId: String = "",
+    /** 当前活跃朗读单元的 canonical 段落索引；-1 = 无（章节标题/无有效值）。 */
+    val paragraphIndex: Int = -1,
+    /** 当前活跃朗读单元实际使用的音色名；空 = 无多角色说话人信息。 */
+    val voiceName: String = "",
 )
 
 /** Position-based playback queue independent from reader pagination. */

@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="speech_preview_title">台词预览与纠错</string>
+    <string name="speech_preview_ai_reanalyze">AI 重新分析</string>
+    <string name="speech_preview_ai_analyzing">AI 分析中…</string>
+    <string name="speech_preview_filter_all">全部 (%1$d)</string>
+    <string name="speech_preview_filter_ai">AI 推断 (%1$d)</string>
+    <string name="speech_preview_filter_pending">待确认 (%1$d)</string>
+    <string name="speech_preview_filter_locked">已锁定 (%1$d)</string>
+    <string name="speech_preview_filter_content_desc">台词筛选</string>
+
+    <string name="speech_preview_degrade_failed">AI 分析暂时不可用，当前按基础规则朗读</string>
+    <string name="speech_preview_degrade_not_configured">未配置 AI 分析模型，当前按基础规则朗读</string>
+    <string name="speech_preview_degrade_timeout">AI 分析超时，当前按基础规则朗读</string>
+    <string name="speech_preview_retry">重试</string>
+    <string name="speech_preview_check_settings">检查设置</string>
+
+    <string name="speech_preview_role_narrator">旁白</string>
+    <string name="speech_preview_role_pending">待确认角色</string>
+    <string name="speech_preview_role_thought_name">%1$s · 心声</string>
+    <string name="speech_preview_role_thought_only">心声</string>
+    <string name="speech_preview_pending_hint">点击指定说话人</string>
+    <string name="speech_preview_source_rule">· 规则</string>
+    <string name="speech_preview_source_ai">· AI</string>
+    <string name="speech_preview_source_local">· 本地</string>
+    <string name="speech_preview_source_fallback">· 兜底</string>
+    <string name="speech_preview_locked">已锁定</string>
+
+    <string name="speech_preview_audition_play">试听该句</string>
+    <string name="speech_preview_audition_pause">暂停试听</string>
+    <string name="speech_preview_audition_loading">正在合成试听</string>
+    <string name="speech_preview_no_voice">该句尚未绑定可用音色，请先在角色配音中配置</string>
+    <string name="speech_preview_synth_failed">试听合成失败，请检查音色与朗读设置</string>
+    <string name="speech_preview_playback_failed">试听播放失败</string>
+
+    <string name="speech_preview_load_failed">章节正文加载失败，请先在阅读器中打开本章</string>
+    <string name="speech_preview_loading">加载中…</string>
+    <string name="speech_preview_empty">本章暂无可预览的台词</string>
+    <string name="speech_preview_filter_empty">该筛选下暂无台词</string>
+    <string name="speech_preview_save_failed">保存失败，请重试</string>
+    <string name="speech_preview_saved">已保存并锁定</string>
+    <string name="speech_preview_saved_mirror_failed">已写入规则锁，AI 缓存同步失败可重试</string>
+    <string name="speech_preview_character_create_failed">新建角色失败</string>
+    <string name="speech_preview_character_name_required">请输入角色名</string>
+    <string name="speech_preview_voice_unbound">未绑定音色</string>
+    <string name="speech_preview_character_with_voice">%1$s · %2$s</string>
+    <string name="speech_preview_card_edit_label">修正台词归属</string>
+
+    <string name="speech_preview_sheet_title">修正台词归属</string>
+    <string name="speech_preview_sheet_close">关闭弹窗</string>
+    <string name="speech_preview_sheet_speaker_section">说话人</string>
+    <string name="speech_preview_sheet_emotion_section">情绪与语气（可选）</string>
+    <string name="speech_preview_sheet_speaker_narrator">旁白</string>
+    <string name="speech_preview_sheet_speaker_thought">心理活动（心声）</string>
+    <string name="speech_preview_sheet_add_character">+ 新建角色</string>
+    <string name="speech_preview_sheet_new_character_hint">输入角色名</string>
+    <string name="speech_preview_sheet_new_character_confirm">创建</string>
+    <string name="speech_preview_sheet_new_character_field">角色名</string>
+    <string name="speech_preview_sheet_emotion_disabled">情绪语气演绎已关闭，可在朗读设置中开启</string>
+    <string name="speech_preview_sheet_save_lock">保存并锁定</string>
+    <string name="speech_preview_sheet_lock_hint">锁定后，后续 AI 重新分析不会覆盖此句设置</string>
+
+    <string name="speech_preview_emotion_none">平实（无）</string>
+    <string name="speech_preview_emotion_cheerful">开心</string>
+    <string name="speech_preview_emotion_sad">悲伤</string>
+    <string name="speech_preview_emotion_angry">愤怒</string>
+    <string name="speech_preview_emotion_whispering">低语</string>
+    <string name="speech_preview_emotion_fearful">恐惧</string>
+    <string name="speech_preview_emotion_surprised">惊讶</string>
+    <string name="speech_preview_emotion_disgusted">厌恶</string>
+    <string name="speech_preview_emotion_calm">平静</string>
+</resources>

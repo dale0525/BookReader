@@ -38,6 +38,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 本地朗读
@@ -60,6 +61,13 @@ class TTSReadAloudService : BaseReadAloudService(), KoinComponent {
     private val readAloudSettingsGateway: ReadAloudSettingsGateway by inject()
     @Volatile
     private var speechRateSetting: Int = 5
+
+    /** 当前播放会话代际（换章/定位时捕获），路由回退上报按它防串章/过期。 */
+    @Volatile
+    private var liveSessionGeneration: Long = -1L
+
+    /** 已上报过的回退段键，避免同一段重试时重复刷屏。 */
+    private val reportedFallbackCueKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private var textToSpeech: TextToSpeech? = null
     private var ttsInitFinish = false
@@ -513,10 +521,11 @@ class TTSReadAloudService : BaseReadAloudService(), KoinComponent {
         AppLog.put("朗读：引擎超过 ${ENGINE_IDLE_WAIT_MAX_MS / 1000} 秒仍在发声，按当前进度继续下一句")
     }
 
-    private fun systemVoiceForCurrentCue(): ReadAloudVoice = systemVoiceForCue(nowSpeak)
+    private fun systemVoiceForCurrentCue(): ReadAloudVoice =
+        systemVoiceForCue(nowSpeak, reportFallback = true)
 
     /** 指定朗读单元该用哪个系统音色；路由不到就退回「当前配置的引擎 + 默认音色」。 */
-    private fun systemVoiceForCue(index: Int): ReadAloudVoice {
+    private fun systemVoiceForCue(index: Int, reportFallback: Boolean = false): ReadAloudVoice {
         val configured = GSON.fromJsonObject<SelectItem<String>>(ReadAloud.ttsEngine)
             .getOrNull()?.value.orEmpty()
         val fallback = ReadAloudVoice(
@@ -527,11 +536,22 @@ class TTSReadAloudService : BaseReadAloudService(), KoinComponent {
             displayName = configured,
         )
         val cue = playbackQueue.cues.getOrNull(index) ?: return fallback
-        return SpeechVoiceRouter.route(
+        val routed = SpeechVoiceRouter.route(
             cue = cue,
             supportedEngineTypes = setOf(ReadAloudVoice.ENGINE_SYSTEM),
             defaultRoute = SpeechEngineRoute(ReadAloudVoice.ENGINE_SYSTEM, configured),
-        ).voice ?: fallback
+        )
+        if (reportFallback) {
+            reportRoutedVoiceFallback(
+                cue = cue,
+                routed = routed,
+                isLivePlayback = hasSpeechPlaybackQueue,
+                reason = "系统 TTS 音色不可用，已按可用音色回退",
+                expectedGeneration = liveSessionGeneration.takeIf { it >= 0 },
+                seenCueKeys = reportedFallbackCueKeys,
+            )
+        }
+        return routed.voice ?: fallback
     }
 
     /** 引擎此刻实际挂着的状态：预取只在这个状态与下一句要求的一致时继续。 */
@@ -544,7 +564,8 @@ class TTSReadAloudService : BaseReadAloudService(), KoinComponent {
 
     private fun desiredSpeechState(index: Int): CueSpeechState? {
         if (index !in contentList.indices) return null
-        val voice = systemVoiceForCue(index)
+        // 预取窗口里将要真实送进引擎的句子同样上报音色回退（去重与 liveSessionGeneration 防串章）
+        val voice = systemVoiceForCue(index, reportFallback = true)
         val (rate, pitch) = presetForCue(index, voice)
         return CueSpeechState(
             engineId = voice.engineId,
@@ -799,6 +820,8 @@ class TTSReadAloudService : BaseReadAloudService(), KoinComponent {
     @Synchronized
     override fun onPlaybackStateReplaced() {
         // 换章/重新定位后, 旧章节发言的迟到回调不得再改新队列状态
+        liveSessionGeneration = bookSession.currentGeneration()
+        reportedFallbackCueKeys.clear()
         speakSession++
         speakJob?.cancel()
         resetSpeechTracking()

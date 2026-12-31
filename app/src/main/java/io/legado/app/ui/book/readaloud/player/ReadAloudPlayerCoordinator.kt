@@ -184,6 +184,15 @@ class ReadAloudPlayerCoordinator(
             finishCurrentChapterAfterTimer = settings.finishCurrentChapterAfterTimer,
             voices = voiceItems,
             degrade = degradeToUi(degrade),
+            currentVoiceName = if (settings.useMultiSpeaker) {
+                playback.voiceName.ifBlank { playback.engineName }
+            } else {
+                ""
+            },
+            currentEmotion = if (settings.enableSpeechEmotion) playback.emotion else "",
+            currentSegmentId = playback.segmentId,
+            currentParagraphIndex = playback.paragraphIndex,
+            enableSpeechEmotion = settings.enableSpeechEmotion,
         )
     }
 
@@ -220,6 +229,19 @@ class ReadAloudPlayerCoordinator(
                 readAloudSettingsGateway.currentSettings.finishCurrentChapterAfterTimer,
             voices = persistentListOf(),
             degrade = degradeToUi(ReadAloud.bookSession.degradeState.value),
+            currentVoiceName = if (readAloudSettingsGateway.currentSettings.useMultiSpeaker) {
+                playback.voiceName.ifBlank { playback.engineName }
+            } else {
+                ""
+            },
+            currentEmotion = if (readAloudSettingsGateway.currentSettings.enableSpeechEmotion) {
+                playback.emotion
+            } else {
+                ""
+            },
+            currentSegmentId = playback.segmentId,
+            currentParagraphIndex = playback.paragraphIndex,
+            enableSpeechEmotion = readAloudSettingsGateway.currentSettings.enableSpeechEmotion,
         )
     }
 
@@ -565,6 +587,11 @@ data class ReadAloudPlayerSourceState(
     val finishCurrentChapterAfterTimer: Boolean,
     val voices: ImmutableList<ReadAloudVoiceItemUi> = persistentListOf(),
     val degrade: ReadAloudDegradeUi = ReadAloudDegradeUi(),
+    val currentVoiceName: String = "",
+    val currentEmotion: String = "",
+    val currentSegmentId: String = "",
+    val currentParagraphIndex: Int = -1,
+    val enableSpeechEmotion: Boolean = true,
 )
 
 /** 语速调节范围，与经典朗读控制（ReadAloudScreen 的 valueRange = 0f..80f）保持一致。 */

@@ -347,6 +347,8 @@ data class ReadBookUiState(
     val speechAnalysisMode: String = "rule",
     val speechAnalysisReasoningLevel: String = AiReasoningLevel.OFF.storageValue,
     val useMultiSpeaker: Boolean = true,
+    /** 全局「情绪语气演绎」开关：默认开启，关闭后回到平实朗读、零情绪注入。 */
+    val enableSpeechEmotion: Boolean = true,
     /** 多角色分配开关（胶囊渲染 + 点击分配），与多角色朗读独立。 */
     val multiRoleCast: Boolean = false,
     /** 背景音乐分配开关（正文段首配乐胶囊 + 朗读时的独立配乐轨）。 */
@@ -1004,6 +1006,9 @@ sealed interface ReadBookIntent {
     data class SetSpeechAnalysisReasoningLevel(val value: String) : ReadBookIntent
     data class SetUseMultiSpeaker(val value: Boolean) : ReadBookIntent
 
+    /** 情绪语气演绎开关（隶属于 AI 多角色朗读）。 */
+    data class SetEnableSpeechEmotion(val value: Boolean) : ReadBookIntent
+
     data class SetMultiRoleCast(val value: Boolean) : ReadBookIntent
 
     /** 背景音乐分配开关：正文段首渲染配乐胶囊，朗读时按场景换 BGM。 */
@@ -1126,9 +1131,15 @@ sealed interface ReadBookIntent {
     data class SetDefaultReadAloudInterface(val value: String) : ReadBookIntent
     data object OpenSystemTtsSettings : ReadBookIntent
     data object ClearTtsCache : ReadBookIntent
-    data object OpenTtsEnginesAndVoices : ReadBookIntent
+    data class OpenTtsEnginesAndVoices(val initialTab: Int? = null) : ReadBookIntent
     data object OpenTtsCache : ReadBookIntent
     data object OpenBookVoiceCasting : ReadBookIntent
+
+    /** 打开当前书的本章台词纠错预览页。 */
+    data object OpenChapterSpeechPreview : ReadBookIntent
+
+    /** 打开 AI 配置页（朗读准备度里「去配置」的直达入口）。 */
+    data object OpenAiSettings : ReadBookIntent
 
     /** 朗读设置里跳到某个整屏子页（角色声音池 / 背景音乐池 / 朗读胶囊外观）。 */
     data class OpenReadAloudSubPage(val page: ReadAloudSubPage) : ReadBookIntent
@@ -1275,9 +1286,15 @@ sealed interface ReadBookEffect {
     data class OpenMenuCustomIconPicker(val id: String) : ReadBookEffect
     data class OpenTitleBarCustomIconPicker(val id: String) : ReadBookEffect
     data object OpenSystemTtsSettings : ReadBookEffect
-    data object OpenTtsEnginesAndVoices : ReadBookEffect
+    data class OpenTtsEnginesAndVoices(val initialTab: Int? = null) : ReadBookEffect
     data object OpenTtsCache : ReadBookEffect
     data class OpenBookVoiceCasting(val bookUrl: String) : ReadBookEffect
+    data class OpenChapterSpeechPreview(
+        val bookUrl: String,
+        val chapterIndex: Int,
+        val initialSegmentId: String? = null,
+    ) : ReadBookEffect
+    data object OpenAiSettings : ReadBookEffect
     data class OpenReadAloudSubPage(val page: ReadAloudSubPage) : ReadBookEffect
     data object OpenHighlightRuleImportPicker : ReadBookEffect
     data object OpenHighlightRuleExportPicker : ReadBookEffect

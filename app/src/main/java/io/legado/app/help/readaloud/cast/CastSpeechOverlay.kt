@@ -2,13 +2,16 @@ package io.legado.app.help.readaloud.cast
 
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.data.entities.CastCharacter
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
+import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechRoleType
+import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
 import io.legado.app.feature.reader.core.cast.CastMarkers
 import io.legado.app.feature.reader.core.readaloud.isBlankReadAloudUnit
 import io.legado.app.ui.config.readConfig.ReadConfig
@@ -48,6 +51,8 @@ object CastSpeechOverlay {
         chapterIndex: Int,
         paragraphs: List<CanonicalSpeechParagraph>,
         plan: List<SpeechPlanItem>,
+        /** 角色绑定音色不可用、按固定降级链回退时的只读通知（默认空实现保持既有调用方兼容）。 */
+        onVoiceFallback: (ReadAloudDegradeState.VoiceFallbackNotice) -> Unit = {},
     ): List<SpeechPlanItem> {
         if (plan.isEmpty()) return plan
         // 正则角色独立于多角色分配：它不认引号、不查分配表，命中文字换音色或不念改音效，
@@ -79,11 +84,34 @@ object CastSpeechOverlay {
         val gateway = runCatching { GlobalContext.get().get<ReadAloudVoiceGateway>() }
             .getOrNull() ?: return dropSilentUnits(plan).first
         val characters = appDb.castCharacterDao.getByBook(bookUrl)
-        val voices = gateway.getEnabledVoices().associateBy { it.id }
+        val enabledVoices = gateway.getEnabledVoices()
+        val voices = enabledVoices.associateBy { it.id }
         val narrator = gateway.bindingVoice(
             bookUrl,
             BookVoiceBinding.SUBJECT_NARRATOR,
             voices,
+        )
+        val profiles = runCatching {
+            appDb.bookKnowledgeDao.getCharacterProfiles(bookUrl, 500)
+        }.getOrDefault(emptyList())
+        val bindings = gateway.getBindings(bookUrl)
+            .associateBy { it.subjectType to it.subjectId }
+        val overlayVoiceContext = OverlayCharacterVoiceContext(
+            bookUrl = bookUrl,
+            bindings = bindings,
+            voices = voices,
+            traitsById = enabledVoices.associate {
+                it.id to CastVoicePicker.parseTraits(it.traitsJson)
+            },
+            narrator = narrator,
+            defaultVoice = null,
+            usage = bindings.values
+                .filter {
+                    it.subjectType == BookVoiceBinding.SUBJECT_CHARACTER &&
+                        it.voiceId.isNotBlank()
+                }
+                .groupingBy { it.voiceId }
+                .eachCount(),
         )
         // 官方人物页/AI 识别建的角色可能还没选过音色（没进过配音页）：按声音池就地补一次，
         // 否则那句角色台词会退回旁白音。ensureVoice 幂等，选完落库并镜像绑定。
@@ -153,14 +181,26 @@ object CastSpeechOverlay {
                     val resolved = picked.getOrPut(character.id) {
                         CastVoicePicker.ensureVoice(character)
                     }
-                    val characterVoice = voices[resolved.voiceId]
-                        ?: gateway.bindingVoice(bookUrl, resolved.id, voices)
+                    val profile = CastVoicePicker.resolveCanonicalProfile(
+                        resolved.name,
+                        resolved.id,
+                        profiles,
+                    )
+                    val resolution = resolveOverlayCharacterVoice(
+                        context = overlayVoiceContext,
+                        characterId = resolved.id,
+                        characterName = resolved.name,
+                        profile = profile,
+                        mirrorVoiceId = resolved.voiceId,
+                        regexVoice = regexVoice,
+                    )
+                    val characterVoice = resolution.characterVoice
                     if (characterVoice == null) {
                         // 角色音丢掉、退回旁白是「换了分配却听不出来」的直接原因：
                         // 音色被停用/删除，或配音页绑的 id 已经不在音色表里
                         AppLog.put(
                             "多角色朗读: 角色「${resolved.name}」的音色 ${resolved.voiceId} " +
-                                "不在启用的音色表里，这句按旁白读",
+                                "不在启用的音色表里，按固定降级链回退",
                         )
                     } else {
                         voiced++
@@ -173,6 +213,7 @@ object CastSpeechOverlay {
                                 .append('/').append(narrator?.engineType ?: "-")
                         }
                     }
+                    resolution.notice?.let(onVoiceFallback)
                     item.copy(
                         segment = segment.copy(
                             roleType = SpeechRoleType.Character,
@@ -180,12 +221,11 @@ object CastSpeechOverlay {
                             characterName = resolved.name,
                             voiceEffect = span.effect,
                         ),
-                        voice = regexVoice ?: characterVoice ?: narrator,
-                        fallbackVoices = listOfNotNull(
-                            narrator?.takeIf { it.id != (regexVoice ?: characterVoice)?.id },
-                        ),
-                        characterPerformance = item.characterPerformance
-                            ?.takeIf { it.characterId == resolved.id },
+                        voice = resolution.voice,
+                        fallbackVoices = resolution.fallbackVoices,
+                        characterPerformance = item.characterPerformance?.takeIf {
+                            overlayPerformanceMatches(it.characterId, resolved.id, profile?.id)
+                        },
                     )
                 }
             }
@@ -205,6 +245,12 @@ object CastSpeechOverlay {
         }
 
         plan.forEach { item ->
+            // 用户手动锁定的段：归属角色/旁白或心声类型/情绪/来源与锁标记一律原样保留，
+            // 正文标记与正则角色都不得改写；只有当前音色缺失或不可用时沿固定降级链保底声音。
+            if (item.segment.userLocked) {
+                result += lockedSpeechItem(item, voices, narrator)
+                return@forEach
+            }
             piecesOf(item, spans).forEach { piece ->
                 val parts = if (effects.isEmpty()) {
                     listOf(RegexCastSplitter.Part(piece.start, piece.text, null, ""))
@@ -468,4 +514,119 @@ object CastSpeechOverlay {
         }
         return getBinding(bookUrl, subjectType, subjectId)?.voiceId?.let(voices::get)
     }
+}
+
+/** 覆盖层解析角色音色所需的只读音色/绑定快照（一次章节构建内不变）。 */
+internal data class OverlayCharacterVoiceContext(
+    val bookUrl: String,
+    val bindings: Map<Pair<String, String>, BookVoiceBinding>,
+    val voices: Map<String, ReadAloudVoice>,
+    val traitsById: Map<String, CastVoicePicker.VoiceTraits>,
+    val narrator: ReadAloudVoice?,
+    val defaultVoice: ReadAloudVoice? = null,
+    val usage: Map<String, Int> = emptyMap(),
+)
+
+internal data class OverlayCharacterVoiceResolution(
+    /** 实际主音色：正则角色优先，其次角色绑定/镜像音色，绑定不可用时落到固定降级链首位。 */
+    val voice: ReadAloudVoice?,
+    val fallbackVoices: List<ReadAloudVoice>,
+    val notice: ReadAloudDegradeState.VoiceFallbackNotice?,
+    /** 角色自己的音色（正则覆盖前）；为空表示原绑定/镜像音色不可用，已走固定降级链。 */
+    val characterVoice: ReadAloudVoice?,
+)
+
+/**
+ * 解析已分配角色的音色：主档 id 与 cast id 双口径查绑定，绑定不可用时复用
+ * [BuildSpeechPlanUseCase.fixedFallbackChain]（同性别闲置备用 → 书籍旁白 → 全局默认），
+ * 绝不串成其他角色的音色。
+ */
+internal fun resolveOverlayCharacterVoice(
+    context: OverlayCharacterVoiceContext,
+    characterId: String,
+    characterName: String,
+    profile: BookCharacterProfile?,
+    mirrorVoiceId: String,
+    regexVoice: ReadAloudVoice? = null,
+): OverlayCharacterVoiceResolution {
+    val profileId = profile?.id?.takeIf { it.isNotBlank() && it != characterId }
+    fun bindingVoiceIdOf(subjectId: String): String? =
+        context.bindings[BookVoiceBinding.SUBJECT_CHARACTER to subjectId]
+            ?.voiceId
+            ?.takeIf { it.isNotBlank() }
+
+    val castBindingId = bindingVoiceIdOf(characterId)
+    val profileBindingId = profileId?.let(::bindingVoiceIdOf)
+    val requestedVoiceId = mirrorVoiceId.takeIf { it.isNotBlank() }
+        ?: castBindingId
+        ?: profileBindingId
+    val characterVoice = requestedVoiceId?.let(context.voices::get)
+        ?: castBindingId?.let(context.voices::get)
+        ?: profileBindingId?.let(context.voices::get)
+    val chain = BuildSpeechPlanUseCase.fixedFallbackChain(
+        characterId = characterId,
+        gender = profile?.voiceGender,
+        bindings = context.bindings,
+        voices = context.voices.values.toList(),
+        traitsById = context.traitsById,
+        narrator = context.narrator,
+        defaultVoice = context.defaultVoice,
+        usage = context.usage,
+        bookUrl = context.bookUrl,
+        canonicalName = profile?.name?.takeIf { it.isNotBlank() } ?: characterName,
+        excludeId = null,
+    )
+    val primary = regexVoice ?: characterVoice ?: chain.firstOrNull()
+    val fallbackVoices = chain.filterNot { it.id == primary?.id }
+    val notice = if (characterVoice == null && primary != null) {
+        ReadAloudDegradeState.VoiceFallbackNotice(
+            characterId = characterId,
+            requestedVoiceId = requestedVoiceId.orEmpty(),
+            requestedName = requestedVoiceId.orEmpty(),
+            fallbackVoiceId = primary.id,
+            fallbackName = primary.displayName,
+            reason = if (requestedVoiceId != null) {
+                "角色绑定音色不可用，按固定降级链回退"
+            } else {
+                "角色无可用权威绑定，按固定降级链回退"
+            },
+        )
+    } else {
+        null
+    }
+    return OverlayCharacterVoiceResolution(
+        voice = primary,
+        fallbackVoices = fallbackVoices,
+        notice = notice,
+        characterVoice = characterVoice,
+    )
+}
+
+/** 演出档案的主档 id 与 cast id 都视为同一个角色，避免两个 ID 不一致时丢演出参数。 */
+internal fun overlayPerformanceMatches(
+    performanceCharacterId: String?,
+    castCharacterId: String,
+    profileId: String?,
+): Boolean = performanceCharacterId != null &&
+    (performanceCharacterId == castCharacterId || performanceCharacterId == profileId)
+
+/**
+ * 用户手动锁定的朗读单元：整段归属（roleType/characterId/characterName/emotion/source/userLocked）
+ * 与正文一字不改；仅当当前音色缺失或不在启用音色表里时，沿固定降级链
+ * （单元自带备用音色 → 书籍旁白）补一个能出声的音色。
+ */
+internal fun lockedSpeechItem(
+    item: SpeechPlanItem,
+    voices: Map<String, ReadAloudVoice>,
+    narrator: ReadAloudVoice?,
+): SpeechPlanItem {
+    val current = item.voice
+    if (current != null && voices.containsKey(current.id)) return item
+    val fallback = item.fallbackVoices.firstOrNull { voices.containsKey(it.id) }
+        ?: narrator?.takeIf { voices.containsKey(it.id) }
+        ?: return item
+    return item.copy(
+        voice = fallback,
+        fallbackVoices = item.fallbackVoices.filterNot { it.id == fallback.id },
+    )
 }

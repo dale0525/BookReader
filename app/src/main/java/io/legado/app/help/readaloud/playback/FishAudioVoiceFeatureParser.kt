@@ -34,6 +34,50 @@ object FishAudioVoiceFeatureParser {
     private val MIDDLE_HINTS = listOf("中年", "大叔", "阿姨", "成熟", "御姐")
     private val ELDER_HINTS = listOf("老年", "爷爷", "奶奶", "苍老", "沧桑", "老人", "沙哑")
 
+    // 英文用词边界匹配：避免 "female" 含 "male"、"woman" 含 "man" 之类的子串误判。
+    private val ENGLISH_FEMALE = Regex(
+        "\\b(female|woman|women|girl|girls|lady|ladies)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ENGLISH_MALE = Regex(
+        "\\b(male|man|men|boy|boys|gentleman)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ENGLISH_CHILD = Regex(
+        "\\b(child|children|kid|kids|baby|babies|toddler|toddlers)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ENGLISH_YOUTH = Regex(
+        "\\b(young|youth|youthful|teen|teens|teenager|student)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ENGLISH_MIDDLE = Regex(
+        "\\b(middle|mature|adult)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ENGLISH_ELDER = Regex(
+        "\\b(elder|elderly|old|senior)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ENGLISH_AGED_SUFFIX = Regex("\\baged\\b", RegexOption.IGNORE_CASE)
+    private val ENGLISH_PERSONA_PATTERNS = listOf(
+        ENGLISH_FEMALE,
+        ENGLISH_MALE,
+        ENGLISH_CHILD,
+        ENGLISH_YOUTH,
+        ENGLISH_MIDDLE,
+        ENGLISH_ELDER,
+        ENGLISH_AGED_SUFFIX,
+    )
+    private val PERSONA_HINTS = FEMALE_HINTS + MALE_HINTS + CHILD_HINTS + YOUTH_HINTS + MIDDLE_HINTS + ELDER_HINTS
+    private val EXACT_PERSONA_TOKENS = setOf(
+        "male", "female", "neutral", "man", "woman", "boy", "girl",
+        "young", "youth", "middle", "middle-aged", "middle aged", "middleaged",
+        "elder", "elderly", "old", "senior", "child", "kid", "adult", "mature",
+        "teen", "teenager", "男", "女", "男声", "女声", "中性",
+        "青年", "少年", "中年", "老年", "童声", "儿童",
+    )
+
     private val TIMBRE_HINTS = listOf(
         "温柔", "磁性", "低沉", "清亮", "沙哑", "沉稳", "活泼", "甜美",
         "成熟", "治愈", "浑厚", "大气", "干净", "空灵", "亲切", "稳重",
@@ -68,19 +112,27 @@ object FishAudioVoiceFeatureParser {
         )
     }
 
+    /** 去掉已单独建模的性别/年龄词，只保留真正的音色/气质标签。 */
+    fun filterTimbreTags(tags: List<String>): List<String> = tags
+        .map(String::trim)
+        .filter(String::isNotBlank)
+        .filterNot(::isPersonaOnlyTag)
+        .distinct()
+
     private fun detectGender(haystack: String): String = when {
-        // 先判 female：英文 "female" 里含 "male"，顺序不能反。
-        haystack.contains("female") || FEMALE_HINTS.any(haystack::contains) -> GENDER_FEMALE
-        Regex("\\bmale\\b").containsMatchIn(haystack) || MALE_HINTS.any(haystack::contains) ->
+        // 先判 female，英文再用词边界，避免 "female" 被当成 "male"。
+        ENGLISH_FEMALE.containsMatchIn(haystack) || FEMALE_HINTS.any(haystack::contains) ->
+            GENDER_FEMALE
+        ENGLISH_MALE.containsMatchIn(haystack) || MALE_HINTS.any(haystack::contains) ->
             GENDER_MALE
         else -> GENDER_UNKNOWN
     }
 
     private fun detectAgeBand(haystack: String): String = when {
-        CHILD_HINTS.any(haystack::contains) -> AGE_CHILD
-        ELDER_HINTS.any(haystack::contains) -> AGE_ELDER
-        MIDDLE_HINTS.any(haystack::contains) -> AGE_MIDDLE
-        YOUTH_HINTS.any(haystack::contains) -> AGE_YOUTH
+        ENGLISH_CHILD.containsMatchIn(haystack) || CHILD_HINTS.any(haystack::contains) -> AGE_CHILD
+        ENGLISH_ELDER.containsMatchIn(haystack) || ELDER_HINTS.any(haystack::contains) -> AGE_ELDER
+        ENGLISH_MIDDLE.containsMatchIn(haystack) || MIDDLE_HINTS.any(haystack::contains) -> AGE_MIDDLE
+        ENGLISH_YOUTH.containsMatchIn(haystack) || YOUTH_HINTS.any(haystack::contains) -> AGE_YOUTH
         else -> AGE_UNKNOWN
     }
 
@@ -88,12 +140,21 @@ object FishAudioVoiceFeatureParser {
         val matched = TIMBRE_HINTS.filter(haystack::contains).distinct()
         if (matched.isNotEmpty()) return matched
         // 没有已知气质词时，退回去掉性别/年龄词后的原始标签，保留可读性但不过度猜测。
-        return tags
-            .map(String::trim)
-            .filter(String::isNotBlank)
-            .filterNot { tag -> (FEMALE_HINTS + MALE_HINTS + CHILD_HINTS + YOUTH_HINTS + MIDDLE_HINTS + ELDER_HINTS).any { tag.lowercase().contains(it) } }
-            .distinct()
-            .take(MAX_FALLBACK_TAGS)
+        return filterTimbreTags(tags).take(MAX_FALLBACK_TAGS)
+    }
+
+    private fun isPersonaOnlyTag(tag: String): Boolean {
+        val lower = tag.trim().lowercase()
+        if (lower.isEmpty()) return true
+        if (lower in EXACT_PERSONA_TOKENS) return true
+        val hasPersona = PERSONA_HINTS.any(lower::contains) ||
+            ENGLISH_PERSONA_PATTERNS.any { it.containsMatchIn(lower) }
+        if (!hasPersona) return false
+        var rest = lower
+        PERSONA_HINTS.forEach { rest = rest.replace(it, " ") }
+        ENGLISH_PERSONA_PATTERNS.forEach { rest = it.replace(rest, " ") }
+        val leftover = rest.replace(Regex("[\\s\\-_/·,，、]+"), "")
+        return leftover.isEmpty()
     }
 
     private fun narratorScore(
