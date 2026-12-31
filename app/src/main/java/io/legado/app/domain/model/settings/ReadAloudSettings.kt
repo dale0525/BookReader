@@ -90,6 +90,8 @@ data class ReadAloudSettings(
      * `reasoning_content` and the analysis fails, so thinking must be opted into explicitly.
      */
     val speechAnalysisReasoningLevel: String = AiReasoningLevel.OFF.storageValue,
+    /** 全局「情绪语气演绎」开关：默认开启，关闭后回到平实朗读、零情绪注入。 */
+    val enableSpeechEmotion: Boolean = true,
     val useMultiSpeaker: Boolean = true,
     /**
      * 多角色分配：与 [useMultiSpeaker] 独立。开启后阅读器在对话开引号后渲染角色胶囊，

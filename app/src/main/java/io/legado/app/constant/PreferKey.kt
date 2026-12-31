@@ -301,6 +301,8 @@ object PreferKey {
     const val contentSelectSpeakMod = "contentReadAloudMod"
     const val speechAnalysisMode = "speechAnalysisMode"
     const val speechAnalysisReasoningLevel = "speechAnalysisReasoningLevel"
+    /** 全局「情绪语气演绎」开关：关闭时对任何云 TTS 都不注入情绪（含 Fish 方括号标签）。 */
+    const val enableSpeechEmotion = "enableSpeechEmotion"
     const val useMultiSpeaker = "useMultiSpeaker"
     /** 多角色分配：开启后正文对话引号内渲染角色胶囊，点击可分配角色（与多角色朗读独立）。 */
     const val multiRoleCast = "multiRoleCast"

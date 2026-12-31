@@ -1,6 +1,7 @@
 package io.legado.app.data.repository
 
 import io.legado.app.data.dao.CloudTtsEngineDao
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.data.security.CloudTtsCredentialCipher
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
@@ -34,7 +35,13 @@ class CloudTtsEngineRepository(
     }
 
     override suspend fun upsert(engine: CloudTtsEngine) = withContext(Dispatchers.IO) {
-        dao.upsert(engine.toEntity(credentialCipher))
+        val entity = engine.toEntity(credentialCipher)
+        val previous = dao.get(engine.id)
+        dao.upsert(entity)
+        // 模型 / 地址 / 核心配置变了，音色的合成缓存必须失效，否则会命中旧模型或旧地址的音频。
+        if (previous != null && previous.coreConfigChanged(entity)) {
+            appDb.readAloudVoiceDao.bumpCloudVoiceRevision(engine.id, System.currentTimeMillis())
+        }
     }
 
     override suspend fun delete(engine: CloudTtsEngine) = withContext(Dispatchers.IO) {
@@ -55,6 +62,13 @@ private fun CloudTtsEngineEntity.encryptCredentials(cipher: CloudTtsCredentialCi
     apiKey = cipher.encrypt(apiKey),
     secretKey = cipher.encrypt(secretKey),
 )
+
+/** 只有影响合成结果的核心配置变化才需要让云音色缓存失效。 */
+private fun CloudTtsEngineEntity.coreConfigChanged(other: CloudTtsEngineEntity): Boolean =
+    provider != other.provider ||
+        baseUrl != other.baseUrl ||
+        model != other.model ||
+        optionsJson != other.optionsJson
 
 private fun CloudTtsEngineEntity.toDomain(cipher: CloudTtsCredentialCipher) = CloudTtsEngine(
     id = id,

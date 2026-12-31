@@ -116,6 +116,7 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
         ReadAloudKeys.SpeechAnalysisReasoningLevel,
         AiReasoningLevel.OFF.storageValue,
     ),
+    enableSpeechEmotion = compatDsValue(ReadAloudKeys.EnableSpeechEmotion, true),
     useMultiSpeaker = compatDsValue(ReadAloudKeys.UseMultiSpeaker, true),
     multiRoleCast = compatDsValue(ReadAloudKeys.MultiRoleCast, false),
     bgmAssign = compatDsValue(ReadAloudKeys.BgmAssign, false),
@@ -181,6 +182,7 @@ internal fun ReadAloudSettings.toPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.ttsSpeechRate to ttsSpeechRate,
     PreferKey.speechAnalysisMode to speechAnalysisMode,
     PreferKey.speechAnalysisReasoningLevel to speechAnalysisReasoningLevel,
+    PreferKey.enableSpeechEmotion to enableSpeechEmotion,
     PreferKey.useMultiSpeaker to useMultiSpeaker,
     PreferKey.multiRoleCast to multiRoleCast,
     PreferKey.bgmAssign to bgmAssign,
@@ -229,6 +231,7 @@ private object ReadAloudKeys {
     val SpeechAnalysisMode = stringPreferencesKey(PreferKey.speechAnalysisMode)
     val SpeechAnalysisReasoningLevel =
         stringPreferencesKey(PreferKey.speechAnalysisReasoningLevel)
+    val EnableSpeechEmotion = booleanPreferencesKey(PreferKey.enableSpeechEmotion)
     val UseMultiSpeaker = booleanPreferencesKey(PreferKey.useMultiSpeaker)
     val MultiRoleCast = booleanPreferencesKey(PreferKey.multiRoleCast)
     val BgmAssign = booleanPreferencesKey(PreferKey.bgmAssign)

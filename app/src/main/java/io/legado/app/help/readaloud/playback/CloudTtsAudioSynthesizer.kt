@@ -5,6 +5,7 @@ import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechRoleType
@@ -48,6 +49,7 @@ class CloudTtsAudioSynthesizer(
         styleOverride: String = "",
         characterPerformance: CharacterPerformanceProfile? = null,
         roleType: SpeechRoleType = SpeechRoleType.Unknown,
+        enableSpeechEmotion: Boolean = true,
     ): Boolean = withContext(Dispatchers.IO) {
         val engine = engineGateway.get(voice.engineId) ?: return@withContext false
         if (!engine.enabled) return@withContext false
@@ -57,12 +59,18 @@ class CloudTtsAudioSynthesizer(
         val supportedStyles = runCatching {
             GSON.fromJson(voice.emotionCatalogJson, Array<String>::class.java).toSet()
         }.getOrDefault(emptySet())
-        val emotionControl = if (config.automaticEmotion != false) {
+        val emotionControl = if (enableSpeechEmotion && config.automaticEmotion != false) {
             CloudTtsEmotionMapper.map(engine.provider, styleOverride)
         } else {
             CloudTtsEmotionControl()
         }
-        val mappedStyle = emotionControl.style.takeIf { it in supportedStyles }
+        val mappedStyle = when {
+            emotionControl.style.isBlank() -> null
+            // Fish 的情绪是内联方括号标签，不受音色目录白名单拦截；mapper 只输出官方标签。
+            engine.provider == CloudTtsProviderType.FishAudio -> emotionControl.style
+            emotionControl.style in supportedStyles -> emotionControl.style
+            else -> null
+        }
         val characterInstruction = if (config.characterPersonality != false) {
             CharacterPerformanceInstructionBuilder.build(engine.provider, characterPerformance)
         } else ""
@@ -95,4 +103,29 @@ class CloudTtsAudioSynthesizer(
         output.writeBytes(audio.bytes)
         output.length() > 0
     }
+}
+
+/**
+ * 云 TTS 音频缓存键。
+ *
+ * 引擎的 model / baseUrl / provider / 核心配置发生变化时，
+ * [io.legado.app.data.repository.CloudTtsEngineRepository] 会联动 bump 关联音色的 revision，
+ * 所以这里的 [ReadAloudVoice.revision] 已代表引擎配置身份，用 revision 即可区分模型与地址。
+ * 再叠加核心 traits 哈希与全局情绪开关，保证切模型/改音色/关情绪都不会命中旧缓存。
+ */
+internal fun cloudTtsAudioCacheSourceKey(
+    voice: ReadAloudVoice,
+    emotion: String,
+    enableSpeechEmotion: Boolean,
+    roleType: SpeechRoleType,
+    characterId: String,
+    characterUpdatedAt: Long,
+): String {
+    val traitsHash = voice.traitsJson.hashCode().toUInt().toString(16)
+    val effectiveEmotion = if (enableSpeechEmotion) emotion else ""
+    return "cloud:${voice.id}:${voice.revision}:" +
+        "${CloudTtsEmotionMapper.VERSION}:$effectiveEmotion:" +
+        "${CharacterPerformanceInstructionBuilder.VERSION}:$characterId:$characterUpdatedAt:" +
+        "${CloudTtsRoleInstructionMapper.VERSION}:${roleType.storageValue}:" +
+        "traits:$traitsHash:emotion:$enableSpeechEmotion"
 }

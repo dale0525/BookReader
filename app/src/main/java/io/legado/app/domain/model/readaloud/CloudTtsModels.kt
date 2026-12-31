@@ -23,7 +23,8 @@ enum class CloudTtsProviderType(val storageValue: String) {
     AzureSpeech("azure_speech"),
     AlibabaCloud("alibaba_cloud"),
     AwsPolly("aws_polly"),
-    Volcengine("volcengine");
+    Volcengine("volcengine"),
+    FishAudio("fish_audio");
 
     companion object {
         fun fromStorage(value: String): CloudTtsProviderType =
@@ -117,6 +118,14 @@ val CloudTtsProviderType.profile: CloudTtsProviderProfile
             audioFormats = listOf("mp3", "ogg_opus", "wav", "pcm"),
             voiceCatalogType = CloudTtsVoiceCatalogType.Partial,
         )
+        CloudTtsProviderType.FishAudio -> CloudTtsProviderProfile(
+            displayName = "Fish Audio",
+            defaultModel = "s3-pro-free",
+            modelLabel = "模型（免费 s3-pro-free / 付费 s3-pro）",
+            modelOptions = listOf("s3-pro-free", "s3-pro"),
+            audioFormats = listOf("mp3"),
+            voiceCatalogType = CloudTtsVoiceCatalogType.Remote,
+        )
     }
 
 data class CloudTtsVoiceDescriptor(
@@ -128,6 +137,10 @@ data class CloudTtsVoiceDescriptor(
     val roles: List<String> = emptyList(),
     val supportedModels: List<String> = emptyList(),
     val sampleRate: Int? = null,
+    /** 官方试听音频直链（Fish `samples[].audio`）；无则不提供秒出声试听。 */
+    val sampleAudioUrl: String? = null,
+    /** 拉取时解析出的音色画像 JSON（`CloudTtsVoiceConfig`），供落库到音色 traitsJson。 */
+    val traitsJson: String = "",
 )
 
 data class CloudTtsSynthesisRequest(

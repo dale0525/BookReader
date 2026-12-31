@@ -18,6 +18,8 @@ object CharacterPerformanceInstructionBuilder {
         provider: CloudTtsProviderType,
         profile: CharacterPerformanceProfile?,
     ): String {
+        // Fish S3-Pro 只有内联方括号情绪标签，没有自然语言指令通道，保持零注入。
+        if (provider == CloudTtsProviderType.FishAudio) return ""
         if (provider !in supportedProviders || profile == null) return ""
         val role = profile.role.toRoleLabel()
         val voicePool = VoicePoolStore.poolNameOrEmpty(profile.voiceAgeBand).toSafeTraitText()

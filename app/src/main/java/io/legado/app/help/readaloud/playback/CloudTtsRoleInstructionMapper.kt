@@ -14,6 +14,8 @@ object CloudTtsRoleInstructionMapper {
             CloudTtsProviderType.Mimo,
             CloudTtsProviderType.AlibabaCloud ->
                 "Use an intimate internal-monologue delivery, restrained and slightly quieter than spoken dialogue."
+            // Fish S3-Pro 不支持自然语言指令，只有内联方括号控制词，这里保持不注入。
+            CloudTtsProviderType.FishAudio -> ""
             else -> ""
         }
     }

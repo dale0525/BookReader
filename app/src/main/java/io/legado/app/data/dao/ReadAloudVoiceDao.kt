@@ -65,6 +65,16 @@ interface ReadAloudVoiceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertVoice(voice: ReadAloudVoiceEntity)
 
+    /**
+     * 云 TTS 引擎改模型/地址/核心配置后，联动 bump 该引擎下所有云音色的 revision，
+     * 让音频缓存键失效、避免命中旧模型或旧地址的合成缓存。
+     */
+    @Query(
+        "update read_aloud_voices set revision = revision + 1, updatedAt = :now " +
+            "where engineType = 'cloud_tts' and engineId = :engineId"
+    )
+    suspend fun bumpCloudVoiceRevision(engineId: String, now: Long)
+
     @Delete
     suspend fun deleteVoice(voice: ReadAloudVoiceEntity)
 

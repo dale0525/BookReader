@@ -65,14 +65,12 @@ import io.legado.app.help.exoplayer.InputStreamDataSource
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.readaloud.effect.VoiceEffectAudio
 import io.legado.app.help.readaloud.effect.VoiceEffectStore
-import io.legado.app.help.readaloud.playback.CharacterPerformanceInstructionBuilder
 import io.legado.app.help.readaloud.playback.CloudTtsAudioSynthesizer
-import io.legado.app.help.readaloud.playback.CloudTtsEmotionMapper
-import io.legado.app.help.readaloud.playback.CloudTtsRoleInstructionMapper
 import io.legado.app.help.readaloud.playback.HttpTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.HttpTtsEmotionMapper
 import io.legado.app.help.readaloud.playback.ReadAloudAudioStore
 import io.legado.app.help.readaloud.playback.SystemTtsFileSynthesizer
+import io.legado.app.help.readaloud.playback.cloudTtsAudioCacheSourceKey
 import io.legado.app.help.readaloud.playback.httpTtsAudioCacheSourceKey
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
@@ -957,6 +955,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                                             styleOverride = cueEmotion,
                                             characterPerformance = characterPerformance,
                                             roleType = cueRoleType,
+                                            enableSpeechEmotion = readAloudSettings.enableSpeechEmotion,
                                         )
                                     }
                                     if (!synthesized) {
@@ -1223,6 +1222,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                             styleOverride = cue?.emotion.orEmpty(),
                             characterPerformance = cue?.characterPerformance,
                             roleType = cue?.roleType ?: SpeechRoleType.Unknown,
+                            enableSpeechEmotion = readAloudSettings.enableSpeechEmotion,
                         )
                     }
                 }
@@ -1608,8 +1608,13 @@ class HttpReadAloudService : BaseReadAloudService(),
         httpTts: HttpTTS? = ReadAloud.httpTTS,
         sourceKey: String = httpTts?.url.orEmpty(),
     ): String {
-        return MD5Utils.md5Encode16(chapterTitle) + "_" +
-                MD5Utils.md5Encode16("$sourceKey-|-$speechRate-|-$content")
+        // 云合成结果与全局播放倍速无关：调倍速走本地播放器变速，不重新合成、也不应命中旧缓存。
+        val keyMaterial = if (sourceKey.startsWith("cloud:")) {
+            "$sourceKey-|-$content"
+        } else {
+            "$sourceKey-|-$speechRate-|-$content"
+        }
+        return MD5Utils.md5Encode16(chapterTitle) + "_" + MD5Utils.md5Encode16(keyMaterial)
     }
 
     private fun Long?.orZero(): Long = this ?: 0L
@@ -1713,13 +1718,14 @@ class HttpReadAloudService : BaseReadAloudService(),
                 "system:${routedVoice.id}:${routedVoice.revision}:${routedVoice.engineId}:${routedVoice.speakerId}"
 
             ReadAloudVoice.ENGINE_CLOUD ->
-                "cloud:${routedVoice.id}:${routedVoice.revision}:" +
-                        "${CloudTtsEmotionMapper.VERSION}:$cueEmotion:" +
-                        "${CharacterPerformanceInstructionBuilder.VERSION}:" +
-                        "${characterPerformance?.characterId.orEmpty()}:" +
-                        "${characterPerformance?.updatedAt.orZero()}:" +
-                        "${CloudTtsRoleInstructionMapper.VERSION}:" +
-                        cueRoleType.storageValue
+                cloudTtsAudioCacheSourceKey(
+                    voice = routedVoice,
+                    emotion = cueEmotion,
+                    enableSpeechEmotion = readAloudSettings.enableSpeechEmotion,
+                    roleType = cueRoleType,
+                    characterId = characterPerformance?.characterId.orEmpty(),
+                    characterUpdatedAt = characterPerformance?.updatedAt.orZero(),
+                )
 
             else -> httpSourceKey(routedVoice, cueEmotion, httpTts)
         }

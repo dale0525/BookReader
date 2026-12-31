@@ -18,4 +18,14 @@ data class CloudTtsVoiceConfig(
     @SerializedName("volume") val volume: Float = 1f,
     @SerializedName("format") val format: String = "mp3",
     @SerializedName("sampleRate") val sampleRate: Int? = null,
+    /**
+     * 音色画像字段（Fish Audio 在线拉取时写入，T2 只读）。均为向后兼容可选字段：
+     * 缺省时旧 JSON 仍可反序列化。
+     */
+    @SerializedName("voiceGender") val voiceGender: String = "unknown",
+    @SerializedName("ageBand") val ageBand: String = "unknown",
+    @SerializedName("timbreTags") val timbreTags: List<String> = emptyList(),
+    /** 旁白适用度，解析器内 clamp 到 0..100。 */
+    @SerializedName("narratorScore") val narratorScore: Int = 0,
+    @SerializedName("sampleAudioUrl") val sampleAudioUrl: String? = null,
 )
