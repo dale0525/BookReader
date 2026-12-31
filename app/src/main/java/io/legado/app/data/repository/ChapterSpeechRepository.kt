@@ -1,5 +1,7 @@
 package io.legado.app.data.repository
 
+import androidx.room.withTransaction
+import io.legado.app.data.appDb
 import io.legado.app.data.dao.ChapterSpeechDao
 import io.legado.app.data.entities.ChapterSpeechAnalysisEntity
 import io.legado.app.data.entities.ChapterSpeechSegmentEntity
@@ -37,7 +39,62 @@ class ChapterSpeechRepository(
         require(segments.all { it.analysisId == analysis.id }) {
             "All speech segments must belong to analysis ${analysis.id}"
         }
-        dao.saveAnalysis(analysis.toEntity(), segments.map(ChapterSpeechSegment::toEntity))
+        // 在不改 ChapterSpeechDao 接口的前提下，用同一 Room 事务先重读最新片段再合并写回：
+        // 请求期间用户新加的 userLocked=true 片段绝不会被整表替换丢掉或覆盖。
+        appDb.withTransaction {
+            val current = dao.getSegments(analysis.id)
+                .map(ChapterSpeechSegmentEntity::toDomain)
+            val incomingById = segments.associateBy { it.id }
+            val merged = ArrayList<ChapterSpeechSegment>()
+            for (segment in segments) {
+                val existing = current.firstOrNull { it.id == segment.id }
+                merged += if (existing?.userLocked == true) existing else segment
+            }
+            val mergedIds = merged.mapTo(HashSet()) { it.id }
+            for (existing in current) {
+                if (existing.id in mergedIds) continue
+                // 最新事务里被锁定的片段必须保留，不能被替换删除
+                if (existing.userLocked) merged += existing
+            }
+            dao.upsertAnalysis(analysis.toEntity())
+            dao.replaceSegments(analysis.id, merged.map(ChapterSpeechSegment::toEntity))
+        }
+    }
+
+    override suspend fun saveAnalysisMerged(
+        analysis: ChapterSpeechAnalysis,
+        segments: List<ChapterSpeechSegment>,
+        relatedResolverVersions: List<String>,
+        merge: (
+            latest: List<ChapterSpeechSegment>,
+            related: List<ChapterSpeechSegment>,
+            incoming: List<ChapterSpeechSegment>,
+        ) -> List<ChapterSpeechSegment>,
+    ): List<ChapterSpeechSegment> = withContext(Dispatchers.IO) {
+        require(segments.all { it.analysisId == analysis.id }) {
+            "All speech segments must belong to analysis ${analysis.id}"
+        }
+        appDb.withTransaction {
+            val latest = dao.getSegments(analysis.id)
+                .map(ChapterSpeechSegmentEntity::toDomain)
+            val related = relatedResolverVersions
+                .distinct()
+                .filter { it != analysis.resolverVersion }
+                .flatMap { version ->
+                    dao.getAnalysis(
+                        analysis.bookUrl, analysis.chapterIndex, analysis.contentHash, version,
+                    )?.let { other ->
+                        dao.getSegments(other.id).map(ChapterSpeechSegmentEntity::toDomain)
+                    }.orEmpty()
+                }
+            val merged = merge(latest, related, segments)
+            require(merged.all { it.analysisId == analysis.id }) {
+                "Merged speech segments must belong to analysis ${analysis.id}"
+            }
+            dao.upsertAnalysis(analysis.toEntity())
+            dao.replaceSegments(analysis.id, merged.map(ChapterSpeechSegment::toEntity))
+            merged
+        }
     }
 
     override suspend fun getSegments(analysisId: String): List<ChapterSpeechSegment> =

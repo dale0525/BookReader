@@ -47,12 +47,14 @@ import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
 import io.legado.app.domain.model.readaloud.ContentSplitPolicy
+import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCursor
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackInfo
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackQueue
 import io.legado.app.domain.model.readaloud.ReadAloudProgress
 import io.legado.app.domain.model.readaloud.ReadAloudSessionStatus
 import io.legado.app.domain.model.readaloud.SpeechAnalysisMode
+import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechVoiceSelection
 import io.legado.app.domain.model.readaloud.resolveReadAloudStartPosition
@@ -68,6 +70,7 @@ import io.legado.app.help.MediaHelp
 import io.legado.app.help.config.AppConfigStore
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.glide.ImageLoader
+import io.legado.app.help.readaloud.cast.CastAssignmentStore
 import io.legado.app.help.readaloud.cast.CastSpeechOverlay
 import io.legado.app.help.readaloud.cast.RegexCastRuleStore
 import io.legado.app.help.readaloud.cast.RegexCastSplitter
@@ -281,7 +284,14 @@ abstract class BaseReadAloudService : BaseService(),
      */
     private var chapterQuota: Int? = null
     private var prepareReadAloudJob: Coroutine<*>? = null
+    private var aiPlanJob: Coroutine<*>? = null
     private var prepareReadAloudGeneration = 0L
+    /** 当前已入队/在播片段 id 的实时快照（供后台 AI 精修保护，不阻塞主链路）。 */
+    @Volatile
+    private var queuedSegmentIdSnapshot: Set<String> = emptySet()
+
+    /** AI 结果先于首播初装完成时挂起，初装完成后按合并尾部规则应用，绝不静默丢弃。 */
+    private var pendingRefinedSpeechPlan: PendingRefinedSpeechPlan? = null
     private var playAfterPreparation: Boolean? = null
     private var preparedBookGeneration = bookSession.state.value.generation
     private var cover: Bitmap =
@@ -395,6 +405,8 @@ abstract class BaseReadAloudService : BaseService(),
         super.onDestroy()
         prepareReadAloudGeneration++
         prepareReadAloudJob?.cancel()
+        aiPlanJob?.cancel()
+        pendingRefinedSpeechPlan = null
         playAfterPreparation = null
         if (useWakeLock) {
             wakeLock.release()
@@ -419,6 +431,7 @@ abstract class BaseReadAloudService : BaseService(),
         upNotificationJob?.invokeOnCompletion {
             notificationManager.cancel(NotificationId.ReadAloudService)
         }
+        bookSession.invalidatePlayback()
         isAlive = false
         sessionStore.stop()
     }
@@ -461,6 +474,10 @@ abstract class BaseReadAloudService : BaseService(),
 
     private fun stopReadAloudService() {
         requestStop()
+        // 停止时立刻递增代际/取消在途任务并清理降级状态，不等 onDestroy 异步收尾
+        aiPlanJob?.cancel()
+        pendingRefinedSpeechPlan = null
+        bookSession.invalidatePlayback()
         // 配乐是第二条 MediaPlayer，不受朗读停止意图影响：这里先按停，
         // 不然 onDestroy 之前那一小段还在放，用户看到的就是「朗读停了 BGM 还在播」
         readAloudBgm.pause()
@@ -479,6 +496,8 @@ abstract class BaseReadAloudService : BaseService(),
         clearFinishChapterTimerIfChapterChanged(bookSession.chapterIndex)
         val generation = ++prepareReadAloudGeneration
         prepareReadAloudJob?.cancel()
+        aiPlanJob?.cancel()
+        pendingRefinedSpeechPlan = null
         playAfterPreparation = play
         playStop()
         val moveToLast = toLast
@@ -527,6 +546,7 @@ abstract class BaseReadAloudService : BaseService(),
                     policy = splitPolicy,
                 ),
                 splitPolicy = splitPolicy,
+                isLivePlayback = true,
             )
             var preparedPlaybackQueue = buildPlaybackQueue(
                 prepared.book?.bookUrl.orEmpty(), preparedSpeechPlan,
@@ -620,7 +640,9 @@ abstract class BaseReadAloudService : BaseService(),
                 updateReadAloudProgressSnapshot(preparedReadAloudNumber + preparedParagraphStartPos + 1)
                 onPlaybackStateReplaced()
                 if (moveToLast) toLast = false
+                queuedSegmentIdSnapshot = currentQueuedSegmentIds()
                 preparedPlaybackCursor?.takeIf { hasSpeechPlaybackQueue }?.let(::publishPlaybackInfo)
+                applyPendingRefinedSpeechPlan(prepared.book?.bookUrl.orEmpty(), preparedChapter.chapterIndex, prepared.generation)
                 syncReaderToPlaybackPage()
                 upMediaMetadata()
                 if (shouldPlay) {
@@ -663,8 +685,25 @@ abstract class BaseReadAloudService : BaseService(),
         chapterIndex: Int,
         paragraphs: List<CanonicalSpeechParagraph>,
         splitPolicy: ContentSplitPolicy,
+        /** 仅实时播放路径显式传 true；HttpReadAloudService 预下载等默认调用绝不触碰播放降级/精修状态。 */
+        isLivePlayback: Boolean = false,
     ): List<SpeechPlanItem> {
         if (bookUrl.isEmpty()) return emptyList()
+        val sessionBookUrl = bookSession.book?.bookUrl
+        val liveChapter = isLivePlaybackScope(
+            isLivePlayback = isLivePlayback,
+            sessionBookUrl = sessionBookUrl,
+            sessionChapterIndex = bookSession.chapterIndex,
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+        )
+        val sessionGeneration = bookSession.currentGeneration()
+        if (liveChapter) {
+            // 每章重建计划前重置降级状态；仅活跃章节/代际生效，离线预下载不污染播放状态
+            bookSession.resetDegrade(chapterIndex, sessionGeneration, bookUrl)
+        }
+        // 老用户一次性无损回填：常规构建计划路径也触发（幂等、不覆盖 locked=true）
+        runCatching { CastAssignmentStore.backfillVoiceBindings(bookUrl) }
         val multiSpeakerOn = ReadConfig.useMultiSpeaker
         // 「多角色朗读」是唯一的发声开关：关掉就没有任何计划，整章回到用户在朗读设置里
         // 选的默认引擎。「多角色分配」只管正文胶囊，不参与决定用谁的声音念。
@@ -674,36 +713,307 @@ abstract class BaseReadAloudService : BaseService(),
         // （所有段用默认音色）。生效判定在 RegexCastRuleStore.hasRulesFor。
         val regexOn = runCatching { RegexCastRuleStore.hasRulesFor(bookUrl) }.getOrDefault(false)
         if (!multiSpeakerOn && !regexOn) return emptyList()
+        val aiMode = if (multiSpeakerOn) {
+            SpeechAnalysisMode.fromStorage(ReadConfig.speechAnalysisMode)
+        } else {
+            SpeechAnalysisMode.Rule
+        }
+        val reasoningLevel = AiReasoningLevel.fromStorage(
+            ReadConfig.speechAnalysisReasoningLevel,
+            AiReasoningLevel.OFF,
+        )
         val prepareSpeechPlan: PrepareChapterSpeechPlanUseCase =
             get(PrepareChapterSpeechPlanUseCase::class.java)
-        val plan = runCatching {
+        // 1) 首播快路径：只用本地规则同步/尽快出播放计划，绝不同步等待全章 AI
+        val rulePlan = runCatching {
             prepareSpeechPlan(
                 bookUrl = bookUrl,
                 chapterIndex = chapterIndex,
                 paragraphs = paragraphs,
-                analysisMode = if (multiSpeakerOn) {
-                    SpeechAnalysisMode.fromStorage(ReadConfig.speechAnalysisMode)
-                } else {
-                    SpeechAnalysisMode.Rule
-                },
-                analysisReasoningLevel = AiReasoningLevel.fromStorage(
-                    ReadConfig.speechAnalysisReasoningLevel,
-                    AiReasoningLevel.OFF,
-                ),
+                analysisMode = SpeechAnalysisMode.Rule,
+                analysisReasoningLevel = reasoningLevel,
                 useMultiSpeaker = multiSpeakerOn,
                 policy = splitPolicy,
+                // emotion 开关由 T3 透传；T2 阶段保持默认开启，零编译耦合。
+                enableSpeechEmotion = true,
+                onDegrade = { state ->
+                    if (liveChapter) {
+                        bookSession.reportAiDegrade(state, sessionGeneration, bookUrl, chapterIndex)
+                    }
+                },
+                onVoiceFallback = { notice ->
+                    if (liveChapter) {
+                        bookSession.reportVoiceFallback(
+                            notice, sessionGeneration, bookUrl, chapterIndex,
+                        )
+                    }
+                },
             )
         }.onFailure {
-            AppLog.put("生成多角色朗读计划失败，使用原朗读方式\n${it.localizedMessage}", it)
+            AppLog.put("生成多角色朗读计划失败，使用原朗读方式", it)
         }.getOrDefault(emptyList())
-        // 覆盖层要读分配表、角色库、声音池，任何一次查询出错都不能把整章的朗读准备带走：
-        // 这里的调用方是 `newReadAloud`，它外层是 `execute{}.onError{ pauseReadAloud() }`，
-        // 抛出会停在章末（切下一章时最明显），所以降级成「这一章不做多角色覆盖」继续念。
-        return runCatching {
-            CastSpeechOverlay.apply(bookUrl, chapterIndex, paragraphs, plan)
-        }.onFailure {
-            AppLog.put("多角色分配覆盖失败，本章按原计划朗读\n${it.localizedMessage}", it)
-        }.getOrDefault(plan)
+        val ruleOverlay = overlayPlan(bookUrl, chapterIndex, paragraphs, rulePlan)
+        // 2) 后台异步 AI 精修：实时章节且配置了 AI 才触发，不阻塞首播
+        if (liveChapter && multiSpeakerOn && aiMode != SpeechAnalysisMode.Rule) {
+            scheduleAiRefine(
+                bookUrl = bookUrl,
+                chapterIndex = chapterIndex,
+                paragraphs = paragraphs,
+                splitPolicy = splitPolicy,
+                requestedMode = aiMode,
+                reasoningLevel = reasoningLevel,
+                useMultiSpeaker = multiSpeakerOn,
+                sessionGeneration = sessionGeneration,
+            )
+        }
+        // 3) 下一章异步、限流、去重预分析（仅活跃章节/代际；不阻塞本章首播）
+        if (liveChapter) {
+            bookSession.book?.let { book ->
+                bookSession.scheduleNextChapterPreAnalysis(
+                    book = book,
+                    currentChapterIndex = chapterIndex,
+                    analysisMode = aiMode,
+                    reasoningLevel = reasoningLevel,
+                    policy = splitPolicy,
+                    enableSpeechEmotion = true,
+                    expectedGeneration = sessionGeneration,
+                    bookUrl = bookUrl,
+                )
+            }
+        }
+        return ruleOverlay
+    }
+
+    /** 覆盖层要读分配表、角色库、声音池，任何一次查询出错都不能把整章的朗读准备带走。 */
+    private suspend fun overlayPlan(
+        bookUrl: String,
+        chapterIndex: Int,
+        paragraphs: List<CanonicalSpeechParagraph>,
+        plan: List<SpeechPlanItem>,
+    ): List<SpeechPlanItem> = runCatching {
+        CastSpeechOverlay.apply(bookUrl, chapterIndex, paragraphs, plan)
+    }.onFailure {
+        AppLog.put("多角色分配覆盖失败，本章按原计划朗读", it)
+    }.getOrDefault(plan)
+
+    /**
+     * 后台异步 AI 精修：规则计划已经开播，AI 结果返回时校验代际/章节仍活跃才平滑替换播放计划，
+     * 并传入实时 `queuedSegmentIds`（当前已入队/在播片段），绝不覆盖已入队或用户锁定的片段。
+     */
+    private fun scheduleAiRefine(
+        bookUrl: String,
+        chapterIndex: Int,
+        paragraphs: List<CanonicalSpeechParagraph>,
+        splitPolicy: ContentSplitPolicy,
+        requestedMode: SpeechAnalysisMode,
+        reasoningLevel: AiReasoningLevel,
+        useMultiSpeaker: Boolean,
+        sessionGeneration: Long,
+    ) {
+        aiPlanJob?.cancel()
+        val planGeneration = prepareReadAloudGeneration
+        aiPlanJob = execute {
+            val prepareSpeechPlan: PrepareChapterSpeechPlanUseCase =
+                get(PrepareChapterSpeechPlanUseCase::class.java)
+            var degraded = false
+            val result = runCatching {
+                prepareSpeechPlan(
+                    bookUrl = bookUrl,
+                    chapterIndex = chapterIndex,
+                    paragraphs = paragraphs,
+                    analysisMode = requestedMode,
+                    analysisReasoningLevel = reasoningLevel,
+                    useMultiSpeaker = useMultiSpeaker,
+                    policy = splitPolicy,
+                    enableSpeechEmotion = true,
+                    queuedSegmentIdsProvider = { queuedSegmentIdSnapshot },
+                    onDegrade = { state ->
+                        if (state.aiReason != io.legado.app.domain.model.readaloud.SpeechAiDegradeReason.None) {
+                            degraded = true
+                        }
+                        // report* 内部按代际/书籍/章节核验，过期回调直接丢弃
+                        bookSession.reportAiDegrade(
+                            state, sessionGeneration, bookUrl, chapterIndex,
+                        )
+                    },
+                    onVoiceFallback = { notice ->
+                        bookSession.reportVoiceFallback(
+                            notice, sessionGeneration, bookUrl, chapterIndex,
+                        )
+                    },
+                )
+            }
+            result.onSuccess { rawPlan ->
+                val refinedPlan = overlayPlan(bookUrl, chapterIndex, paragraphs, rawPlan)
+                withContext(Main) {
+                    val liveStill = isRefineStillLive(
+                        bookUrl, chapterIndex, sessionGeneration, planGeneration,
+                    )
+                    if (!canAdoptRefinedPlan(isLivePlayback = true, degraded = degraded, liveStill = liveStill)) {
+                        return@withContext
+                    }
+                    val pending = PendingRefinedSpeechPlan(
+                        bookUrl = bookUrl,
+                        chapterIndex = chapterIndex,
+                        refinedPlan = refinedPlan,
+                        sessionGeneration = sessionGeneration,
+                        planGeneration = planGeneration,
+                    )
+                    if (isInitialPlaybackInstalled(bookUrl, chapterIndex)) {
+                        adoptRefinedSpeechPlan(pending)
+                    } else {
+                        pendingRefinedSpeechPlan = pending
+                    }
+                }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                // 后台精修失败：保留已在播放的规则计划，不打断用户
+                AppLog.put("后台 AI 精修失败，保留规则计划")
+            }
+        }
+    }
+
+    private fun isRefineStillLive(
+        bookUrl: String,
+        chapterIndex: Int,
+        sessionGeneration: Long,
+        planGeneration: Long,
+    ): Boolean = !stopRequested &&
+        planGeneration == prepareReadAloudGeneration &&
+        bookSession.currentGeneration() == sessionGeneration &&
+        bookSession.isLiveChapter(bookUrl, chapterIndex)
+
+    private fun isInitialPlaybackInstalled(bookUrl: String, chapterIndex: Int): Boolean =
+        preparedBookGeneration == bookSession.state.value.generation &&
+            bookSession.isLiveChapter(bookUrl, chapterIndex) &&
+            readerReadAloudChapter?.chapterIndex == chapterIndex &&
+            speechPlan.isNotEmpty() &&
+            playbackQueue.cues.isNotEmpty()
+
+    private suspend fun applyPendingRefinedSpeechPlan(
+        bookUrl: String,
+        chapterIndex: Int,
+        sessionGeneration: Long,
+    ) {
+        val pending = pendingRefinedSpeechPlan ?: return
+        pendingRefinedSpeechPlan = null
+        if (pending.bookUrl != bookUrl || pending.chapterIndex != chapterIndex) return
+        if (pending.sessionGeneration != sessionGeneration) return
+        if (pending.planGeneration != prepareReadAloudGeneration) return
+        if (!canAdoptRefinedPlan(isLivePlayback = true, degraded = false, liveStill = true)) return
+        adoptRefinedSpeechPlan(pending)
+    }
+
+    /**
+     * AI 成功才原子合并**未排队尾部**：保留标题段与已播/在播/预取前缀不动，
+     * 不重新定位游标、不重读已经送进合成管线的 utterance。
+     */
+    private suspend fun adoptRefinedSpeechPlan(pending: PendingRefinedSpeechPlan) {
+        val refinedPlan = pending.refinedPlan
+        if (refinedPlan.isEmpty()) return
+        if (readerReadAloudChapter?.chapterIndex != pending.chapterIndex) return
+        if (bookSession.book?.bookUrl != pending.bookUrl) return
+        if (hasSpeechPlaybackQueue) {
+            val originalPlan = speechPlan
+            val originalQueue = playbackQueue
+            val currentCue = playbackCursor?.cueIndex ?: nowSpeak
+            val queuedBeforeRebuild = currentQueuedSegmentIds()
+            val mergedPlan = mergeRefinedPlaybackTail(
+                existingPlan = speechPlan,
+                existingQueue = playbackQueue,
+                refinedPlan = refinedPlan,
+                currentCueIndex = currentCue,
+                lookaheadCues = queuedCueLookahead(),
+            ) ?: return
+            val oldTitle = playbackQueue.cues.firstOrNull { it.isChapterTitle }
+            val rebuilt = buildPlaybackQueue(pending.bookUrl, mergedPlan)
+            if (rebuilt.isEmpty) return
+            // suspend 重建完成后、提交修改播放队列前重新核验代际/书/章/游标/已入队边界：
+            // 期间切换章节、停止或游标推进导致保护边界变化，直接放弃本次替换，绝不覆盖新队。
+            val sameCursor = (playbackCursor?.cueIndex ?: nowSpeak) == currentCue
+            val liveStill = isRefineStillLive(
+                pending.bookUrl, pending.chapterIndex,
+                pending.sessionGeneration, pending.planGeneration,
+            ) && readerReadAloudChapter?.chapterIndex == pending.chapterIndex &&
+                bookSession.chapterIndex == pending.chapterIndex &&
+                bookSession.book?.bookUrl == pending.bookUrl
+            if (!isRefinedPlaybackCommitFresh(
+                    expectedPlanGeneration = pending.planGeneration,
+                    currentPlanGeneration = prepareReadAloudGeneration,
+                    expectedSessionGeneration = pending.sessionGeneration,
+                    currentSessionGeneration = bookSession.currentGeneration(),
+                    stopRequested = stopRequested,
+                    liveChapter = liveStill,
+                    samePlan = speechPlan === originalPlan,
+                    sameQueue = playbackQueue === originalQueue,
+                    sameCursor = sameCursor,
+                    sameQueuedBoundary = currentQueuedSegmentIds() == queuedBeforeRebuild,
+                )
+            ) {
+                return
+            }
+            val newQueue = if (oldTitle != null) {
+                rebuilt.withChapterTitle(oldTitle.text)
+            } else {
+                rebuilt
+            }
+            speechPlan = mergedPlan
+            playbackQueue = newQueue
+            val cursor = playbackCursor
+                ?: ReadAloudPlaybackCursor(nowSpeak.coerceIn(0, newQueue.cues.lastIndex), paragraphStartPos)
+            playbackCursor = cursor
+            contentList = newQueue.cues.map { it.text }
+            contentChapterPositions = newQueue.cues.map { it.chapterStart }
+            queuedSegmentIdSnapshot = currentQueuedSegmentIds()
+            publishPlaybackInfo(cursor)
+            upMediaMetadata(showContent = true)
+        } else {
+            // 无队列引擎：仅替换当前游标之后的尾部计划，不影响已送出的当前段
+            if (speechPlan.size != refinedPlan.size) return
+            val currentSegment = speechPlan.getOrNull(nowSpeak)?.segment ?: return
+            val tail = refinedPlan.filter {
+                it.segment.chapterPosition >= currentSegment.chapterPosition + currentSegment.text.length
+            }
+            if (tail.isEmpty()) return
+            speechPlan = speechPlan.take(nowSpeak + 1) + tail
+            contentList = speechPlan.map { it.segment.text }
+            contentChapterPositions = speechPlan.map { it.segment.chapterPosition }
+            queuedSegmentIdSnapshot = currentQueuedSegmentIds()
+            upMediaMetadata(showContent = true)
+        }
+    }
+
+    /** 已入合成管线（当前在播 + 预取窗口）的 cue 数：TTS 预取窗口深度覆盖，保守保护未来 2 句。 */
+    private fun queuedCueLookahead(): Int = maxOf(SPEECH_WINDOW_DEPTH - 1, 0)
+
+    /**
+     * 实时计算「当前已入合成队列/在播片段」的 segment id 集合（必须在主线程调用）。
+     * 包含游标之前、当前在播以及预取窗口内已送入引擎的全部片段边界。
+     */
+    private fun currentQueuedSegmentIds(): Set<String> {
+        if (speechPlan.isEmpty()) return emptySet()
+        return if (hasSpeechPlaybackQueue) {
+            val cueIndex = (playbackCursor?.cueIndex ?: nowSpeak)
+                .coerceIn(0, playbackQueue.cues.lastIndex)
+            val titleCount = playbackQueue.leadingTitleCueCount
+            val lastQueuedIndex = if (cueIndex < titleCount) {
+                // 标题在播时窗口容量已被标题占 1 句，只保护其后预取的 lookahead 句正文
+                (titleCount + queuedCueLookahead() - 1)
+                    .coerceAtLeast(cueIndex)
+                    .coerceAtMost(playbackQueue.cues.lastIndex)
+            } else {
+                (cueIndex + queuedCueLookahead())
+                    .coerceAtMost(playbackQueue.cues.lastIndex)
+            }
+            (0..lastQueuedIndex).mapNotNull { index ->
+                speechPlan.getOrNull(index - titleCount)?.segment?.id
+            }.toSet()
+        } else {
+            speechPlan.asSequence()
+                .filter { it.segment.chapterPosition <= readAloudNumber }
+                .mapNotNull { it.segment.id }
+                .toSet()
+        }
     }
 
     /**
@@ -976,6 +1286,8 @@ abstract class BaseReadAloudService : BaseService(),
         val bookGeneration = bookSession.state.value.generation
         val generation = ++prepareReadAloudGeneration
         prepareReadAloudJob?.cancel()
+        aiPlanJob?.cancel()
+        pendingRefinedSpeechPlan = null
         playAfterPreparation = play
         playStop()
         prepareReadAloudJob = execute {
@@ -1221,6 +1533,7 @@ abstract class BaseReadAloudService : BaseService(),
 
     private fun publishPlaybackInfo(cursor: ReadAloudPlaybackCursor) {
         val cue = playbackQueue.cues.getOrNull(cursor.cueIndex) ?: return
+        queuedSegmentIdSnapshot = currentQueuedSegmentIds()
         sessionStore.updatePlayback(ReadAloudPlaybackInfo(
             chapterTitle = readerReadAloudChapter?.title.orEmpty(),
             chapterIndex = readerReadAloudChapter?.chapterIndex ?: -1,
@@ -2289,3 +2602,117 @@ internal inline fun findReadAloudPageIndex(
     }
     return targetPageIndex
 }
+
+/** 仅显式实时播放入口才允许触碰播放器降级状态/后台 AI 精修；预下载默认调用严格隔离。 */
+internal fun isLivePlaybackScope(
+    isLivePlayback: Boolean,
+    sessionBookUrl: String?,
+    sessionChapterIndex: Int,
+    bookUrl: String,
+    chapterIndex: Int,
+): Boolean = isLivePlayback &&
+    sessionBookUrl == bookUrl &&
+    sessionChapterIndex == chapterIndex
+
+internal fun canAdoptRefinedPlan(
+    isLivePlayback: Boolean,
+    degraded: Boolean,
+    liveStill: Boolean,
+): Boolean = isLivePlayback && !degraded && liveStill
+
+internal data class PendingRefinedSpeechPlan(
+    val bookUrl: String,
+    val chapterIndex: Int,
+    val refinedPlan: List<SpeechPlanItem>,
+    val sessionGeneration: Long,
+    val planGeneration: Long,
+)
+
+/**
+ * 原子合并未排队尾部：标题与已播/在播/预取窗口内的前缀原样保留，
+ * 只把后续尾部替换成 AI 精修结果，避免重读或丢失标题。
+ */
+internal fun mergeRefinedPlaybackTail(
+    existingPlan: List<SpeechPlanItem>,
+    existingQueue: ReadAloudPlaybackQueue,
+    refinedPlan: List<SpeechPlanItem>,
+    currentCueIndex: Int,
+    lookaheadCues: Int,
+): List<SpeechPlanItem>? {
+    if (existingPlan.isEmpty() || existingQueue.isEmpty || refinedPlan.isEmpty()) return null
+    val titleCount = existingQueue.leadingTitleCueCount
+    val bodyCues = existingQueue.cues.drop(titleCount)
+    if (bodyCues.isEmpty() || bodyCues.size != existingPlan.size) return null
+    val bodyIndex = currentCueIndex - titleCount
+    val protectedEnd = if (bodyIndex < 0) {
+        // 标题在播：窗口里预取的是正文第 0..lookahead-1 句
+        (lookaheadCues.coerceAtLeast(0) - 1)
+            .coerceIn(0, bodyCues.lastIndex)
+    } else {
+        (bodyIndex + lookaheadCues.coerceAtLeast(0))
+            .coerceIn(0, bodyCues.lastIndex)
+    }
+    val prefixEndPosition = bodyCues[protectedEnd].chapterEnd
+    // 无损处理跨保护边界的新段：仅裁掉受保护前缀部分，保留 [prefixEndPosition, end)，
+    // 既不丢字也不与已保留前缀重读；完全落在保护区内的新段丢弃。
+    val tail = refinedPlan.mapNotNull { item ->
+        val segment = item.segment
+        val position = segment.chapterPosition
+        val endPosition = position + segment.text.length
+        when {
+            endPosition <= prefixEndPosition -> null
+            position >= prefixEndPosition -> item
+            else -> {
+                val offset = (prefixEndPosition - position).coerceIn(0, segment.text.length)
+                if (offset >= segment.text.length) {
+                    null
+                } else {
+                    val remaining = segment.text.substring(offset)
+                    if (remaining.isEmpty()) {
+                        null
+                    } else {
+                        val newStart = segment.start + offset
+                        val newEnd = newStart + remaining.length
+                        item.copy(
+                            segment = segment.copy(
+                                id = SpeechIdentity.segmentId(
+                                    analysisId = segment.analysisId,
+                                    paragraphIndex = segment.paragraphIndex,
+                                    start = newStart,
+                                    end = newEnd,
+                                ),
+                                start = newStart,
+                                end = newEnd,
+                                chapterPosition = prefixEndPosition,
+                                text = remaining,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (tail.isEmpty()) return null
+    return existingPlan.take(protectedEnd + 1) + tail
+}
+
+/** suspend 重建完成后提交前核验：代际/会话/书章/游标/已入队边界任一变化均放弃替换。 */
+internal fun isRefinedPlaybackCommitFresh(
+    expectedPlanGeneration: Long,
+    currentPlanGeneration: Long,
+    expectedSessionGeneration: Long,
+    currentSessionGeneration: Long,
+    stopRequested: Boolean,
+    liveChapter: Boolean,
+    samePlan: Boolean,
+    sameQueue: Boolean,
+    sameCursor: Boolean,
+    sameQueuedBoundary: Boolean,
+): Boolean = !stopRequested &&
+    expectedPlanGeneration == currentPlanGeneration &&
+    expectedSessionGeneration == currentSessionGeneration &&
+    liveChapter &&
+    samePlan &&
+    sameQueue &&
+    sameCursor &&
+    sameQueuedBoundary

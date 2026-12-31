@@ -66,35 +66,66 @@ class RefineSpeechWithAiUseCase(
         reasoningLevel: AiReasoningLevel = AiReasoningLevel.OFF,
         policy: ContentSplitPolicy = ContentSplitPolicy.SentenceLevel,
         now: Long = System.currentTimeMillis(),
+        /** 情绪语气演绎开关；false 时只在返回/计划边界投影为中性，不污染落库缓存。 */
+        enableSpeechEmotion: Boolean = true,
+        /** 已进入合成队列的片段 id：这些片段绝不能被 AI 精修覆盖。 */
+        queuedSegmentIds: Set<String> = emptySet(),
+        /** 实时队列快照提供器（AI 返回后再次采样，确保请求期间新入队的片段也被保护）。 */
+        queuedSegmentIdsProvider: (() -> Set<String>)? = null,
     ): ChapterSpeechAnalysisResult {
-        if (mode == SpeechAnalysisMode.Rule) return analysisResult
-        if (
-            mode == SpeechAnalysisMode.AiUnderstanding &&
+        if (mode == SpeechAnalysisMode.Rule) {
+            return analysisResult.copy(
+                segments = projectEmotion(analysisResult.segments, enableSpeechEmotion),
+            )
+        }
+        val fullAiCacheHit = mode == SpeechAnalysisMode.AiUnderstanding &&
             analysisResult.fromCache &&
             analysisResult.segments.all { it.userLocked || it.source == SpeechResolutionSource.Ai }
-        ) return analysisResult
-        val profiles = activeProfiles(analysisResult.analysis.bookUrl)
-        val preset = resolvePreset()
-        val refined = when (mode) {
-            SpeechAnalysisMode.Rule -> analysisResult.segments
-            SpeechAnalysisMode.RuleWithAi -> completeRuleSegments(
-                analysisResult = analysisResult,
-                profiles = profiles,
-                preset = preset,
-                reasoningLevel = reasoningLevel,
-                now = now,
-            )
-            SpeechAnalysisMode.AiUnderstanding -> {
-                // 整段/整页划分下不能走原子理解：`AiSpeechAtomizer` 会按句末标点把一段重新
-                // 拆成多个片段，让用户显式选择的「一段 = 一个播放单元」失效。此时只让 AI
-                // 补全说话人与情绪，边界仍由规则分段器提供的整单元保持。
-                if (!policy.allowRoleSplits || analysisResult.segments.any(ChapterSpeechSegment::userLocked)) {
-                    completeRuleSegments(analysisResult, profiles, preset, reasoningLevel, now)
-                } else {
-                    understandAtoms(analysisResult, paragraphs, profiles, preset, reasoningLevel, now)
+        val queuedNow = queuedSegmentIdsProvider?.invoke() ?: queuedSegmentIds
+        // 全 AI 缓存命中只跳过 AI 网络生成，不跳过下方的权威锁事务合并与情绪边界投影。
+        val refined = if (fullAiCacheHit) {
+            analysisResult.segments
+        } else {
+            val profiles = activeProfiles(analysisResult.analysis.bookUrl)
+            val preset = resolvePreset()
+            val protected = analysisResult.segments.any(ChapterSpeechSegment::userLocked) ||
+                queuedNow.isNotEmpty()
+            when (mode) {
+                SpeechAnalysisMode.Rule -> analysisResult.segments
+                SpeechAnalysisMode.RuleWithAi -> completeRuleSegments(
+                    analysisResult = analysisResult,
+                    profiles = profiles,
+                    preset = preset,
+                    reasoningLevel = reasoningLevel,
+                    now = now,
+                    queuedSegmentIds = queuedNow,
+                )
+                SpeechAnalysisMode.AiUnderstanding -> {
+                    // 整段/整页划分下不能走原子理解：`AiSpeechAtomizer` 会按句末标点把一段重新
+                    // 拆成多个片段，让用户显式选择的「一段 = 一个播放单元」失效。此时只让 AI
+                    // 补全说话人与情绪，边界仍由规则分段器提供的整单元保持。
+                    if (!policy.allowRoleSplits || protected) {
+                        completeRuleSegments(
+                            analysisResult, profiles, preset, reasoningLevel, now,
+                            queuedNow,
+                        )
+                    } else {
+                        understandAtoms(
+                            analysisResult, paragraphs, profiles, preset, reasoningLevel, now,
+                        )
+                    }
                 }
             }
         }
+        // 跨 resolverVersion 事务内合并：同时核查当前 AI 版本、当前 Rule 版本及可查到的
+        // 相关/旧 AI 配置版本最新 DB 片段，按正文范围保留最新 userLocked=true 与已入队段。
+        val relatedResolverVersions = buildList {
+            add(ruleResolverVersion(policy))
+            runCatching {
+                resolverVersion(analysisResult.analysis.bookUrl, mode, policy)
+            }.getOrNull()?.let(::add)
+        }.filter { it != analysisResult.analysis.resolverVersion }
+            .distinct()
         val status = if (refined.any { segment ->
                 segment.characterId == null && segment.roleType in setOf(
                     SpeechRoleType.Character,
@@ -106,11 +137,210 @@ class RefineSpeechWithAiUseCase(
             SpeechAnalysisStatus.Success
         }
         val analysis = analysisResult.analysis.copy(status = status, error = "", updatedAt = now)
-        chapterSpeechGateway.saveAnalysis(analysis, refined)
-        return analysisResult.copy(
+        val finalSegments = chapterSpeechGateway.saveAnalysisMerged(
             analysis = analysis,
             segments = refined,
-            fromCache = false,
+            relatedResolverVersions = relatedResolverVersions,
+        ) { latest, related, incoming ->
+            val queuedAtMerge = queuedSegmentIdsProvider?.invoke() ?: queuedNow
+            mergeCrossVersionSegments(
+                incoming = incoming,
+                latest = latest,
+                related = related,
+                original = analysisResult.segments,
+                queuedSegmentIds = queuedAtMerge,
+                analysisId = analysis.id,
+            )
+        }
+        return analysisResult.copy(
+            analysis = analysis,
+            segments = projectEmotion(finalSegments, enableSpeechEmotion),
+            fromCache = analysisResult.fromCache && fullAiCacheHit,
+        )
+    }
+
+    private fun projectEmotion(
+        segments: List<ChapterSpeechSegment>,
+        enableSpeechEmotion: Boolean,
+    ): List<ChapterSpeechSegment> = if (enableSpeechEmotion) {
+        segments
+    } else {
+        segments.map { it.copy(emotion = SpeechEmotion.Neutral.storageValue) }
+    }
+
+    private data class SegmentRange(
+        val paragraphIndex: Int,
+        val start: Int,
+        val end: Int,
+    )
+
+    private data class ProtectedCandidate(
+        val segment: ChapterSpeechSegment,
+        val locked: Boolean,
+        val sourceRank: Int,
+    )
+
+    private fun ChapterSpeechSegment.rangeKey() = SegmentRange(paragraphIndex, start, end)
+
+    /**
+     * 跨版本合并（按正文范围而非同 ID 匹配）：
+     * - 保留最新 `userLocked = true` 段（Rule/AI 两个版本都查，按 updatedAt 取新，同范围去重）；
+     * - 已入队段 id 先在原始段/Rule 版本/当前版本中换算成正文范围，再以该段原样保护；
+     * - 与新结果范围重叠的 incoming 段按保护边界切分或移除，保证最终全文覆盖无重叠、不重读；
+     * - 跨版本保留段重新挂到当前 AI analysisId（ID 按新范围重算），保证替换写回一致。
+     */
+    private fun mergeCrossVersionSegments(
+        incoming: List<ChapterSpeechSegment>,
+        latest: List<ChapterSpeechSegment>,
+        related: List<ChapterSpeechSegment>,
+        original: List<ChapterSpeechSegment>,
+        queuedSegmentIds: Set<String>,
+        analysisId: String,
+    ): List<ChapterSpeechSegment> {
+        val lockedByRange = LinkedHashMap<SegmentRange, ProtectedCandidate>()
+        fun addLocked(segment: ChapterSpeechSegment, sourceRank: Int) {
+            if (!segment.userLocked) return
+            val key = segment.rangeKey()
+            val existing = lockedByRange[key]
+            if (existing == null ||
+                segment.updatedAt > existing.segment.updatedAt ||
+                (segment.updatedAt == existing.segment.updatedAt && sourceRank > existing.sourceRank)
+            ) {
+                lockedByRange[key] = ProtectedCandidate(segment, locked = true, sourceRank = sourceRank)
+            }
+        }
+        latest.forEach { addLocked(it, 2) }
+        related.forEach { addLocked(it, 1) }
+        original.forEach { addLocked(it, 0) }
+
+        // 队列 id → 正文范围：original（请求开始时计划）→ Rule 版本 → 当前 AI 版本。
+        val queuedCandidates = queuedSegmentIds.mapNotNull { id ->
+            original.firstOrNull { it.id == id }
+                ?: related.firstOrNull { it.id == id }
+                ?: latest.firstOrNull { it.id == id }
+                ?: incoming.firstOrNull { it.id == id }
+        }.distinctBy { it.rangeKey() }
+            .map { ProtectedCandidate(it, locked = false, sourceRank = 2) }
+
+        val orderedProtected = (lockedByRange.values + queuedCandidates).sortedWith(
+            compareByDescending<ProtectedCandidate> { it.locked }
+                .thenByDescending { it.segment.updatedAt }
+                .thenByDescending { it.sourceRank },
+        )
+        val acceptedProtected = ArrayList<ChapterSpeechSegment>()
+        for (candidate in orderedProtected) {
+            var pieces = listOf(candidate.segment)
+            for (protected in acceptedProtected) {
+                pieces = pieces.flatMap { piece ->
+                    subtractRange(
+                        segment = piece,
+                        paragraphIndex = protected.paragraphIndex,
+                        cutStart = protected.start,
+                        cutEnd = protected.end,
+                        analysisId = analysisId,
+                        forceRekey = false,
+                    )
+                }
+            }
+            pieces.forEach { piece ->
+                acceptedProtected += rekeyForCurrentAnalysis(piece, analysisId)
+            }
+        }
+
+        var remaining = incoming
+        for (protected in acceptedProtected) {
+            remaining = remaining.flatMap { segment ->
+                subtractRange(
+                    segment = segment,
+                    paragraphIndex = protected.paragraphIndex,
+                    cutStart = protected.start,
+                    cutEnd = protected.end,
+                    analysisId = analysisId,
+                    forceRekey = false,
+                )
+            }
+        }
+        val combined = ArrayList<ChapterSpeechSegment>(acceptedProtected.size + remaining.size)
+        combined += acceptedProtected
+        combined += remaining
+        val sorted = combined.sortedWith(
+            compareBy(ChapterSpeechSegment::paragraphIndex, ChapterSpeechSegment::start),
+        )
+        var previous: ChapterSpeechSegment? = null
+        for (segment in sorted) {
+            val prev = previous
+            if (prev != null && prev.paragraphIndex == segment.paragraphIndex) {
+                require(prev.end <= segment.start) {
+                    "Refined speech segments overlap at paragraph ${segment.paragraphIndex}: " +
+                        "${prev.start}-${prev.end} vs ${segment.start}-${segment.end}"
+                }
+            }
+            previous = segment
+        }
+        return sorted
+    }
+
+    private fun rekeyForCurrentAnalysis(
+        segment: ChapterSpeechSegment,
+        analysisId: String,
+    ): ChapterSpeechSegment {
+        if (segment.analysisId == analysisId) return segment
+        return segment.copy(
+            id = SpeechIdentity.segmentId(
+                analysisId = analysisId,
+                paragraphIndex = segment.paragraphIndex,
+                start = segment.start,
+                end = segment.end,
+            ),
+            analysisId = analysisId,
+        )
+    }
+
+    private fun subtractRange(
+        segment: ChapterSpeechSegment,
+        paragraphIndex: Int,
+        cutStart: Int,
+        cutEnd: Int,
+        analysisId: String,
+        forceRekey: Boolean,
+    ): List<ChapterSpeechSegment> {
+        if (segment.paragraphIndex != paragraphIndex ||
+            segment.end <= cutStart || segment.start >= cutEnd
+        ) {
+            return listOf(if (forceRekey) rekeyForCurrentAnalysis(segment, analysisId) else segment)
+        }
+        val result = ArrayList<ChapterSpeechSegment>(2)
+        if (segment.start < cutStart) {
+            result += sliceSegment(segment, segment.start, cutStart, analysisId)
+        }
+        if (segment.end > cutEnd) {
+            result += sliceSegment(segment, cutEnd, segment.end, analysisId)
+        }
+        return result
+    }
+
+    private fun sliceSegment(
+        segment: ChapterSpeechSegment,
+        newStart: Int,
+        newEnd: Int,
+        analysisId: String,
+    ): ChapterSpeechSegment {
+        val offsetStart = newStart - segment.start
+        val offsetEnd = newEnd - segment.start
+        val sameRange = offsetStart == 0 && offsetEnd == segment.text.length
+        if (sameRange && segment.analysisId == analysisId) return segment
+        return segment.copy(
+            id = SpeechIdentity.segmentId(
+                analysisId = analysisId,
+                paragraphIndex = segment.paragraphIndex,
+                start = newStart,
+                end = newEnd,
+            ),
+            analysisId = analysisId,
+            start = newStart,
+            end = newEnd,
+            chapterPosition = segment.chapterPosition + offsetStart,
+            text = segment.text.substring(offsetStart, offsetEnd),
         )
     }
 
@@ -120,9 +350,11 @@ class RefineSpeechWithAiUseCase(
         preset: AiTaskPresetConfig,
         reasoningLevel: AiReasoningLevel,
         now: Long,
+        queuedSegmentIds: Set<String>,
     ): List<ChapterSpeechSegment> {
         val candidates = analysisResult.segments.filter { segment ->
-            !segment.userLocked && segment.source != SpeechResolutionSource.Ai && (
+            segment.id !in queuedSegmentIds &&
+                !segment.userLocked && segment.source != SpeechResolutionSource.Ai && (
                 segment.confidence < HYBRID_CONFIDENCE_THRESHOLD ||
                     segment.characterId == null && segment.roleType in setOf(
                         SpeechRoleType.Character,
@@ -133,6 +365,7 @@ class RefineSpeechWithAiUseCase(
         if (candidates.isEmpty()) return analysisResult.segments
         val updates = linkedMapOf<String, AiSegmentDecision>()
         candidates.chunkByTextLength(MAX_CHUNK_CHARS) { it.text }.forEach { chunk ->
+            val chunkIds = chunk.map(ChapterSpeechSegment::id).toSet()
             val payload = mapOf(
                 "characters" to profiles.map { it.toPromptMap() },
                 "segments" to chunk.map { segment ->
@@ -146,42 +379,42 @@ class RefineSpeechWithAiUseCase(
                     )
                 },
             )
+            // 单条级容错：某一条 AI 输出非法（未知 segmentId/characterId、坏 JSON 项）只丢这一条，
+            // 其余照常应用、缺的保持规则结果，绝不整章报废。
             parseSegmentDecisions(
                 generate(preset, SpeechAnalysisMode.RuleWithAi, payload, reasoningLevel)
-            )
-                .forEach { decision ->
-                    require(decision.segmentId in chunk.map(ChapterSpeechSegment::id)) {
-                        "AI returned an unknown segmentId: ${decision.segmentId}"
-                    }
-                    require(updates.put(decision.segmentId, decision) == null) {
-                        "AI returned duplicate segmentId: ${decision.segmentId}"
-                    }
-                    require(decision.characterId == null || profiles.any { it.id == decision.characterId }) {
-                        "AI returned an unknown characterId: ${decision.characterId}"
-                    }
+            ).forEach { decision ->
+                if (decision.segmentId !in chunkIds) return@forEach
+                if (decision.characterId != null && profiles.none { it.id == decision.characterId }) {
+                    return@forEach
                 }
-            require(updates.keys.containsAll(chunk.map(ChapterSpeechSegment::id))) {
-                "AI did not return every requested segment"
+                updates[decision.segmentId] = decision
             }
         }
+        // 混合模式全部 AI 项均无效：显式失败/降级，不静默当成功
+        if (updates.isEmpty()) error("AI 未返回有效分析结果")
         val profilesById = profiles.associateBy(BookCharacterProfile::id)
         return analysisResult.segments.map { segment ->
-            if (segment !in candidates) return@map segment
-            val decision = updates[segment.id]
-            val roleType = decision?.roleType ?: segment.roleType
-            val character = decision?.characterId?.let(profilesById::get)
+            if (segment.id !in updates) return@map segment
+            val decision = updates.getValue(segment.id)
+            val roleType = decision.roleType
+            val character = decision.characterId?.let(profilesById::get)
             segment.copy(
                 roleType = roleType,
                 characterId = if (roleType == SpeechRoleType.Narrator) null else character?.id,
                 characterName = if (roleType == SpeechRoleType.Narrator) "" else character?.name.orEmpty(),
-                emotion = decision?.emotion ?: segment.emotion,
-                confidence = decision?.confidence ?: segment.confidence,
+                emotion = decision.emotion,
+                confidence = decision.confidence,
                 source = SpeechResolutionSource.Ai,
                 updatedAt = now,
             )
         }
     }
 
+    /**
+     * 原子理解模式：逐组容错。单组非法（未知 atomId / 跨段 / 重复 / 未知 characterId / 坏 roleType）
+     * 只丢该组并回退覆盖到的规则片段，不整章抛错；全部组都无效才显式失败。
+     */
     private suspend fun understandAtoms(
         analysisResult: ChapterSpeechAnalysisResult,
         paragraphs: List<CanonicalSpeechParagraph>,
@@ -193,7 +426,9 @@ class RefineSpeechWithAiUseCase(
         val atoms = paragraphs.flatMap(AiSpeechAtomizer::atomize)
         if (atoms.isEmpty()) return analysisResult.segments
         val profilesById = profiles.associateBy(BookCharacterProfile::id)
+        val paragraphsByIndex = paragraphs.associateBy { it.index }
         val result = mutableListOf<ChapterSpeechSegment>()
+        var anyValidGroup = false
         atoms.chunkByTextLength(MAX_CHUNK_CHARS) { it.text }.forEach { chunk ->
             val payload = mapOf(
                 "characters" to profiles.map { it.toPromptMap() },
@@ -201,21 +436,38 @@ class RefineSpeechWithAiUseCase(
                     mapOf("atomId" to atom.id, "text" to atom.text)
                 },
             )
-            val groups =
-                parseAtomGroups(generate(preset, SpeechAnalysisMode.AiUnderstanding, payload, reasoningLevel))
-            validateCoverage(chunk, groups)
-            require(groups.all { group ->
-                group.characterId == null || profilesById.containsKey(group.characterId)
-            }) { "AI returned an unknown characterId" }
-            val atomsById = chunk.associateBy(AiSpeechAtom::id)
-            groups.forEach { group ->
-                val groupedAtoms = group.atomIds.map(atomsById::getValue)
-                require(groupedAtoms.map(AiSpeechAtom::paragraphIndex).distinct().size == 1) {
-                    "AI cannot merge atoms across paragraphs"
-                }
-                val first = groupedAtoms.first()
-                val last = groupedAtoms.last()
-                val paragraph = paragraphs.first { it.index == first.paragraphIndex }
+            val rawGroups = parseAtomGroups(
+                generate(preset, SpeechAnalysisMode.AiUnderstanding, payload, reasoningLevel)
+            )
+            val atomsById = chunk.associateBy { it.id }
+            val chunkOrder = chunk.mapIndexed { index, atom -> atom.id to index }.toMap()
+            val covered = HashSet<String>()
+            for (group in rawGroups) {
+                val grouped = runCatching {
+                    if (group.atomIds.isEmpty()) error("empty atomIds")
+                    // 严格连续相邻：拒绝 [A, C] 这类跳号跨度，避免拼出 A+B+C 后又补 B 重读
+                    val indices = group.atomIds.map { id ->
+                        chunkOrder[id] ?: error("unknown atomId")
+                    }
+                    if (indices.zipWithNext().any { (a, b) -> b != a + 1 }) {
+                        error("atoms not contiguous")
+                    }
+                    val list = indices.map { chunk[it] }
+                    if (list.map { it.paragraphIndex }.distinct().size != 1) {
+                        error("atoms cross paragraphs")
+                    }
+                    if (list.zipWithNext().any { (a, b) -> a.end > b.start }) error("atoms out of order")
+                    if (group.atomIds.any { it in covered }) error("duplicate atom")
+                    if (group.characterId != null && !profilesById.containsKey(group.characterId)) {
+                        error("unknown characterId")
+                    }
+                    list
+                }.getOrNull() ?: continue
+                group.atomIds.forEach { covered += it }
+                anyValidGroup = true
+                val first = grouped.first()
+                val last = grouped.last()
+                val paragraph = paragraphsByIndex.getValue(first.paragraphIndex)
                 val character = group.characterId?.let(profilesById::get)
                 result += ChapterSpeechSegment(
                     id = SpeechIdentity.segmentId(
@@ -242,8 +494,134 @@ class RefineSpeechWithAiUseCase(
                     updatedAt = now,
                 )
             }
+            val uncovered = chunk.filter { it.id !in covered }
+            if (uncovered.isNotEmpty()) {
+                result += fallbackRuleSegments(
+                    uncovered, paragraphsByIndex, analysisResult, now,
+                )
+            }
         }
-        return result.sortedWith(compareBy(ChapterSpeechSegment::paragraphIndex, ChapterSpeechSegment::start))
+        if (!anyValidGroup) {
+            val singleAtomSplit = atoms.size == 1 &&
+                analysisResult.segments.count {
+                    it.paragraphIndex == atoms.single().paragraphIndex
+                } > 1
+            if (!singleAtomSplit) error("AI 未返回有效原子分析结果")
+        }
+        val sorted = result.sortedWith(
+            compareBy(ChapterSpeechSegment::paragraphIndex, ChapterSpeechSegment::start),
+        )
+        validateAtomicCoverage(sorted, paragraphs)
+        return sorted
+    }
+
+    /** 最终输出前硬校验：全文逐段连续覆盖、无重叠、无重读。 */
+    private fun validateAtomicCoverage(
+        segments: List<ChapterSpeechSegment>,
+        paragraphs: List<CanonicalSpeechParagraph>,
+    ) {
+        val byParagraph = segments.groupBy { it.paragraphIndex }
+        for (paragraph in paragraphs) {
+            if (paragraph.text.isEmpty()) continue
+            val list = byParagraph[paragraph.index].orEmpty()
+                .sortedBy { it.start }
+            require(list.isNotEmpty()) {
+                "Atomic speech segments miss paragraph ${paragraph.index}"
+            }
+            var cursor = 0
+            for (segment in list) {
+                require(segment.start == cursor) {
+                    "Atomic speech segments overlap or gap at paragraph ${paragraph.index}: " +
+                        "expected start $cursor but was ${segment.start}"
+                }
+                require(segment.end > segment.start) {
+                    "Atomic speech segment is empty at paragraph ${paragraph.index}"
+                }
+                cursor = segment.end
+            }
+            require(cursor == paragraph.text.length) {
+                "Atomic speech segments do not cover paragraph ${paragraph.index}: " +
+                    "$cursor/${paragraph.text.length}"
+            }
+        }
+    }
+
+    /**
+     * 原子理解漏组回退：按每个未覆盖原子所属的**原规则段边界**逐段补齐，
+     * 连续漏组跨不同规则段时各自保留自己的角色/属性，绝不整段沿用首个规则角色。
+     */
+    private fun fallbackRuleSegments(
+        atoms: List<AiSpeechAtom>,
+        paragraphsByIndex: Map<Int, CanonicalSpeechParagraph>,
+        analysisResult: ChapterSpeechAnalysisResult,
+        now: Long,
+    ): List<ChapterSpeechSegment> {
+        val ruleSegments = analysisResult.segments
+        val result = ArrayList<ChapterSpeechSegment>()
+        atoms.groupBy { it.paragraphIndex }.forEach { (paragraphIndex, list) ->
+            val paragraph = paragraphsByIndex[paragraphIndex] ?: return@forEach
+            val paragraphRules = ruleSegments
+                .filter { it.paragraphIndex == paragraphIndex }
+                .sortedBy { it.start }
+            val sorted = list.sortedBy { it.start }
+            // 按未覆盖原子区间与原规则段区间的交集切分/投影：原子可能横跨规则切开的
+            // 旁白+对白边界（例如 "张三说：好。" 单原子），每段交集保留各自原规则属性，
+            // 再合并相邻且归属同一规则段的交集，严格无重叠、无缺口、不丢字。
+            val pieces = ArrayList<Triple<Int, Int, ChapterSpeechSegment?>>()
+            for (atom in sorted) {
+                val overlaps = paragraphRules.filter {
+                    it.start < atom.end && it.end > atom.start
+                }
+                if (overlaps.isEmpty()) {
+                    pieces += Triple(atom.start, atom.end, null)
+                } else {
+                    overlaps.forEach { rule ->
+                        val start = maxOf(atom.start, rule.start)
+                        val end = minOf(atom.end, rule.end)
+                        if (start < end) pieces += Triple(start, end, rule)
+                    }
+                }
+            }
+            val mergedPieces = ArrayList<Triple<Int, Int, ChapterSpeechSegment?>>()
+            for (piece in pieces.sortedWith(compareBy({ it.first }, { it.second }))) {
+                val last = mergedPieces.lastOrNull()
+                if (last != null && last.second == piece.first &&
+                    last.third?.id == piece.third?.id
+                ) {
+                    mergedPieces[mergedPieces.lastIndex] =
+                        Triple(last.first, piece.second, last.third)
+                } else if (last == null || last.second <= piece.first) {
+                    mergedPieces += piece
+                }
+            }
+            for ((start, end, rule) in mergedPieces) {
+                result += ChapterSpeechSegment(
+                    id = SpeechIdentity.segmentId(
+                        analysisId = analysisResult.analysis.id,
+                        paragraphIndex = paragraphIndex,
+                        start = start,
+                        end = end,
+                    ),
+                    analysisId = analysisResult.analysis.id,
+                    bookUrl = analysisResult.analysis.bookUrl,
+                    chapterIndex = analysisResult.analysis.chapterIndex,
+                    paragraphIndex = paragraphIndex,
+                    start = start,
+                    end = end,
+                    chapterPosition = paragraph.chapterPosition + start,
+                    text = paragraph.text.substring(start, end),
+                    roleType = rule?.roleType ?: SpeechRoleType.Unknown,
+                    characterId = rule?.characterId,
+                    characterName = rule?.characterName.orEmpty(),
+                    emotion = rule?.emotion.orEmpty(),
+                    confidence = rule?.confidence ?: 0.5f,
+                    source = SpeechResolutionSource.Rule,
+                    createdAt = rule?.createdAt ?: now,
+                    updatedAt = now,
+                )
+            }
+        }
+        return result
     }
 
     private suspend fun generate(
@@ -294,40 +672,49 @@ class RefineSpeechWithAiUseCase(
     }
 
     private fun parseSegmentDecisions(text: String): List<AiSegmentDecision> =
-        parseRoot(text).getAsJsonArray("segments").map { element ->
-            val item = element.asJsonObject
-            AiSegmentDecision(
-                segmentId = item.requiredString("segmentId"),
-                roleType = item.roleType(),
-                characterId = item.optionalString("characterId"),
-                emotion = item.emotion(),
-                confidence = item.confidence(),
-            )
-        }
+        parseRoot(text).get("segments")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { element ->
+            // 单条解析失败只丢这一条，不整章报废
+            runCatching {
+                val item = element.asJsonObject
+                AiSegmentDecision(
+                    segmentId = item.requiredString("segmentId"),
+                    roleType = item.roleType(),
+                    characterId = item.optionalString("characterId"),
+                    emotion = item.emotion(),
+                    confidence = item.confidence(),
+                )
+            }.getOrNull()
+        }.orEmpty()
 
     private fun parseAtomGroups(text: String): List<AiAtomGroup> =
-        parseRoot(text).getAsJsonArray("segments").map { element ->
-            val item = element.asJsonObject
-            AiAtomGroup(
-                atomIds = item.getAsJsonArray("atomIds").map { it.asString },
-                roleType = item.roleType(),
-                characterId = item.optionalString("characterId"),
-                emotion = item.emotion(),
-                confidence = item.confidence(),
-            )
-        }
+        parseRoot(text).get("segments")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { element ->
+            runCatching {
+                val item = element.asJsonObject
+                val ids = item.get("atomIds")?.takeIf { it.isJsonArray }?.asJsonArray
+                    ?.map { atom -> atom.asString } ?: error("missing atomIds")
+                AiAtomGroup(
+                    atomIds = ids,
+                    roleType = item.roleType(),
+                    characterId = item.optionalString("characterId"),
+                    emotion = item.emotion(),
+                    confidence = item.confidence(),
+                )
+            }.getOrNull()
+        }.orEmpty()
 
     private fun parseRoot(text: String): JsonObject {
         val start = text.indexOf('{')
         val end = text.lastIndexOf('}')
-        require(start >= 0 && end > start) { "AI returned invalid JSON" }
-        return JsonParser.parseString(text.substring(start, end + 1)).asJsonObject
+        require(start >= 0 && end > start) { "AI response is not a JSON object" }
+        val parsed = JsonParser.parseString(text.substring(start, end + 1))
+        require(parsed.isJsonObject) { "AI response root is not a JSON object" }
+        return parsed.asJsonObject
     }
 
     private fun JsonObject.roleType(): SpeechRoleType {
         val value = requiredString("roleType")
         require(value in SpeechRoleType.entries.map(SpeechRoleType::storageValue)) {
-            "AI returned invalid roleType: $value"
+            "AI response has invalid roleType: $value"
         }
         return SpeechRoleType.fromStorage(value)
     }
@@ -343,14 +730,6 @@ class RefineSpeechWithAiUseCase(
 
     private fun JsonObject.optionalString(name: String): String? =
         get(name)?.takeUnless { it.isJsonNull }?.asString
-
-    private fun validateCoverage(atoms: List<AiSpeechAtom>, groups: List<AiAtomGroup>) {
-        require(groups.isNotEmpty()) { "AI returned no speech groups" }
-        val returned = groups.flatMap(AiAtomGroup::atomIds)
-        require(returned == atoms.map(AiSpeechAtom::id)) {
-            "AI atom coverage is incomplete, duplicated, or out of order"
-        }
-    }
 
     private fun BookCharacterProfile.toPromptMap(): Map<String, Any?> = mapOf(
         "characterId" to id,
@@ -401,7 +780,7 @@ class RefineSpeechWithAiUseCase(
     )
 
     companion object {
-        const val VERSION = "ai-speech-analysis-v1"
+        const val VERSION = "ai-speech-analysis-v2"
         private const val MAX_CHUNK_CHARS = 6_000
         private const val HYBRID_CONFIDENCE_THRESHOLD = 0.75f
         private const val DEFAULT_PROMPT =

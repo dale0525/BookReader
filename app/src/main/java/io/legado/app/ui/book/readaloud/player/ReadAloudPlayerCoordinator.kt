@@ -12,6 +12,7 @@ import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
+import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudSessionStatus
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -149,7 +150,8 @@ class ReadAloudPlayerCoordinator(
         bookWithChapters,
         readAloudSettingsGateway.settings,
         voiceGateway.observeVoices(),
-    ) { session, (book, chapters, bindings), settings, voicesList ->
+        ReadAloud.bookSession.degradeState,
+    ) { session, (book, chapters, bindings), settings, voicesList, degrade ->
         val playback = session.playback
         val currentEngine = (ReadAloud.bookSession.book ?: ReadBook.book)?.getTtsEngine()
             ?: settings.ttsEngine
@@ -181,6 +183,7 @@ class ReadAloudPlayerCoordinator(
             },
             finishCurrentChapterAfterTimer = settings.finishCurrentChapterAfterTimer,
             voices = voiceItems,
+            degrade = degradeToUi(degrade),
         )
     }
 
@@ -216,6 +219,7 @@ class ReadAloudPlayerCoordinator(
             finishCurrentChapterAfterTimer =
                 readAloudSettingsGateway.currentSettings.finishCurrentChapterAfterTimer,
             voices = persistentListOf(),
+            degrade = degradeToUi(ReadAloud.bookSession.degradeState.value),
         )
     }
 
@@ -470,6 +474,21 @@ class ReadAloudPlayerCoordinator(
         }.toImmutableList()
     }
 
+    private fun degradeToUi(state: ReadAloudDegradeState): ReadAloudDegradeUi =
+        ReadAloudDegradeUi(
+            hasAiDegrade = state.hasAiDegrade,
+            aiReason = if (state.hasAiDegrade) state.aiReason.storageValue else "",
+            aiDetail = state.aiDetail,
+            aiChapterIndex = state.aiChapterIndex,
+            hasVoiceFallback = state.hasVoiceFallback,
+            voiceFallbackNames = state.voiceFallbacks
+                .mapNotNull { notice ->
+                    notice.fallbackName.takeIf { it.isNotBlank() } ?: notice.characterId
+                }
+                .distinct()
+                .toImmutableList(),
+        )
+
     private fun engineTypeLabel(engineType: String): String = when (engineType) {
         ReadAloudVoice.ENGINE_SYSTEM -> application.getString(R.string.system_tts)
         ReadAloudVoice.ENGINE_HTTP -> "HTTP TTS"
@@ -545,6 +564,7 @@ data class ReadAloudPlayerSourceState(
     val timerChapters: Int,
     val finishCurrentChapterAfterTimer: Boolean,
     val voices: ImmutableList<ReadAloudVoiceItemUi> = persistentListOf(),
+    val degrade: ReadAloudDegradeUi = ReadAloudDegradeUi(),
 )
 
 /** 语速调节范围，与经典朗读控制（ReadAloudScreen 的 valueRange = 0f..80f）保持一致。 */

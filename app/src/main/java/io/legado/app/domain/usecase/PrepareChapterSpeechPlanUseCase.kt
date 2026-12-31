@@ -3,9 +3,14 @@ package io.legado.app.domain.usecase
 import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.ContentSplitPolicy
+import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
+import io.legado.app.domain.model.readaloud.SpeechAiDegradeReason
 import io.legado.app.domain.model.readaloud.SpeechAnalysisMode
+import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.help.readaloud.segment.RuleBasedSpeechSegmenter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 
 /**
  * Builds the persisted speech plan used by a read-aloud session.
@@ -30,20 +35,38 @@ class PrepareChapterSpeechPlanUseCase(
         analysisReasoningLevel: AiReasoningLevel = AiReasoningLevel.OFF,
         useMultiSpeaker: Boolean = true,
         policy: ContentSplitPolicy,
+        /** 情绪语气演绎开关；关闭时只在计划产出边界投影为中性，不污染缓存。 */
+        enableSpeechEmotion: Boolean = true,
+        /** 已进入合成队列的片段不能被 AI 精修覆盖。 */
+        queuedSegmentIds: Set<String> = emptySet(),
+        /** 实时队列快照提供器（生产链路由播放服务注入，不永远传空集）。 */
+        queuedSegmentIdsProvider: (() -> Set<String>)? = null,
+        /** AI 降级/恢复状态回传：未配置/失败/超时显式上报；成功时上报 None 清除错误态。 */
+        onDegrade: (ReadAloudDegradeState) -> Unit = {},
+        /** 角色绑定音色不可用、按固定降级链回退时的只读通知。 */
+        onVoiceFallback: (ReadAloudDegradeState.VoiceFallbackNotice) -> Unit = {},
     ): List<SpeechPlanItem> {
         if (paragraphs.isEmpty()) return emptyList()
         val requestedMode = analysisMode
         val ruleVersion = ruleResolverVersion(policy)
+        var resolverError: Throwable? = null
         val resolverVersion = if (requestedMode == SpeechAnalysisMode.Rule) {
             ruleVersion
         } else {
             runCatching { refineSpeechWithAi.resolverVersion(bookUrl, requestedMode, policy) }
-                .getOrDefault(ruleVersion)
+                .getOrElse { error ->
+                    resolverError = error
+                    ruleVersion
+                }
         }
         val effectiveMode = if (isRuleResolverVersion(resolverVersion, policy)) {
             SpeechAnalysisMode.Rule
         } else {
             requestedMode
+        }
+        // 请求了 AI 却回落到纯规则 = 没配模型（resolverVersion 里 resolvePreset 抛错）。
+        if (requestedMode != SpeechAnalysisMode.Rule && effectiveMode == SpeechAnalysisMode.Rule) {
+            reportDegrade(onDegrade, degradeReasonFor(resolverError), chapterIndex)
         }
         val analysis = analyzeChapterSpeech(
             bookUrl = bookUrl,
@@ -59,23 +82,118 @@ class PrepareChapterSpeechPlanUseCase(
         val resolved = if (effectiveMode == SpeechAnalysisMode.Rule) {
             locallyResolved
         } else {
-            runCatching {
-                refineSpeechWithAi(
+            try {
+                val refined = refineSpeechWithAi(
                     analysisResult = locallyResolved,
                     paragraphs = paragraphs,
                     mode = effectiveMode,
                     reasoningLevel = analysisReasoningLevel,
                     policy = policy,
+                    enableSpeechEmotion = true,
+                    queuedSegmentIds = queuedSegmentIds,
+                    queuedSegmentIdsProvider = queuedSegmentIdsProvider,
                 )
-            }.getOrDefault(locallyResolved)
+                // AI 精修成功：清除上一次的 AI 降级错误状态
+                onDegrade(
+                    ReadAloudDegradeState(
+                        aiReason = SpeechAiDegradeReason.None,
+                        aiChapterIndex = chapterIndex,
+                    )
+                )
+                refined
+            } catch (error: TimeoutCancellationException) {
+                // 超时必须先于一般 CancellationException 处理：记录 Timeout 并回落规则计划
+                reportDegrade(onDegrade, SpeechAiDegradeReason.Timeout, chapterIndex)
+                locallyResolved
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                // AI 调用失败：显式降级为纯规则结果，并回传脱敏原因，绝不让用户以为 AI 生效了。
+                reportDegrade(onDegrade, degradeReasonFor(error), chapterIndex)
+                locallyResolved
+            }
+        }
+        // 统一返回/计划产出边界按开关投影情绪：false 时不把 neutral 写回缓存，重开 true 立即恢复
+        val projectedSegments = if (enableSpeechEmotion) {
+            resolved.segments
+        } else {
+            resolved.segments.map { it.copy(emotion = SpeechEmotion.Neutral.storageValue) }
         }
         return buildSpeechPlan(
             bookUrl = bookUrl,
-            segments = resolved.segments,
+            segments = projectedSegments,
             preferredDefaultVoiceId = preferredDefaultVoiceId,
             characterPerformances = resolved.characterPerformances.associateBy { it.characterId },
             useMultiSpeaker = useMultiSpeaker,
+            onVoiceFallback = onVoiceFallback,
         )
+    }
+
+    /**
+     * 后台预分析下一章：只把分析缓存与 AI 精修结果写到库里，不构建播放计划、不阻塞当前章首播。
+     * 调用方负责异步、限流、去重与切书/切章/停止时取消。
+     */
+    suspend fun preAnalyzeChapter(
+        bookUrl: String,
+        chapterIndex: Int,
+        paragraphs: List<CanonicalSpeechParagraph>,
+        analysisMode: SpeechAnalysisMode = SpeechAnalysisMode.Rule,
+        analysisReasoningLevel: AiReasoningLevel = AiReasoningLevel.OFF,
+        policy: ContentSplitPolicy,
+        enableSpeechEmotion: Boolean = true,
+    ) {
+        if (paragraphs.isEmpty() || analysisMode == SpeechAnalysisMode.Rule) return
+        val resolverVersion = refineSpeechWithAi.resolverVersion(bookUrl, analysisMode, policy)
+        val analysis = analyzeChapterSpeech(
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+            paragraphs = paragraphs,
+            resolverVersion = resolverVersion,
+            policy = policy,
+        )
+        val locallyResolved = resolveLocalSpeakers(
+            analysisResult = analysis,
+            paragraphs = paragraphs,
+        )
+        refineSpeechWithAi(
+            analysisResult = locallyResolved,
+            paragraphs = paragraphs,
+            mode = analysisMode,
+            reasoningLevel = analysisReasoningLevel,
+            policy = policy,
+            enableSpeechEmotion = enableSpeechEmotion,
+        )
+    }
+
+    private fun reportDegrade(
+        onDegrade: (ReadAloudDegradeState) -> Unit,
+        reason: SpeechAiDegradeReason,
+        chapterIndex: Int,
+    ) {
+        onDegrade(
+            ReadAloudDegradeState(
+                aiReason = reason,
+                aiDetail = degradeDetail(reason),
+                aiChapterIndex = chapterIndex,
+            )
+        )
+    }
+
+    private fun degradeReasonFor(error: Throwable?): SpeechAiDegradeReason = when {
+        error == null -> SpeechAiDegradeReason.NotConfigured
+        error is TimeoutCancellationException -> SpeechAiDegradeReason.Timeout
+        error.message.orEmpty().contains("No AI model", ignoreCase = true) ->
+            SpeechAiDegradeReason.NotConfigured
+
+        else -> SpeechAiDegradeReason.Failed
+    }
+
+    /** 脱敏固定白名单短描述：绝不透传原始异常 message（防回显 API Key 或正文）。 */
+    private fun degradeDetail(reason: SpeechAiDegradeReason): String = when (reason) {
+        SpeechAiDegradeReason.None -> ""
+        SpeechAiDegradeReason.NotConfigured -> "未配置 AI 分析模型，已使用基础规则"
+        SpeechAiDegradeReason.Timeout -> "AI 分析超时，已使用基础规则"
+        SpeechAiDegradeReason.Failed -> "AI 分析暂不可用，已使用基础规则"
     }
 }
 

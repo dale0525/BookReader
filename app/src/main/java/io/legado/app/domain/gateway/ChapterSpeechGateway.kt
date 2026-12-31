@@ -16,6 +16,36 @@ interface ChapterSpeechGateway {
         analysis: ChapterSpeechAnalysis,
         segments: List<ChapterSpeechSegment>,
     )
+
+    /**
+     * 原子合并保存（跨 resolverVersion）：
+     * 事务内读取当前分析最新片段与 [relatedResolverVersions] 对应分析片段，交给 [merge]
+     * 按正文范围保留锁/队列后，再整表替换并返回事务内最终合并结果。
+     */
+    suspend fun saveAnalysisMerged(
+        analysis: ChapterSpeechAnalysis,
+        segments: List<ChapterSpeechSegment>,
+        relatedResolverVersions: List<String>,
+        merge: (
+            latest: List<ChapterSpeechSegment>,
+            related: List<ChapterSpeechSegment>,
+            incoming: List<ChapterSpeechSegment>,
+        ) -> List<ChapterSpeechSegment>,
+    ): List<ChapterSpeechSegment> {
+        val latest = getSegments(analysis.id)
+        val related = relatedResolverVersions
+            .distinct()
+            .filter { it != analysis.resolverVersion }
+            .flatMap { version ->
+                getAnalysis(analysis.bookUrl, analysis.chapterIndex, analysis.contentHash, version)
+                    ?.let { getSegments(it.id) }
+                    .orEmpty()
+            }
+        val merged = merge(latest, related, segments)
+        saveAnalysis(analysis, merged)
+        return merged
+    }
+
     suspend fun getSegments(analysisId: String): List<ChapterSpeechSegment>
     suspend fun replaceSegments(analysisId: String, segments: List<ChapterSpeechSegment>)
     suspend fun deleteChapter(bookUrl: String, chapterIndex: Int)

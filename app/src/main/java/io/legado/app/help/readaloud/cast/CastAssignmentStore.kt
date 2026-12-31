@@ -3,8 +3,11 @@ package io.legado.app.help.readaloud.cast
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookCharacterProfile
+import io.legado.app.data.entities.BookVoiceBindingEntity
 import io.legado.app.data.entities.CastCharacter
 import io.legado.app.data.entities.ChapterRoleAssignment
+import androidx.room.withTransaction
+import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.VoicePool
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -40,6 +43,80 @@ object CastAssignmentStore {
                     ?.let { row.quoteOrdinal to it }
             }
             .toMap()
+    }
+
+    /**
+     * 老用户升级：把 `cast_characters.voiceId`（兼容镜像）一次性无损回填到 `book_voice_bindings`
+     *（唯一发音权威）。
+     *
+     * 规则：
+     * - 只在对应角色绑定**首次缺失**时补，已有绑定（无论是否锁定）一律不动——
+     *   绝不覆盖 `locked = true` 的手动锁定；
+     * - 别名归并到主名：命中的是别名时，绑定主体落在档案 id（canonical）上，而不是再造一个同名主体；
+     * - 不删旧表、不动 `read_aloud_voices` 的 `traitsJson` / `revision`。
+     */
+    suspend fun backfillVoiceBindings(bookUrl: String) {
+        if (bookUrl.isBlank()) return
+        val characters = appDb.castCharacterDao.getByBook(bookUrl)
+        if (characters.isEmpty()) return
+        val profiles = appDb.bookKnowledgeDao.getCharacterProfiles(bookUrl, 500)
+        val existingBindings = appDb.readAloudVoiceDao.getBindings(bookUrl)
+            .filter { it.subjectType == BookVoiceBinding.SUBJECT_CHARACTER }
+            .associateBy { it.subjectId }
+            .toMutableMap()
+        // 预建索引、别名只解析一次，避免每个角色重复解析 JSON 与线性扫档案
+        val active = profiles.filter {
+            it.status == BookCharacterProfile.STATUS_ACTIVE && it.name.isNotBlank()
+        }
+        val byId = active.groupBy { it.id }
+        val byName = active.groupBy { it.name }
+        val byAlias = HashMap<String, MutableList<BookCharacterProfile>>()
+        for (profile in active) {
+            CastVoicePicker.parseTags(profile.aliasesJson).forEach { alias ->
+                byAlias.getOrPut(alias) { ArrayList() }.add(profile)
+            }
+        }
+        val now = System.currentTimeMillis()
+        val pending = ArrayList<BookVoiceBindingEntity>()
+        for (character in characters) {
+            val voiceId = character.voiceId
+            if (voiceId.isBlank()) continue
+            // 归一化到唯一主档 canonical ID：精确 id/主名 → 唯一别名命中；
+            // 歧义（多个别名/同名档案命中）跳过不广播、不猜测。
+            val byIdMatches = byId[character.id].orEmpty()
+            val exact = if (byIdMatches.isNotEmpty()) byIdMatches else byName[character.name].orEmpty()
+            if (exact.size > 1) continue
+            val aliasMatches = if (exact.isEmpty()) byAlias[character.name].orEmpty() else emptyList()
+            if (exact.isEmpty() && aliasMatches.size > 1) continue
+            val subjectId = exact.singleOrNull()?.id
+                ?: aliasMatches.singleOrNull()?.id
+                ?: character.id
+            // 已有绑定（无论是否 locked）一律不覆盖；同一 canonical 只补一次。
+            if (existingBindings.containsKey(subjectId)) continue
+            if (existingBindings.containsKey(character.id) && subjectId != character.id) continue
+            val binding = BookVoiceBindingEntity(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+                subjectId = subjectId,
+                voiceId = voiceId,
+                locked = false,
+                source = BookVoiceBinding.SOURCE_IMPORT,
+                createdAt = now,
+                updatedAt = now,
+            )
+            pending += binding
+            existingBindings[subjectId] = binding
+        }
+        if (pending.isEmpty()) return
+        appDb.withTransaction {
+            pending.forEach { binding ->
+                val current = appDb.readAloudVoiceDao.getBinding(
+                    bookUrl, binding.subjectType, binding.subjectId,
+                )
+                // 事务内再确认一次：并发写过的绑定（尤其 locked=true）绝不覆盖
+                if (current == null) appDb.readAloudVoiceDao.upsertBinding(binding)
+            }
+        }
     }
 
     /** 候选角色（弹层「角色名」下拉项，带已保存状态用于选中即回填池与音色）。 */
@@ -132,6 +209,9 @@ object CastAssignmentStore {
             }
         }
         CastProfileMirror.backfillAll(bookUrl)
+        // cast_characters.voiceId 是兼容镜像；book_voice_bindings 是唯一发音权威。
+        // 老用户升级时首次缺失对应角色绑定，就把旧表里的音色一次性无损回填过去。
+        backfillVoiceBindings(bookUrl)
         if (renamed) {
             // 胶囊上写的就是这个名字：正在读的这章要重取，否则旧名字一直挂着
             BookCastStore.reloadReaderChapter(bookUrl)
@@ -234,19 +314,22 @@ object CastAssignmentStore {
         val pool = voicePoolLabel.trim().take(12)
         val target = resolveCharacter(bookUrl, selectedCharacterId, name, pool)
             ?: return CastResult.NOT_FOUND
+        val explicitVoiceId = voiceId.trim()
         val base = target.copy(
             name = name,
             poolLabel = pool,
-            voiceId = voiceId,
+            voiceId = explicitVoiceId,
             updatedAt = System.currentTimeMillis(),
         )
+        // 显式选音 = 用户明确覆盖权威绑定：先写 locked=true 再由 ensureVoice 以权威表为准镜像，
+        // 避免 ensureVoice 优先返回旧绑定、把用户刚选的音色覆盖回去。
+        if (explicitVoiceId.isNotBlank()) {
+            CastVoicePicker.bindUserVoice(base)
+        }
         // 没手动选音色时本地按池补一个（选了池就一定有声线，不用用户再点一遍）
         val updated = CastVoicePicker.ensureVoice(base)
         appDb.castCharacterDao.update(updated)
         CastProfileMirror.ensure(updated)
-        // 音色要落到 book_voice_bindings（配音页与朗读读它），本书记忆那一行要跟着改主名与池
-        // （AI 下一趟照记忆里的名字认人填池），只写 cast_characters 就成了「胶囊改了别处看不见」
-        CastVoicePicker.bindUserVoice(updated)
         CastMemoryMirror.syncCharacterRow(bookUrl, target.name, updated.name, updated.poolLabel)
         // 角色改名/换池后同步所有引用它的分配行冗余字段（全局胶囊与标记随之更新）
         appDb.chapterRoleAssignmentDao.updateForCharacter(
@@ -293,8 +376,10 @@ object CastAssignmentStore {
         if (appDb.castCharacterDao.insertIgnore(character) <= 0L) return CastResult.EXISTS
         val withVoice = CastVoicePicker.ensureVoice(character)
         CastProfileMirror.ensure(withVoice)
-        // 与 [confirm] 同理：手工挑的音色只有写进绑定才进得了配音页与朗读链路
-        CastVoicePicker.bindUserVoice(withVoice)
+        // 只有用户显式选了音色才写 locked=true；自动补声不误锁
+        if (voiceId.isNotBlank()) {
+            CastVoicePicker.bindUserVoice(withVoice)
+        }
         assign(
             bookUrl = bookUrl,
             chapterIndex = chapterIndex,

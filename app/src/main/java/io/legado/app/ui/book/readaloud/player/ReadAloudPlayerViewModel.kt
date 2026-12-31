@@ -294,6 +294,7 @@ class ReadAloudPlayerViewModel(
             finishCurrentChapterAfterTimer = source.finishCurrentChapterAfterTimer,
             bgMode = bgMode,
             voices = source.voices,
+            degrade = source.degrade,
             activeSheet = sheet,
         )
     }

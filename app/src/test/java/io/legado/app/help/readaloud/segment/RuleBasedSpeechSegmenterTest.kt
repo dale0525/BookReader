@@ -147,6 +147,99 @@ class RuleBasedSpeechSegmenterTest {
         assertCoverage(paragraphs, result)
     }
 
+    // ---- 短引号台词修复（T2）----
+
+    @Test
+    fun `short exclamation-only dialogue is character`() {
+        val paragraph = paragraph(0, "“好！”")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(listOf(SpeechRoleType.Character), result.map { it.roleType })
+        assertEquals("“好！”", result.single().text)
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `short quote after a speech verb is character`() {
+        val paragraph = paragraph(0, "张三低声道：“嗯”")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(SpeechRoleType.Character, result.last().roleType)
+        assertTrue(result.last().text.contains("嗯"))
+        assertEquals(SpeechRoleType.Narrator, result.first().roleType)
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `corner bracket short dialogue is character`() {
+        val paragraph = paragraph(0, "他摇头道：「不」")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(SpeechRoleType.Character, result.last().roleType)
+        assertTrue(result.last().text.contains("不"))
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `short quoted term embedded in narration stays narrator`() {
+        val paragraph = paragraph(0, "此物名为“青锋”，并非人名。")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(listOf(SpeechRoleType.Narrator), result.map { it.roleType })
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `quoted term in narration is not misclassified as dialogue`() {
+        val paragraph = paragraph(0, "小说里的'术语'并不参与对话。")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(listOf(SpeechRoleType.Narrator), result.map { it.roleType })
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `nearby term-reference context does not suppress explicit speech verb dialogue`() {
+        val paragraph = paragraph(0, "他看着手里的剑喊道：'滚！'")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertTrue(
+            "明确带紧邻说话动词的台词不能被「里的」压成旁白",
+            result.any { it.roleType == SpeechRoleType.Character && it.text == "'滚！'" },
+        )
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `quoted term after a speech-like verb mention stays narration`() {
+        val paragraph = paragraph(0, "他说过“青锋”这个词。")
+
+        val result = RuleBasedSpeechSegmenter.segment(listOf(paragraph))
+
+        assertEquals(listOf(SpeechRoleType.Narrator), result.map { it.roleType })
+        assertCoverage(listOf(paragraph), result)
+    }
+
+    @Test
+    fun `allow role splits false keeps short dialogue paragraph as one unit`() {
+        val paragraph = paragraph(0, "“滚！”")
+
+        val result = RuleBasedSpeechSegmenter.segment(
+            listOf(paragraph),
+            policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Paragraph),
+        )
+
+        assertEquals(listOf(SpeechRoleType.Narrator), result.map { it.roleType })
+        assertEquals(listOf(paragraph.text), result.map { it.text })
+        assertCoverage(listOf(paragraph), result)
+    }
+
     private fun paragraph(index: Int, text: String, chapterPosition: Int = 0) =
         CanonicalSpeechParagraph(index, text, chapterPosition)
 

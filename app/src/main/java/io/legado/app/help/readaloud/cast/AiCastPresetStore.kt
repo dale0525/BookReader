@@ -493,21 +493,58 @@ object AiCastPresetStore {
         reconcilePools: Boolean = true,
         fromAi: Boolean = false,
     ) = memoryMutex.withLock {
-        val trimmed = text.trim().take(4000)
-        val memory = if (reconcilePools) {
-            CastMemoryMirror.reconcilePoolsWithCast(bookUrl, trimmed)
-        } else {
-            trimmed
-        }
-        val ledger = identityOwnership(bookUrl)
+        val prepared = prepareMemoryWrite(bookUrl, text, reconcilePools, fromAi)
         val nextLedger = appDb.withTransaction {
-            appDb.bookCastMemoryDao.upsert(
-                BookCastMemory(bookUrl = bookUrl, memory = memory),
-            )
-            CastMemoryMirror.applyMemoryToProfiles(bookUrl, memory, ledger, fromAi)
+            applyMemoryWriteInTransaction(prepared)
         }
         saveIdentityOwnership(bookUrl, nextLedger)
     }
+
+    /** 记忆写入准备（只在已持 [memoryMutex] 时调用；不触碰 Room，可由外部统一放进单事务）。 */
+    internal fun prepareMemoryWrite(
+        bookUrl: String,
+        text: String,
+        reconcilePools: Boolean = true,
+        fromAi: Boolean = false,
+    ): PreparedMemoryWrite = PreparedMemoryWrite(
+        bookUrl = bookUrl,
+        trimmedText = text.trim().take(4000),
+        reconcilePools = reconcilePools,
+        fromAi = fromAi,
+        ledger = identityOwnership(bookUrl),
+    )
+
+    /**
+     * 必须在已持有 [memoryMutex] 且调用方已开启 Room 事务时调用：
+     * 在同一事务里写记忆表并回写档案，返回待事务成功后保存的账本。
+     * 若记忆表/档案写入失败或取消，由外层事务整体回滚且不会提前写偏好。
+     */
+    internal suspend fun applyMemoryWriteInTransaction(
+        prepared: PreparedMemoryWrite,
+    ): Map<String, CastMemoryMirror.IdentityOwnership> {
+        val memory = if (prepared.reconcilePools) {
+            CastMemoryMirror.reconcilePoolsWithCast(prepared.bookUrl, prepared.trimmedText)
+        } else {
+            prepared.trimmedText
+        }
+        appDb.bookCastMemoryDao.upsert(
+            BookCastMemory(bookUrl = prepared.bookUrl, memory = memory),
+        )
+        return CastMemoryMirror.applyMemoryToProfiles(
+            prepared.bookUrl,
+            memory,
+            prepared.ledger,
+            prepared.fromAi,
+        )
+    }
+
+    internal data class PreparedMemoryWrite(
+        val bookUrl: String,
+        val trimmedText: String,
+        val reconcilePools: Boolean,
+        val fromAi: Boolean,
+        val ledger: Map<String, CastMemoryMirror.IdentityOwnership>,
+    )
 
     /** 与记忆写入共用 [memoryMutex]；按稳定档案 id 记来源，改名不会丢掉用户编辑记录。 */
     internal fun identityOwnership(bookUrl: String): Map<String, CastMemoryMirror.IdentityOwnership> =
