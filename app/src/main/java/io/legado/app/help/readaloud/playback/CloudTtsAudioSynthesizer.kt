@@ -1,23 +1,28 @@
 package io.legado.app.help.readaloud.playback
 
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
-import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
+import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
-import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.utils.GSON
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class CloudTtsAudioSynthesizer(
+class CloudTtsAudioSynthesizer internal constructor(
     private val engineGateway: CloudTtsEngineGateway,
+    private val registry: CloudTtsProviderRegistry,
 ) {
-    private val registry = CloudTtsProviderRegistry()
+    constructor(engineGateway: CloudTtsEngineGateway) : this(
+        engineGateway,
+        CloudTtsProviderRegistry(),
+    )
 
     suspend fun fetchVoices(engineId: String): List<CloudTtsVoiceDescriptor> =
         withContext(Dispatchers.IO) {
@@ -36,7 +41,7 @@ class CloudTtsAudioSynthesizer(
         request: CloudTtsSynthesisRequest,
         output: File,
     ): Boolean = withContext(Dispatchers.IO) {
-        val audio = registry.get(engine.provider).synthesize(engine, request)
+        val audio = registry.get(engine.provider).synthesizeAsync(engine, request)
         output.parentFile?.mkdirs()
         output.writeBytes(audio.bytes)
         output.length() > 0
@@ -71,6 +76,12 @@ class CloudTtsAudioSynthesizer(
             emotionControl.style in supportedStyles -> emotionControl.style
             else -> null
         }
+        // M1：Fish 关闭全局情绪开关时，连用户保存的旧 config.style（如 [happy]）也必须零注入。
+        val resolvedStyle = if (engine.provider == CloudTtsProviderType.FishAudio && !enableSpeechEmotion) {
+            ""
+        } else {
+            mappedStyle ?: config.style
+        }
         val characterInstruction = if (config.characterPersonality != false) {
             CharacterPerformanceInstructionBuilder.build(engine.provider, characterPerformance)
         } else ""
@@ -83,13 +94,13 @@ class CloudTtsAudioSynthesizer(
             roleInstruction.takeIf(String::isNotBlank),
             emotionControl.instruction.takeIf(String::isNotBlank),
         ).joinToString(" ")
-        val audio = registry.get(engine.provider).synthesize(
+        val audio = registry.get(engine.provider).synthesizeAsync(
             engine = engine,
             request = CloudTtsSynthesisRequest(
                 text = text,
                 voiceId = voice.speakerId,
                 locale = config.locale,
-                style = mappedStyle ?: config.style,
+                style = resolvedStyle,
                 role = config.role,
                 instructions = instructions,
                 speed = config.speed,
@@ -106,26 +117,54 @@ class CloudTtsAudioSynthesizer(
 }
 
 /**
+ * Fish 供应商下，剥离方括号标签后为空/纯标点的句子应当无声跳过，而不是抛错暂停朗读。
+ * 真实服务端返回的 HTTP 400 仍由 provider 正常抛错。
+ */
+internal fun shouldSkipCloudSpeech(provider: CloudTtsProviderType?, text: String): Boolean =
+    provider == CloudTtsProviderType.FishAudio && fishSpeakableTextOrNull(text) == null
+
+/**
  * 云 TTS 音频缓存键。
  *
- * 引擎的 model / baseUrl / provider / 核心配置发生变化时，
- * [io.legado.app.data.repository.CloudTtsEngineRepository] 会联动 bump 关联音色的 revision，
- * 所以这里的 [ReadAloudVoice.revision] 已代表引擎配置身份，用 revision 即可区分模型与地址。
- * 再叠加核心 traits 哈希与全局情绪开关，保证切模型/改音色/关情绪都不会命中旧缓存。
+ * 不依赖音色 revision 单独判断：直接把实际使用的引擎 `provider` / `model` / 规范化 `baseUrl`、
+ * 非敏感核心 `options` 摘要、音色 `traits` 摘要与全局情绪开关纳入键中；即使 revision 未变
+ * （旧快照或 bump 失败）也绝不命中旧模型/旧地址缓存。revision 仍保留用于音色级变更。
  */
 internal fun cloudTtsAudioCacheSourceKey(
     voice: ReadAloudVoice,
+    engine: CloudTtsEngine?,
     emotion: String,
     enableSpeechEmotion: Boolean,
     roleType: SpeechRoleType,
     characterId: String,
     characterUpdatedAt: Long,
 ): String {
-    val traitsHash = voice.traitsJson.hashCode().toUInt().toString(16)
     val effectiveEmotion = if (enableSpeechEmotion) emotion else ""
+    val engineProvider = engine?.provider?.storageValue.orEmpty()
+    val engineModel = engine?.model?.trim().orEmpty()
+    val engineBaseUrl = normalizeCacheBaseUrl(engine?.baseUrl.orEmpty())
+    val engineOptionsDigest = sha256Hex(engine?.optionsJson.orEmpty())
+    val traitsDigest = sha256Hex(voice.traitsJson)
     return "cloud:${voice.id}:${voice.revision}:" +
-        "${CloudTtsEmotionMapper.VERSION}:$effectiveEmotion:" +
+        "provider:$engineProvider:model:$engineModel:base:$engineBaseUrl:options:$engineOptionsDigest:" +
+        "${CloudTtsEmotionMapper.VERSION}:$effectiveEmotion:emotionEnabled:$enableSpeechEmotion:" +
         "${CharacterPerformanceInstructionBuilder.VERSION}:$characterId:$characterUpdatedAt:" +
         "${CloudTtsRoleInstructionMapper.VERSION}:${roleType.storageValue}:" +
-        "traits:$traitsHash:emotion:$enableSpeechEmotion"
+        "traits:$traitsDigest"
+}
+
+/** 云合成文件与全局播放倍速无关；非云分支保持原有 `speechRate` 参与规则。 */
+internal fun speakFileKeyMaterial(sourceKey: String, speechRate: Int, content: String): String =
+    if (sourceKey.startsWith("cloud:")) {
+        "$sourceKey-|-$content"
+    } else {
+        "$sourceKey-|-$speechRate-|-$content"
+    }
+
+private fun normalizeCacheBaseUrl(baseUrl: String): String =
+    baseUrl.trim().trimEnd('/')
+
+internal fun sha256Hex(input: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
 }

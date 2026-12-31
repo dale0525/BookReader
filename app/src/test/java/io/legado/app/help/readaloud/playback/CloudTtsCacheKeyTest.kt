@@ -1,5 +1,7 @@
 package io.legado.app.help.readaloud.playback
 
+import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import org.junit.Assert.assertEquals
@@ -19,8 +21,18 @@ class CloudTtsCacheKeyTest {
         revision = 3L,
     )
 
+    private val engine = CloudTtsEngine(
+        id = "engine-1",
+        name = "Fish",
+        provider = CloudTtsProviderType.FishAudio,
+        baseUrl = "https://api.fish.audio",
+        model = "s3-pro-free",
+        optionsJson = "{}",
+    )
+
     private fun key(
         voice: ReadAloudVoice = this.voice,
+        engine: CloudTtsEngine? = this.engine,
         emotion: String = "cheerful",
         enableSpeechEmotion: Boolean = true,
         roleType: SpeechRoleType = SpeechRoleType.Unknown,
@@ -28,6 +40,7 @@ class CloudTtsCacheKeyTest {
         characterUpdatedAt: Long = 0L,
     ): String = cloudTtsAudioCacheSourceKey(
         voice = voice,
+        engine = engine,
         emotion = emotion,
         enableSpeechEmotion = enableSpeechEmotion,
         roleType = roleType,
@@ -43,18 +56,34 @@ class CloudTtsCacheKeyTest {
     }
 
     @Test
-    fun `engine config change via revision invalidates cache`() {
-        // 改模型/地址/核心配置时 CloudTtsEngineRepository 会 bump 音色 revision。
+    fun `revision and traits changes invalidate cache`() {
         assertNotEquals(key(), key(voice = voice.copy(revision = 4L)))
-        // 核心 traits 变化也要区分（音色级语速/音高/指令）。
         assertNotEquals(key(), key(voice = voice.copy(traitsJson = "{\"speed\":1.5}")))
+    }
+
+    @Test
+    fun `engine provider model base url and options feed key even when revision unchanged`() {
+        // 固定 revision，逐项变更引擎实际配置仍必须得到不同缓存键。
+        assertNotEquals(
+            key(),
+            key(engine = engine.copy(provider = CloudTtsProviderType.Mimo)),
+        )
+        assertNotEquals(key(), key(engine = engine.copy(model = "s3-pro")))
+        assertNotEquals(
+            key(),
+            key(engine = engine.copy(baseUrl = "https://proxy.example.com")),
+        )
+        assertNotEquals(key(), key(engine = engine.copy(optionsJson = "{\"k\":1}")))
+        // 尾斜杠规范化后等价，不应无故产生新键。
+        assertEquals(key(), key(engine = engine.copy(baseUrl = "https://api.fish.audio/")))
+        // 引擎快照缺失时与有快照时也不同，避免旧快照/缺快照误命中。
+        assertNotEquals(key(), key(engine = null))
     }
 
     @Test
     fun `emotion toggle and value both feed the key`() {
         assertNotEquals(key(emotion = "cheerful"), key(emotion = "sad"))
         assertNotEquals(key(enableSpeechEmotion = true), key(enableSpeechEmotion = false))
-        // 关闭情绪后，情绪值不再影响缓存键（零注入，避免同一份音频被拆成两份）。
         assertEquals(
             key(emotion = "cheerful", enableSpeechEmotion = false),
             key(emotion = "sad", enableSpeechEmotion = false),
@@ -71,9 +100,20 @@ class CloudTtsCacheKeyTest {
             key(characterId = "char-1", characterUpdatedAt = 10L),
             key(characterId = "char-1", characterUpdatedAt = 20L),
         )
+        assertNotEquals(key(characterId = "char-1"), key(characterId = "char-2"))
+    }
+
+    @Test
+    fun `cloud key excludes global speech rate while non cloud keeps legacy rule`() {
+        val cloudSource = key()
+        assertEquals(
+            speakFileKeyMaterial(cloudSource, speechRate = 5, content = "你好"),
+            speakFileKeyMaterial(cloudSource, speechRate = 40, content = "你好"),
+        )
+        val httpSource = "http:voice:3:1:tone:cheerful"
         assertNotEquals(
-            key(characterId = "char-1"),
-            key(characterId = "char-2"),
+            speakFileKeyMaterial(httpSource, speechRate = 5, content = "你好"),
+            speakFileKeyMaterial(httpSource, speechRate = 40, content = "你好"),
         )
     }
 }

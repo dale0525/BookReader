@@ -45,6 +45,8 @@ import io.legado.app.data.entities.VoiceEffectPreset
 import io.legado.app.data.repository.HttpTtsRepository
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
+import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCursor
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackQueue
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -68,10 +70,13 @@ import io.legado.app.help.readaloud.effect.VoiceEffectStore
 import io.legado.app.help.readaloud.playback.CloudTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.HttpTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.HttpTtsEmotionMapper
+import io.legado.app.help.readaloud.playback.PlaybackSpeedLimits
 import io.legado.app.help.readaloud.playback.ReadAloudAudioStore
 import io.legado.app.help.readaloud.playback.SystemTtsFileSynthesizer
 import io.legado.app.help.readaloud.playback.cloudTtsAudioCacheSourceKey
 import io.legado.app.help.readaloud.playback.httpTtsAudioCacheSourceKey
+import io.legado.app.help.readaloud.playback.shouldSkipCloudSpeech
+import io.legado.app.help.readaloud.playback.speakFileKeyMaterial
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.service.readaloud.ReadAloudBookSession
@@ -135,7 +140,7 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 对所有来源的音频 (http/系统/云端合成) 统一生效。
      */
     private val globalPlaybackSpeed: Float
-        get() = (speechRatePlay + 5) / 10f
+        get() = ((speechRatePlay + 5) / 10f).coerceIn(0.5f, PlaybackSpeedLimits.EXOPLAYER_MAX)
 
     /**
      * 源级合成语速倍率, 仅当源接口支持语速参数 ({{speakSpeed}}) 时影响返回的音频。
@@ -213,7 +218,11 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     /** 某一句应该有的播放参数：这一句的音高/语速 × 全局语速。 */
     private fun playbackParametersFor(index: Int) =
-        VoiceEffectAudio.parameters(cueEffect(index), globalPlaybackSpeed)
+        VoiceEffectAudio.parameters(
+            cueEffect(index),
+            globalPlaybackSpeed,
+            maxSpeed = PlaybackSpeedLimits.EXOPLAYER_MAX,
+        )
 
     /**
      * 换句时把这一句的音高/语速设到播放器上。
@@ -362,9 +371,12 @@ class HttpReadAloudService : BaseReadAloudService(),
     private var playErrorNo = 0
     private val downloadTaskActiveLock = Mutex()
     private val systemTtsFileSynthesizer by lazy { SystemTtsFileSynthesizer(this) }
+    private val cloudTtsEngineGateway get() = GlobalContext.get().get<CloudTtsEngineGateway>()
     private val cloudTtsAudioSynthesizer by lazy {
-        CloudTtsAudioSynthesizer(get(CloudTtsEngineGateway::class.java))
+        CloudTtsAudioSynthesizer(cloudTtsEngineGateway)
     }
+    @Volatile
+    private var cloudTtsEngineSnapshots: Map<String, CloudTtsEngine> = emptyMap()
 
     override fun onCreate() {
         super.onCreate()
@@ -377,6 +389,11 @@ class HttpReadAloudService : BaseReadAloudService(),
                 readAloudSettings = it
                 // 全局语速为播放端变速, 设置变化即时生效, 无需重新合成
                 applyCueVoiceEffect(nowSpeak)
+            }
+        }
+        lifecycleScope.launch {
+            cloudTtsEngineGateway.observeAll().collectLatest { engines ->
+                cloudTtsEngineSnapshots = engines.associateBy(CloudTtsEngine::id)
             }
         }
     }
@@ -914,8 +931,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val itemHttpTts = synthesis.httpTts
                     val fileName = synthesis.fileName
                     val speakText = synthesis.speakText
-                    if (downloaded == null && speakText.isEmpty()) {
-                        AppLog.put("阅读段落内容为空，使用无声音频代替。\n朗读文本：${synthesis.text}")
+                    if (downloaded == null &&
+                        (speakText.isEmpty() || shouldSkipCloudSpeech(cloudProviderFor(routedVoice), speakText))
+                    ) {
+                        AppLog.put("阅读段落内容为空，使用无声音频代替。")
                         createSilentSound(fileName)
                     } else if (downloaded == null && !hasSpeakFile(fileName)) {
                         withSpeakFileLock(fileName) {
@@ -1205,7 +1224,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         val sourceKey = sourceKeyForCue(routedVoice, cue, httpTts)
         val fileName = md5SpeakFileName(content, chapterTitle, sourceKey = sourceKey)
         val speakText = content.readAloudSpeechText()
-        if (speakText.isEmpty()) {
+        if (speakText.isEmpty() || shouldSkipCloudSpeech(cloudProviderFor(routedVoice), speakText)) {
             createSilentSound(fileName)
             return true
         }
@@ -1337,7 +1356,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     } else {
                         val speakText = synthesis.speakText
                         if (speakText.isEmpty()) {
-                            AppLog.put("阅读段落内容为空，使用无声音频代替。\n朗读文本：${synthesis.text}")
+                            AppLog.put("阅读段落内容为空，使用无声音频代替。")
                         }
                         val fileName = synthesis.fileName
                         val dataSourceFactory = createDataSourceFactory(
@@ -1589,7 +1608,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                             AppLog.put(msg1, e, true)
                             throw e
                         } else {
-                            AppLog.put("TTS下载音频出错，本次合成失败。\n朗读文本：$speakText")
+                            AppLog.put("TTS下载音频出错，本次合成失败。")
                             break
                         }
                     }
@@ -1609,12 +1628,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         sourceKey: String = httpTts?.url.orEmpty(),
     ): String {
         // 云合成结果与全局播放倍速无关：调倍速走本地播放器变速，不重新合成、也不应命中旧缓存。
-        val keyMaterial = if (sourceKey.startsWith("cloud:")) {
-            "$sourceKey-|-$content"
-        } else {
-            "$sourceKey-|-$speechRate-|-$content"
-        }
-        return MD5Utils.md5Encode16(chapterTitle) + "_" + MD5Utils.md5Encode16(keyMaterial)
+        return MD5Utils.md5Encode16(chapterTitle) + "_" +
+            MD5Utils.md5Encode16(speakFileKeyMaterial(sourceKey, speechRate, content))
     }
 
     private fun Long?.orZero(): Long = this ?: 0L
@@ -1720,6 +1735,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             ReadAloudVoice.ENGINE_CLOUD ->
                 cloudTtsAudioCacheSourceKey(
                     voice = routedVoice,
+                    engine = cloudEngineForCache(routedVoice.engineId),
                     emotion = cueEmotion,
                     enableSpeechEmotion = readAloudSettings.enableSpeechEmotion,
                     roleType = cueRoleType,
@@ -1756,6 +1772,26 @@ class HttpReadAloudService : BaseReadAloudService(),
         return voice.engineId.toLongOrNull()?.let(appDb.httpTTSDao::get)
             ?: throw NoStackTraceException("HTTP TTS 引擎不存在：${voice.engineId}")
     }
+
+    /**
+     * 取云端引擎配置快照（缓存键与实际合成都按同一份配置判断）：
+     * 先读 observeAll 维护的内存快照；首次冷启动快照未到时的兜底才查一次网关。
+     */
+    private fun cloudEngineForCache(engineId: String): CloudTtsEngine? {
+        cloudTtsEngineSnapshots[engineId]?.let { return it }
+        val loaded = runCatching {
+            runBlocking(IO) { cloudTtsEngineGateway.get(engineId) }
+        }.getOrNull() ?: return null
+        cloudTtsEngineSnapshots = cloudTtsEngineSnapshots + (engineId to loaded)
+        return loaded
+    }
+
+    private fun cloudProviderFor(voice: ReadAloudVoice): CloudTtsProviderType? =
+        if (voice.engineType == ReadAloudVoice.ENGINE_CLOUD) {
+            cloudEngineForCache(voice.engineId)?.provider
+        } else {
+            null
+        }
 
     private fun isVoiceExecutable(voice: ReadAloudVoice): Boolean =
         voice.engineType != ReadAloudVoice.ENGINE_HTTP ||
@@ -2136,7 +2172,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         super.onPlayerError(error)
         if (synthesisNeedsRestart) return
         val mediaItem = exoPlayer.currentMediaItem ?: return
-        AppLog.put("朗读错误\n${contentList.getOrNull(nowSpeak).orEmpty()}", error)
+        AppLog.put("朗读错误", error)
         deleteCachedSpeakFile(mediaItem)
         playErrorNo++
         if (playErrorNo >= 5) {

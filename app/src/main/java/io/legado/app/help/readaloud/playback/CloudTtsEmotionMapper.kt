@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.playback
 
+import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.SpeechEmotion
 
@@ -91,7 +92,7 @@ object CloudTtsEmotionMapper {
 
     /**
      * Fish S3-Pro 原生情绪用内联 `[方括号]` 控制词，不是独立 style 字段。
-     * 这里只输出官方白名单内的标签（见 [FISH_AUDIO_TAGS]），拿不准的情绪宁可不注入，
+     * 这里只输出官方白名单内的标签（见 [CloudTtsFishAudio.EMOTION_TAGS]），拿不准的情绪宁可不注入，
      * 也不强塞一个会改变语义的标签。
      */
     private fun SpeechEmotion.toFishAudio(): String = when (this) {
@@ -105,11 +106,7 @@ object CloudTtsEmotionMapper {
         SpeechEmotion.Fearful, SpeechEmotion.Disgusted, SpeechEmotion.Neutral -> ""
     }
 
-    /** 音频界常用 S3-Pro 标准情绪白名单（仅供参考，不会自动全部注入）。 */
-    val FISH_AUDIO_TAGS = setOf(
-        "[happy]", "[sad]", "[angry]", "[surprised]", "[calm]",
-        "[whispering]", "[laughing]", "[sighing]",
-    )
+    val FISH_AUDIO_TAGS: Set<String> get() = CloudTtsFishAudio.EMOTION_TAGS
 }
 
 data class CloudTtsEmotionControl(

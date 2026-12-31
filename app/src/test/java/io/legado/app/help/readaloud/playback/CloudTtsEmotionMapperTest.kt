@@ -1,7 +1,17 @@
 package io.legado.app.help.readaloud.playback
 
+import io.legado.app.domain.model.readaloud.CloudTtsAudio
+import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
+import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
+import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechEmotion
+import io.legado.app.domain.gateway.CloudTtsEngineGateway
+import java.io.File
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -79,5 +89,128 @@ class CloudTtsEmotionMapperTest {
             .map(::fish)
             .filter(String::isNotEmpty)
             .forEach { assertTrue(it in CloudTtsEmotionMapper.FISH_AUDIO_TAGS) }
+    }
+
+    @Test
+    fun `fish saved legacy style is zero-injected when global emotion toggle is off`() = runBlocking {
+        val captured = mutableListOf<CloudTtsSynthesisRequest>()
+        val fakeProvider = object : CloudTtsProvider {
+            override val type = CloudTtsProviderType.FishAudio
+            override fun fetchVoices(engine: CloudTtsEngine): List<CloudTtsVoiceDescriptor> = emptyList()
+            override fun synthesize(
+                engine: CloudTtsEngine,
+                request: CloudTtsSynthesisRequest,
+            ): CloudTtsAudio {
+                captured += request
+                return CloudTtsAudio(byteArrayOf(1), "mp3")
+            }
+        }
+        val engine = CloudTtsEngine(
+            id = "fish",
+            name = "Fish",
+            provider = CloudTtsProviderType.FishAudio,
+            model = "s3-pro-free",
+        )
+        val gateway = object : CloudTtsEngineGateway {
+            override fun observeAll(): Flow<List<CloudTtsEngine>> = emptyFlow()
+            override suspend fun getAll(): List<CloudTtsEngine> = listOf(engine)
+            override suspend fun get(id: String): CloudTtsEngine? = engine.takeIf { it.id == id }
+            override suspend fun upsert(engine: CloudTtsEngine) = Unit
+            override suspend fun delete(engine: CloudTtsEngine) = Unit
+        }
+        val synthesizer = CloudTtsAudioSynthesizer(
+            gateway,
+            CloudTtsProviderRegistry(listOf(fakeProvider)),
+        )
+        val voice = ReadAloudVoice(
+            id = "v",
+            engineType = ReadAloudVoice.ENGINE_CLOUD,
+            engineId = "fish",
+            speakerId = "ref",
+            displayName = "Fish Voice",
+            traitsJson = "{\"style\":\"[happy]\"}",
+        )
+        val output = File.createTempFile("fish-emotion-off", ".mp3")
+        try {
+            assertTrue(
+                synthesizer.synthesize(
+                    voice = voice,
+                    text = "你好",
+                    output = output,
+                    styleOverride = SpeechEmotion.Cheerful.storageValue,
+                    enableSpeechEmotion = false,
+                ),
+            )
+            assertEquals("", captured.last().style)
+
+            assertTrue(
+                synthesizer.synthesize(
+                    voice = voice,
+                    text = "你好",
+                    output = output,
+                    styleOverride = SpeechEmotion.Cheerful.storageValue,
+                    enableSpeechEmotion = true,
+                ),
+            )
+            assertEquals("[happy]", captured.last().style)
+        } finally {
+            output.delete()
+        }
+    }
+
+    @Test
+    fun `non fish provider keeps saved legacy style when emotion toggle is off`() = runBlocking {
+        val captured = mutableListOf<CloudTtsSynthesisRequest>()
+        val provider = object : CloudTtsProvider {
+            override val type = CloudTtsProviderType.Mimo
+            override fun fetchVoices(engine: CloudTtsEngine): List<CloudTtsVoiceDescriptor> = emptyList()
+            override fun synthesize(
+                engine: CloudTtsEngine,
+                request: CloudTtsSynthesisRequest,
+            ): CloudTtsAudio {
+                captured += request
+                return CloudTtsAudio(byteArrayOf(1), "mp3")
+            }
+        }
+        val engine = CloudTtsEngine(
+            id = "mimo",
+            name = "MiMo",
+            provider = CloudTtsProviderType.Mimo,
+            model = "mimo-v2-tts",
+        )
+        val gateway = object : CloudTtsEngineGateway {
+            override fun observeAll(): Flow<List<CloudTtsEngine>> = emptyFlow()
+            override suspend fun getAll(): List<CloudTtsEngine> = listOf(engine)
+            override suspend fun get(id: String): CloudTtsEngine? = engine.takeIf { it.id == id }
+            override suspend fun upsert(engine: CloudTtsEngine) = Unit
+            override suspend fun delete(engine: CloudTtsEngine) = Unit
+        }
+        val synthesizer = CloudTtsAudioSynthesizer(
+            gateway,
+            CloudTtsProviderRegistry(listOf(provider)),
+        )
+        val voice = ReadAloudVoice(
+            id = "v-mimo",
+            engineType = ReadAloudVoice.ENGINE_CLOUD,
+            engineId = "mimo",
+            speakerId = "ref",
+            displayName = "MiMo Voice",
+            traitsJson = "{\"style\":\"cheerful\"}",
+        )
+        val output = File.createTempFile("mimo-emotion-off", ".mp3")
+        try {
+            assertTrue(
+                synthesizer.synthesize(
+                    voice = voice,
+                    text = "你好",
+                    output = output,
+                    styleOverride = SpeechEmotion.Cheerful.storageValue,
+                    enableSpeechEmotion = false,
+                ),
+            )
+            assertEquals("cheerful", captured.last().style)
+        } finally {
+            output.delete()
+        }
     }
 }

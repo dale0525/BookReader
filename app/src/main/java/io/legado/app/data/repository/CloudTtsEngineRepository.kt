@@ -1,7 +1,9 @@
 package io.legado.app.data.repository
 
-import io.legado.app.data.dao.CloudTtsEngineDao
+import androidx.room.withTransaction
+import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
+import io.legado.app.data.dao.CloudTtsEngineDao
 import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.data.security.CloudTtsCredentialCipher
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
@@ -16,6 +18,7 @@ import kotlinx.coroutines.withContext
 class CloudTtsEngineRepository(
     private val dao: CloudTtsEngineDao,
     private val credentialCipher: CloudTtsCredentialCipher,
+    private val database: AppDatabase = appDb,
 ) : CloudTtsEngineGateway {
     override fun observeAll(): Flow<List<CloudTtsEngine>> =
         dao.observeAll()
@@ -36,11 +39,17 @@ class CloudTtsEngineRepository(
 
     override suspend fun upsert(engine: CloudTtsEngine) = withContext(Dispatchers.IO) {
         val entity = engine.toEntity(credentialCipher)
-        val previous = dao.get(engine.id)
-        dao.upsert(entity)
-        // 模型 / 地址 / 核心配置变了，音色的合成缓存必须失效，否则会命中旧模型或旧地址的音频。
-        if (previous != null && previous.coreConfigChanged(entity)) {
-            appDb.readAloudVoiceDao.bumpCloudVoiceRevision(engine.id, System.currentTimeMillis())
+        // 读取旧配置、保存引擎、bump 关联云音色 revision 必须在同一个数据库事务里原子完成。
+        database.withTransaction {
+            val previous = dao.get(engine.id)
+            dao.upsert(entity)
+            // 模型 / 地址 / 核心配置变了，音色的合成缓存必须失效，否则会命中旧模型或旧地址的音频。
+            if (previous != null && previous.coreConfigChanged(entity)) {
+                database.readAloudVoiceDao.bumpCloudVoiceRevision(
+                    engineId = engine.id,
+                    now = System.currentTimeMillis(),
+                )
+            }
         }
     }
 
@@ -68,7 +77,9 @@ private fun CloudTtsEngineEntity.coreConfigChanged(other: CloudTtsEngineEntity):
     provider != other.provider ||
         baseUrl != other.baseUrl ||
         model != other.model ||
-        optionsJson != other.optionsJson
+        optionsJson != other.optionsJson ||
+        region != other.region ||
+        appId != other.appId
 
 private fun CloudTtsEngineEntity.toDomain(cipher: CloudTtsCredentialCipher) = CloudTtsEngine(
     id = id,

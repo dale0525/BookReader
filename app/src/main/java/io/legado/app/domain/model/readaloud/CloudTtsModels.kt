@@ -1,5 +1,21 @@
 package io.legado.app.domain.model.readaloud
 
+/** Fish Audio S3-Pro 的模型与情绪标签唯一来源：provider、profile、情绪映射共用。 */
+object CloudTtsFishAudio {
+    const val DEFAULT_BASE_URL = "https://api.fish.audio"
+    const val FREE_MODEL = "s3-pro-free"
+    const val PAID_MODEL = "s3-pro"
+    val MODELS: List<String> = listOf(FREE_MODEL, PAID_MODEL)
+    val ALLOWED_MODELS: Set<String> = MODELS.toSet()
+    val AUDIO_FORMATS: List<String> = listOf("mp3")
+
+    /** 官方标准情绪方括号标签白名单；不在白名单内的 tag 一律不注入。 */
+    val EMOTION_TAGS: Set<String> = setOf(
+        "[happy]", "[sad]", "[angry]", "[surprised]", "[calm]",
+        "[whispering]", "[laughing]", "[sighing]",
+    )
+}
+
 data class CloudTtsEngine(
     val id: String,
     val name: String,
@@ -120,10 +136,10 @@ val CloudTtsProviderType.profile: CloudTtsProviderProfile
         )
         CloudTtsProviderType.FishAudio -> CloudTtsProviderProfile(
             displayName = "Fish Audio",
-            defaultModel = "s3-pro-free",
+            defaultModel = CloudTtsFishAudio.FREE_MODEL,
             modelLabel = "模型（免费 s3-pro-free / 付费 s3-pro）",
-            modelOptions = listOf("s3-pro-free", "s3-pro"),
-            audioFormats = listOf("mp3"),
+            modelOptions = CloudTtsFishAudio.MODELS,
+            audioFormats = CloudTtsFishAudio.AUDIO_FORMATS,
             voiceCatalogType = CloudTtsVoiceCatalogType.Remote,
         )
     }

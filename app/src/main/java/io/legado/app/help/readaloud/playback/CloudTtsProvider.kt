@@ -16,6 +16,12 @@ internal interface CloudTtsProvider {
     val type: CloudTtsProviderType
     fun fetchVoices(engine: CloudTtsEngine): List<CloudTtsVoiceDescriptor>
     fun synthesize(engine: CloudTtsEngine, request: CloudTtsSynthesisRequest): CloudTtsAudio
+
+    /** 需要响应协程取消的 provider 覆盖它；默认保持阻塞实现不变，避免影响已有供应商。 */
+    suspend fun synthesizeAsync(
+        engine: CloudTtsEngine,
+        request: CloudTtsSynthesisRequest,
+    ): CloudTtsAudio = synthesize(engine, request)
 }
 
 internal class CloudTtsProviderRegistry(

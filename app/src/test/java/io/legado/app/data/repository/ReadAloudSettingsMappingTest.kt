@@ -133,6 +133,7 @@ private fun readAloudMappingSamples(): List<ReadAloudSettings> {
         base.copy(ttsFollowSys = false),
         base.copy(useMultiSpeaker = false),
         base.copy(readChapterTitle = false),
+        base.copy(enableSpeechEmotion = false),
     )
 }
 
@@ -166,6 +167,7 @@ private fun ReadAloudSettings.expectedPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.ttsSpeechRate to ttsSpeechRate,
     PreferKey.speechAnalysisMode to speechAnalysisMode,
     PreferKey.speechAnalysisReasoningLevel to speechAnalysisReasoningLevel,
+    PreferKey.enableSpeechEmotion to enableSpeechEmotion,
     PreferKey.useMultiSpeaker to useMultiSpeaker,
     PreferKey.multiRoleCast to multiRoleCast,
     PreferKey.bgmAssign to bgmAssign,
