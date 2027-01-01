@@ -78,7 +78,7 @@ data class ReadAloudSettings(
     val timerMode: String = ReadAloudTimerMode.Minute.storageValue,
     /** 章节定时：还剩几章；0 表示未开启。 */
     val timerChapters: Int = 0,
-    val ttsFollowSys: Boolean = true,
+    val ttsFollowSys: Boolean = false,
     val ttsSpeechRate: Int = 15,
     val speechAnalysisMode: String = "rule",
     /** 全局「情绪语气演绎」开关：默认开启，关闭后回到平实朗读、零情绪注入。 */

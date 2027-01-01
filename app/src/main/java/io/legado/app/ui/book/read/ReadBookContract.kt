@@ -1021,6 +1021,7 @@ sealed interface ReadBookIntent {
     data class SetDefaultReadAloudInterface(val value: String) : ReadBookIntent
     data object ClearTtsCache : ReadBookIntent
     data class OpenTtsEnginesAndVoices(val initialTab: Int? = null) : ReadBookIntent
+    data object OpenGlobalReadAloudSettings : ReadBookIntent
     data object OpenTtsCache : ReadBookIntent
     data object OpenBookVoiceCasting : ReadBookIntent
 
@@ -1172,6 +1173,7 @@ sealed interface ReadBookEffect {
     data class OpenMenuCustomIconPicker(val id: String) : ReadBookEffect
     data class OpenTitleBarCustomIconPicker(val id: String) : ReadBookEffect
     data class OpenTtsEnginesAndVoices(val initialTab: Int? = null) : ReadBookEffect
+    data object OpenGlobalReadAloudSettings : ReadBookEffect
     data object OpenTtsCache : ReadBookEffect
     data class OpenBookVoiceCasting(val bookUrl: String) : ReadBookEffect
     data class OpenChapterSpeechPreview(

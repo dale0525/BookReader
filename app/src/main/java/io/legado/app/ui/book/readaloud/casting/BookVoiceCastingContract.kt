@@ -44,7 +44,9 @@ data class VoiceOptionUi(
     val engineType: String,
     /** 引擎显示名（查不到时退回原始 engineId）。 */
     val engineName: String,
+    val engineId: String = "",
     val selectable: Boolean,
+    val sampleAudioUrl: String? = null,
 )
 
 enum class CastingSubjectKind {
@@ -76,6 +78,13 @@ sealed interface BookVoiceCastingIntent {
         val subjectId: String,
         val engineId: String,
         val descriptor: CloudTtsVoiceDescriptor,
+    ) : BookVoiceCastingIntent
+
+    /** 统一音色选择器选用已保存音色并锁定到目标角色/旁白。 */
+    data class LockSavedVoice(
+        val subjectType: String,
+        val subjectId: String,
+        val voiceId: String,
     ) : BookVoiceCastingIntent
 }
 

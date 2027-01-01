@@ -2688,6 +2688,7 @@ class ReadBookController(
             ReadBookEffect.OpenTtsCache,
             is ReadBookEffect.OpenBookVoiceCasting,
             is ReadBookEffect.OpenChapterSpeechPreview,
+            ReadBookEffect.OpenGlobalReadAloudSettings,
             ReadBookEffect.OpenAiSettings,
             is ReadBookEffect.OpenHighlightRuleImportPicker,
             is ReadBookEffect.OpenHighlightRuleExportPicker,

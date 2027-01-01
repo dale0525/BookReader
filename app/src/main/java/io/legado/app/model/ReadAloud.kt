@@ -11,33 +11,42 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
-import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
+import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.FishAudioConnectionRecord
+import io.legado.app.domain.model.readaloud.FishAudioConnectionState
+import io.legado.app.domain.model.readaloud.FishAudioConnectionStatusHolder
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.domain.model.readaloud.matches
 import io.legado.app.R
 import io.legado.app.help.readaloud.playback.ChapterAudioPreCacheCoordinator
 import io.legado.app.help.readaloud.playback.ChapterPreCacheKey
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.help.readaloud.playback.ReadAloudAudioStore
+import io.legado.app.help.readaloud.playback.isReadAloudGatewayConfigured
+import io.legado.app.help.readaloud.playback.resolveEffectiveReadAloudEngine
+import io.legado.app.help.readaloud.playback.resolveReadAloudEngineSelection
 import io.legado.app.model.ReadAloud.getReadAloudClass
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.ChapterPreCachePlanLoader
 import io.legado.app.service.HttpReadAloudService
 import io.legado.app.service.readaloud.ReadAloudBookSession
-import io.legado.app.utils.GSON
 import io.legado.app.utils.LogUtils
-import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.startForegroundServiceCompat
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -45,8 +54,57 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import splitties.init.appCtx
 
+enum class ReadAloudConfigurationIssue {
+    /** 尚未配置可用网关，或网关地址 / API Key / 模型不完整。 */
+    GatewayNotConfigured,
+    /** 网关拒绝当前 API Key（401/403），需要用户更新密钥。 */
+    ApiKeyInvalid,
+}
+
+/**
+ * 起播前的唯一拦截条件：没有可用路由（未配置或单书覆盖的旧引擎已删除）。
+ * 有路由时一律交给播放服务，先播本地已下载/缓存音频；只有真正需要联网合成时
+ * 才由 [resolveReadAloudSynthesisIssue] 判断是否需要弹出配置引导。
+ */
+internal fun resolveReadAloudPlaybackIssue(
+    route: ReadAloud.ReadAloudRoute,
+): ReadAloudConfigurationIssue? =
+    if (route.isUnconfigured || route.aloudClass == null) {
+        ReadAloudConfigurationIssue.GatewayNotConfigured
+    } else {
+        null
+    }
+
+/** 缺本地音频、真正需要联网合成时判定当前网关/密钥问题；null 表示可以发起合成。 */
+internal fun resolveReadAloudSynthesisIssue(
+    engine: CloudTtsEngine?,
+    connection: FishAudioConnectionRecord? = FishAudioConnectionStatusHolder.status.value,
+): ReadAloudConfigurationIssue? {
+    if (engine == null || !isReadAloudGatewayConfigured(engine)) {
+        return ReadAloudConfigurationIssue.GatewayNotConfigured
+    }
+    return if (connection != null &&
+        connection.state == FishAudioConnectionState.AuthError &&
+        connection.matches(engine)
+    ) {
+        ReadAloudConfigurationIssue.ApiKeyInvalid
+    } else {
+        null
+    }
+}
+
 object ReadAloud {
     val bookSession = ReadAloudBookSession()
+    private val _configurationGuidance = MutableSharedFlow<ReadAloudConfigurationIssue>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val configurationGuidance: SharedFlow<ReadAloudConfigurationIssue> =
+        _configurationGuidance.asSharedFlow()
+
+    internal fun reportConfigurationIssue(issue: ReadAloudConfigurationIssue) {
+        _configurationGuidance.tryEmit(issue)
+    }
     private val requests = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _preCacheState = MutableStateFlow(ChapterPreCacheState())
     val preCacheState: StateFlow<ChapterPreCacheState> = _preCacheState.asStateFlow()
@@ -149,22 +207,28 @@ object ReadAloud {
     internal fun resolveReadAloudRoute(book: Book?): ReadAloudRoute {
         val settings = runCatching { aloudSettingsGateway.currentSettings }.getOrNull()
             ?: return ReadAloudRoute.Unconfigured
-        val ttsEngine = book?.getTtsEngine() ?: settings.ttsEngine
-        if (ttsEngine.isNullOrBlank()) return ReadAloudRoute.Unconfigured
-        val selection = runCatching {
-            GSON.fromJsonObject<ReadAloudEngineSelection>(ttsEngine).getOrNull()
+        val selection = resolveReadAloudEngineSelection(
+            settingsTtsEngine = settings.ttsEngine,
+            bookTtsEngine = book?.getTtsEngine(),
+        ) ?: return ReadAloudRoute.Unconfigured
+        val entity = runCatching {
+            runBlocking(Dispatchers.IO) { appDb.cloudTtsEngineDao.get(selection.engineId) }
         }.getOrNull() ?: return ReadAloudRoute.Unconfigured
-        val engineType = selection.engineType.orEmpty()
-        val engineId = selection.engineId.orEmpty()
-        if (engineType != ReadAloudVoice.ENGINE_CLOUD || engineId.isBlank()) {
-            return ReadAloudRoute.Unconfigured
-        }
-        val engine = runCatching {
-            runBlocking(Dispatchers.IO) { appDb.cloudTtsEngineDao.get(engineId) }
-        }.getOrNull() ?: return ReadAloudRoute.Unconfigured
-        if (!engine.enabled || CloudTtsProviderType.fromStorage(engine.provider) != CloudTtsProviderType.FishAudio) {
-            return ReadAloudRoute.Unconfigured
-        }
+        val provider = CloudTtsProviderType.fromStorage(entity.provider)
+            ?: return ReadAloudRoute.Unconfigured
+        val candidate = CloudTtsEngine(
+            id = entity.id,
+            name = entity.name,
+            provider = provider,
+            baseUrl = entity.baseUrl,
+            model = entity.model,
+            enabled = entity.enabled,
+        )
+        val engine = resolveEffectiveReadAloudEngine(
+            engines = listOf(candidate),
+            settingsTtsEngine = settings.ttsEngine,
+            bookTtsEngine = book?.getTtsEngine(),
+        ) ?: return ReadAloudRoute.Unconfigured
         return ReadAloudRoute(
             aloudClass = HttpReadAloudService::class.java,
             httpTts = HttpTTS(
@@ -173,9 +237,9 @@ object ReadAloud {
                     engine.name.ifBlank { "Cloud TTS" }
                 },
             ),
-            defaultEngineType = engineType,
-            defaultEngineId = engineId,
-            defaultSpeakerId = selection.speakerId.orEmpty(),
+            defaultEngineType = selection.engineType,
+            defaultEngineId = selection.engineId,
+            defaultSpeakerId = selection.speakerId,
         )
     }
 
@@ -186,7 +250,10 @@ object ReadAloud {
     }
 
     fun upReadAloudClass() {
-        stop(appCtx)
+        // 暂停态不 stop 服务：保留暂停会话，仅刷新下次起播使用的朗读类。
+        if (BaseReadAloudService.isRun && !BaseReadAloudService.pause) {
+            stop(appCtx)
+        }
         aloudClass = getReadAloudClass() ?: HttpReadAloudService::class.java
     }
 
@@ -219,11 +286,11 @@ object ReadAloud {
             val route = withContext(Dispatchers.IO) { resolveReadAloudRoute(requestedBook) }
             // 慢请求 A 解析期间可能已有新请求 B 起播：先确认仍是最新代次，再碰服务/状态。
             if (id != requestId) return@launch
-            val targetClass = route.aloudClass
-            if (route.isUnconfigured || targetClass == null) {
-                application.toastOnUi(R.string.no_available_voices)
+            resolveReadAloudPlaybackIssue(route)?.let { issue ->
+                reportConfigurationIssue(issue)
                 return@launch
             }
+            val targetClass = route.aloudClass ?: return@launch
             if (BaseReadAloudService.isAlive &&
                 (BaseReadAloudService.isPreCacheOnly || ReadAloudAudioStore.progress.value.running)
             ) {

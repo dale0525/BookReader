@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>朗读设置</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Public+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#4C662B",
+            "background-light": "#f7f7f6",
+            "background-dark": "#191d15",
+          },
+          fontFamily: {
+            "display": ["Public Sans"]
+          },
+          borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
+        },
+      },
+    }
+  </script>
+<style>
+    :root {
+      --md-surface: #F9FAEF;
+      --md-on-surface: #1A1C16;
+      --md-surface-container-lowest: #FFFFFF;
+      --md-surface-container-low: #F3F4E9;
+      --md-surface-container: #EEEFE3;
+      --md-surface-container-high: #E8E9DE;
+      --md-surface-variant: #E1E4D5;
+      --md-on-surface-variant: #44483D;
+      --md-primary: #4C662B;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #CDEDA3;
+      --md-on-primary-container: #354E16;
+      --md-secondary-container: #DCE7C8;
+      --md-outline: #75796C;
+      --md-outline-variant: #C5C8BA;
+    }
+
+    body {
+      background-color: var(--md-surface);
+      color: var(--md-on-surface);
+      font-family: 'Inter', 'Public Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .bg-surface { background-color: var(--md-surface); }
+    .bg-surface-container-lowest { background-color: var(--md-surface-container-lowest); }
+    .bg-surface-container-low { background-color: var(--md-surface-container-low); }
+    .bg-surface-container { background-color: var(--md-surface-container); }
+    .bg-surface-container-high { background-color: var(--md-surface-container-high); }
+    .bg-primary-container { background-color: var(--md-primary-container); }
+    .bg-secondary-container { background-color: var(--md-secondary-container); }
+
+    .text-on-surface { color: var(--md-on-surface); }
+    .text-on-surface-variant { color: var(--md-on-surface-variant); }
+    .text-on-primary { color: var(--md-on-primary); }
+    .text-on-primary-container { color: var(--md-on-primary-container); }
+    .text-outline { color: var(--md-outline); }
+
+    .border-outline-variant { border-color: var(--md-outline-variant); }
+    .border-outline { border-color: var(--md-outline); }
+
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      user-select: none;
+    }
+
+    /* M3 Switch */
+    .m3-switch {
+      position: relative;
+      width: 52px;
+      height: 32px;
+      border-radius: 9999px;
+      background-color: var(--md-surface-container-high);
+      border: 2px solid var(--md-outline);
+      transition: background-color 0.2s ease, border-color 0.2s ease;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .m3-switch[aria-checked="true"] {
+      background-color: var(--md-primary);
+      border-color: var(--md-primary);
+    }
+    .m3-switch-thumb {
+      position: absolute;
+      top: 50%;
+      left: 6px;
+      width: 16px;
+      height: 16px;
+      border-radius: 9999px;
+      background-color: var(--md-outline);
+      transform: translateY(-50%);
+      transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1), width 0.2s ease, height 0.2s ease, background-color 0.2s ease;
+    }
+    .m3-switch[aria-checked="true"] .m3-switch-thumb {
+      left: 4px;
+      width: 24px;
+      height: 24px;
+      background-color: var(--md-on-primary);
+      transform: translate(20px, -50%);
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface min-h-screen antialiased">
+<!-- TopAppBar -->
+<header class="sticky top-0 z-30 docked full-width bg-surface flex items-center justify-between w-full px-4 h-16">
+<div class="flex items-center gap-2">
+<button aria-label="返回" class="min-w-[48px] min-h-[48px] -ml-3 flex items-center justify-center rounded-full text-on-surface hover:bg-surface-container active:scale-95 transition-transform duration-150" type="button">
+<span class="material-symbols-outlined text-[24px]">arrow_back</span>
+</button>
+<h1 class="font-headline text-[22px] font-semibold leading-7 text-on-surface">朗读设置</h1>
+</div>
+</header>
+<!-- Main Content -->
+<main class="max-w-2xl mx-auto px-4 pt-2 pb-10 flex flex-col gap-3">
+<!-- 卡片一：语音服务 -->
+<section class="bg-surface-container-low rounded-2xl border border-outline-variant p-4 flex flex-col gap-4">
+<div class="flex items-center justify-between min-h-[32px]">
+<h2 class="text-[14px] font-semibold text-on-surface tracking-tight">语音服务</h2>
+<span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-primary-container text-on-primary-container text-[11px] font-medium">
+          已连接
+        </span>
+</div>
+<!-- 网关地址 -->
+<div class="flex flex-col gap-1.5">
+<label class="text-[12px] font-medium text-on-surface-variant px-0.5" for="gateway-url">网关地址</label>
+<input class="w-full min-h-[48px] px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant text-[14px] text-on-surface focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors" id="gateway-url" type="url" value="https://your-gateway.example.com/v1"/>
+</div>
+<!-- API Key -->
+<div class="flex flex-col gap-1.5">
+<label class="text-[12px] font-medium text-on-surface-variant px-0.5" for="api-key">API Key</label>
+<div class="relative flex items-center">
+<input class="w-full min-h-[48px] pl-3.5 pr-12 rounded-xl bg-surface-container-lowest border border-outline-variant text-[14px] text-on-surface focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors" id="api-key" type="password" value="sk-legado-tts-secret-key-2025"/>
+<button aria-label="显示或隐藏密钥" class="absolute right-0 min-w-[48px] min-h-[48px] flex items-center justify-center rounded-xl text-on-surface-variant hover:text-on-surface active:scale-95 transition-transform shrink-0 w-12 h-12" id="toggle-api-key" type="button">
+<span class="material-symbols-outlined text-[20px]" id="api-key-icon">visibility_off</span>
+</button>
+</div>
+<p class="text-[12px] text-on-surface-variant px-0.5">切换域名自动清空旧密钥，本地加密保存</p>
+</div>
+<!-- 模型选择 2x2 网格 -->
+<span class="text-[12px] font-medium text-on-surface-variant px-0.5 -mb-2.5">模型选择</span><div class="grid grid-cols-2 gap-2.5" id="model-grid">
+<!-- 左上（选中态） -->
+<button class="model-option p-3 rounded-xl border-2 border-primary bg-primary-container/60 text-left flex flex-col justify-center gap-1 transition-colors active:scale-[0.98] min-h-[72px]" data-model="s3-pro-free" type="button">
+<div class="flex items-center justify-between gap-1 w-full">
+<span class="text-[11px] font-medium text-on-primary-container">fishaudio</span>
+<span class="px-1.5 py-0.5 rounded-md bg-primary text-on-primary text-[10px] font-medium leading-none">免费推荐</span>
+</div>
+<span class="text-[14px] font-bold text-on-surface leading-tight">s3-pro-free</span>
+</button>
+<!-- 右上 -->
+<button class="model-option p-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-left flex flex-col justify-center gap-1 hover:bg-surface-container transition-colors active:scale-[0.98] min-h-[72px]" data-model="s2.1-pro-free" type="button">
+<div class="flex items-center justify-between gap-1 w-full">
+<span class="text-[11px] font-medium text-on-surface-variant">fishaudio</span>
+</div>
+<span class="text-[14px] font-bold text-on-surface leading-tight">s2.1-pro-free</span>
+</button>
+<!-- 左下 -->
+<button class="model-option p-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-left flex flex-col justify-center gap-1 hover:bg-surface-container transition-colors active:scale-[0.98] min-h-[72px]" data-model="s3-pro" type="button">
+<div class="flex items-center justify-between gap-1 w-full">
+<span class="text-[11px] font-medium text-on-surface-variant">fishaudio</span>
+<span class="px-1.5 py-0.5 rounded-md bg-surface-container-high text-on-surface-variant text-[10px] font-medium leading-none">付费</span>
+</div>
+<span class="text-[14px] font-bold text-on-surface leading-tight">s3-pro</span>
+</button>
+<!-- 右下 -->
+<button class="model-option p-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-left flex flex-col justify-center gap-1 hover:bg-surface-container transition-colors active:scale-[0.98] min-h-[72px]" data-model="custom" type="button">
+<div class="flex items-center justify-between gap-1 w-full">
+<span class="text-[11px] font-medium text-on-surface-variant">自定义</span>
+</div>
+<span class="text-[14px] font-bold text-on-surface leading-tight">填写模型名</span>
+</button>
+</div>
+<!-- 温和提示 -->
+<div class="flex items-start gap-2 px-0.5 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px] shrink-0 mt-0.5">info</span>
+<p class="text-[12px] leading-relaxed">免费模型请求可能用于服务改进，敏感内容可切换付费模型</p>
+</div>
+<!-- 全宽按钮：连接测试 -->
+<button class="w-full min-h-[48px] rounded-full bg-primary text-on-primary text-[14px] font-semibold flex items-center justify-center gap-2 hover:opacity-95 active:scale-[0.99] transition-all" id="test-conn-btn" type="button">
+<span id="test-conn-text">连接测试</span>
+</button>
+</section>
+<!-- 卡片二：音色与默认旁白 -->
+<section class="bg-surface-container-low rounded-2xl border border-outline-variant p-4 flex flex-col gap-1">
+<h2 class="text-[14px] font-semibold text-on-surface tracking-tight mb-1">音色与默认旁白</h2>
+<button class="w-full px-2 -mx-2 rounded-xl flex items-center justify-between hover:bg-surface-container active:scale-[0.99] transition-all text-left min-h-[56px] border-b border-outline-variant/40" type="button">
+<span class="text-[14px] text-on-surface">全局默认旁白音色</span>
+<span class="flex items-center gap-1 text-[14px] text-on-surface-variant">
+<span>青松</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+<button class="w-full px-2 -mx-2 rounded-xl flex items-center justify-between hover:bg-surface-container active:scale-[0.99] transition-all text-left min-h-[56px]" type="button">
+<span class="text-[14px] text-on-surface">我的音色库</span>
+<span class="flex items-center gap-1 text-[14px] text-on-surface-variant">
+<span>已收藏 6 个</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+</section>
+<!-- 卡片三：AI 多角色与分析 -->
+<section class="bg-surface-container-low rounded-2xl border border-outline-variant p-4 flex flex-col gap-3">
+<h2 class="text-[14px] font-semibold text-on-surface tracking-tight">AI 多角色与分析</h2>
+<!-- 开关行：AI 多角色朗读 -->
+<div class="flex items-center justify-between gap-3 min-h-[56px] border-b border-outline-variant/40">
+<span class="text-[14px] text-on-surface">AI 多角色朗读</span>
+<button aria-checked="true" aria-label="AI 多角色朗读" class="min-w-[52px] min-h-[48px] bg-transparent border-0 p-0 flex items-center justify-center shrink-0" role="switch" type="button"><span class="w-[52px] h-[32px] rounded-full bg-primary flex items-center justify-end p-1"><span class="w-6 h-6 rounded-full bg-white"></span></span></button>
+</div>
+<!-- 开关行：情绪语气演绎 -->
+<div class="flex items-center justify-between gap-3 min-h-[56px] border-b border-outline-variant/40">
+<div class="flex flex-col">
+<span class="text-[14px] text-on-surface">情绪语气演绎</span>
+<span class="text-[12px] text-on-surface-variant">随对白情绪变化语调</span>
+</div>
+<button aria-checked="true" aria-label="情绪语气演绎" class="min-w-[52px] min-h-[48px] bg-transparent border-0 p-0 flex items-center justify-center shrink-0" role="switch" type="button"><span class="w-[52px] h-[32px] rounded-full bg-primary flex items-center justify-end p-1"><span class="w-6 h-6 rounded-full bg-white"></span></span></button>
+</div>
+<!-- 朗读切分方式 -->
+<div class="flex flex-col gap-2 pt-1 border-b border-outline-variant/40">
+<span class="text-[12px] font-medium text-on-surface-variant">朗读切分方式</span>
+<div class="grid grid-cols-2 gap-2.5" id="split-mode-group">
+<button class="split-option min-h-[72px] p-3 rounded-xl border-2 border-primary bg-primary-container/60 text-left flex flex-col justify-start gap-1 transition-colors active:scale-[0.98]" data-split="smart" type="button">
+<span class="text-[14px] font-semibold text-on-surface leading-snug">智能合并（推荐）</span>
+<span class="text-[11px] text-on-primary-container leading-snug">连续同说话人合并，约 250 字封顶，省约 3 倍请求数</span>
+</button>
+<button class="split-option min-h-[72px] p-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-left flex flex-col justify-start gap-1 hover:bg-surface-container transition-colors active:scale-[0.98]" data-split="sentence" type="button">
+<span class="text-[14px] font-semibold text-on-surface leading-snug">逐句精细</span>
+<span class="text-[11px] text-on-surface-variant leading-snug">逐句高亮更精准</span>
+</button>
+</div>
+</div>
+<!-- 设置行：AI 分析模型 -->
+<button class="w-full px-2 -mx-2 rounded-xl flex items-center justify-between hover:bg-surface-container active:scale-[0.99] transition-all text-left min-h-[56px]" type="button">
+<span class="text-[14px] text-on-surface">AI 分析模型</span>
+<span class="flex items-center gap-1 text-[14px] text-on-surface-variant">
+<span>gpt-4o-mini</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+</section>
+<!-- 卡片四：播放与缓存 -->
+<section class="bg-surface-container-low rounded-2xl border border-outline-variant p-4 flex flex-col gap-1">
+<h2 class="text-[14px] font-semibold text-on-surface tracking-tight mb-1">播放与缓存</h2>
+<!-- 步进器行：TTS 并发数 -->
+<div class="py-1 flex items-center justify-between gap-3 min-h-[56px] border-b border-outline-variant/40">
+<div class="flex flex-col">
+<span class="text-[14px] text-on-surface">TTS 并发数</span>
+<span class="text-[12px] text-on-surface-variant">同时合成的朗读块数（1–16）</span>
+</div>
+<div class="flex items-center gap-1 bg-surface-container-lowest border border-outline-variant rounded-full p-0.5">
+<button aria-label="减少并发数" class="min-w-[48px] min-h-[48px] flex items-center justify-center rounded-full text-on-surface hover:bg-surface-container active:scale-95 transition-transform" id="tts-dec" type="button">
+<span class="text-[18px] font-medium leading-none">-</span>
+</button>
+<span class="w-7 text-center text-[14px] font-semibold text-on-surface tabular-nums" id="tts-value">5</span>
+<button aria-label="增加并发数" class="min-w-[48px] min-h-[48px] flex items-center justify-center rounded-full text-on-surface hover:bg-surface-container active:scale-95 transition-transform" id="tts-inc" type="button">
+<span class="text-[18px] font-medium leading-none">+</span>
+</button>
+</div>
+</div>
+<!-- 设置行：预下载章数 -->
+<button class="w-full px-2 -mx-2 rounded-xl flex items-center justify-between hover:bg-surface-container active:scale-[0.99] transition-all text-left min-h-[56px] border-b border-outline-variant/40" type="button">
+<span class="text-[14px] text-on-surface">预下载章数</span>
+<span class="flex items-center gap-1 text-[14px] text-on-surface-variant">
+<span>2 章</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+<!-- 设置行：段间停顿 -->
+<button class="w-full px-2 -mx-2 rounded-xl flex items-center justify-between hover:bg-surface-container active:scale-[0.99] transition-all text-left min-h-[56px] border-b border-outline-variant/40" type="button">
+<span class="text-[14px] text-on-surface">段间停顿</span>
+<span class="flex items-center gap-1 text-[14px] text-on-surface-variant">
+<span>400 ms</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+<!-- 设置行：缓存管理与清理 -->
+<button class="w-full px-2 -mx-2 rounded-xl flex items-center justify-between hover:bg-surface-container active:scale-[0.99] transition-all text-left min-h-[56px] border-b border-outline-variant/40" type="button">
+<span class="text-[14px] text-on-surface">缓存管理与清理</span>
+<span class="flex items-center gap-1 text-[14px] text-on-surface-variant">
+<span>42.8 MB · 7 天清理</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+<!-- 可展开分组行：常规播放行为 -->
+<button aria-expanded="false" class="w-full px-2 -mx-2 py-1.5 rounded-xl flex items-center justify-between gap-3 hover:bg-surface-container active:scale-[0.99] transition-all text-left min-h-[56px]" id="expand-behavior-btn" type="button">
+<div class="flex flex-col">
+<span class="text-[14px] text-on-surface">常规播放行为</span>
+<span class="text-[12px] text-on-surface-variant">全屏朗读 · 朗读标题 · 显示胶囊 · 音频与锁屏控制</span>
+</div>
+<span class="material-symbols-outlined text-[20px] text-on-surface-variant transition-transform duration-200" id="expand-behavior-icon">expand_more</span>
+</button>
+<div class="hidden pt-2 flex flex-col gap-1 border-t border-outline-variant mt-1" id="expand-behavior-panel">
+<div class="min-h-[48px] flex items-center justify-between">
+<span class="text-[14px] text-on-surface">全屏朗读</span>
+<button aria-checked="true" aria-label="全屏朗读" class="m3-switch" role="switch" type="button">
+<span class="m3-switch-thumb"></span>
+</button>
+</div>
+<div class="min-h-[48px] flex items-center justify-between">
+<span class="text-[14px] text-on-surface">朗读标题</span>
+<button aria-checked="true" aria-label="朗读标题" class="m3-switch" role="switch" type="button">
+<span class="m3-switch-thumb"></span>
+</button>
+</div>
+<div class="min-h-[48px] flex items-center justify-between">
+<span class="text-[14px] text-on-surface">显示胶囊</span>
+<button aria-checked="true" aria-label="显示胶囊" class="m3-switch" role="switch" type="button">
+<span class="m3-switch-thumb"></span>
+</button>
+</div>
+<div class="min-h-[48px] flex items-center justify-between">
+<span class="text-[14px] text-on-surface">音频与锁屏控制</span>
+<button aria-checked="true" aria-label="音频与锁屏控制" class="m3-switch" role="switch" type="button">
+<span class="m3-switch-thumb"></span>
+</button>
+</div>
+</div>
+</section>
+</main>
+<script>
+    // API Key visibility toggle
+    const apiKeyInput = document.getElementById('api-key');
+    const toggleApiKeyBtn = document.getElementById('toggle-api-key');
+    const apiKeyIcon = document.getElementById('api-key-icon');
+
+    toggleApiKeyBtn.addEventListener('click', () => {
+      const isPassword = apiKeyInput.type === 'password';
+      apiKeyInput.type = isPassword ? 'text' : 'password';
+      apiKeyIcon.textContent = isPassword ? 'visibility' : 'visibility_off';
+    });
+
+    // Model 2x2 selection
+    const modelOptions = document.querySelectorAll('.model-option');
+    modelOptions.forEach(btn => {
+      btn.addEventListener('click', () => {
+        modelOptions.forEach(item => {
+          item.classList.remove('border-2', 'border-primary', 'bg-primary-container/60');
+          item.classList.add('border', 'border-outline-variant', 'bg-surface-container-lowest', 'hover:bg-surface-container');
+        });
+        btn.classList.remove('border', 'border-outline-variant', 'bg-surface-container-lowest', 'hover:bg-surface-container');
+        btn.classList.add('border-2', 'border-primary', 'bg-primary-container/60');
+      });
+    });
+
+    // Connection test feedback
+    const testConnBtn = document.getElementById('test-conn-btn');
+    const testConnText = document.getElementById('test-conn-text');
+    testConnBtn.addEventListener('click', () => {
+      testConnText.textContent = '正在测试连接...';
+      testConnBtn.disabled = true;
+      setTimeout(() => {
+        testConnText.textContent = '连接成功（延迟 128 ms）';
+        setTimeout(() => {
+          testConnText.textContent = '连接测试';
+          testConnBtn.disabled = false;
+        }, 1800);
+      }, 600);
+    });
+
+    // M3 Switches
+    document.querySelectorAll('.m3-switch').forEach(sw => {
+      sw.addEventListener('click', () => {
+        const checked = sw.getAttribute('aria-checked') === 'true';
+        sw.setAttribute('aria-checked', String(!checked));
+      });
+    });
+
+    // Split mode segmented selection
+    const splitOptions = document.querySelectorAll('.split-option');
+    splitOptions.forEach(btn => {
+      btn.addEventListener('click', () => {
+        splitOptions.forEach(item => {
+          item.classList.remove('border-2', 'border-primary', 'bg-primary-container/60');
+          item.classList.add('border', 'border-outline-variant', 'bg-surface-container-lowest', 'hover:bg-surface-container');
+        });
+        btn.classList.remove('border', 'border-outline-variant', 'bg-surface-container-lowest', 'hover:bg-surface-container');
+        btn.classList.add('border-2', 'border-primary', 'bg-primary-container/60');
+      });
+    });
+
+    // TTS concurrency stepper (1-16)
+    let ttsCount = 5;
+    const ttsValueEl = document.getElementById('tts-value');
+    document.getElementById('tts-dec').addEventListener('click', () => {
+      if (ttsCount > 1) {
+        ttsCount--;
+        ttsValueEl.textContent = ttsCount;
+      }
+    });
+    document.getElementById('tts-inc').addEventListener('click', () => {
+      if (ttsCount < 16) {
+        ttsCount++;
+        ttsValueEl.textContent = ttsCount;
+      }
+    });
+
+    // Expandable behavior group
+    const expandBtn = document.getElementById('expand-behavior-btn');
+    const expandIcon = document.getElementById('expand-behavior-icon');
+    const expandPanel = document.getElementById('expand-behavior-panel');
+    expandBtn.addEventListener('click', () => {
+      const expanded = expandBtn.getAttribute('aria-expanded') === 'true';
+      expandBtn.setAttribute('aria-expanded', String(!expanded));
+      expandPanel.classList.toggle('hidden', expanded);
+      expandIcon.style.transform = expanded ? 'rotate(0deg)' : 'rotate(180deg)';
+    });
+  </script>
+</body></html>

@@ -5,6 +5,7 @@ import androidx.lifecycle.Observer
 import com.jeremyliao.liveeventbus.LiveEventBus
 import io.legado.app.R
 import io.legado.app.constant.EventBus
+import io.legado.app.data.entities.Book
 import io.legado.app.data.repository.BookRepository
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
@@ -14,6 +15,7 @@ import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
 import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
@@ -39,6 +41,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -51,6 +54,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -78,6 +83,7 @@ class ReadAloudPlayerCoordinator(
     private val cloudTtsEngineGateway: CloudTtsEngineGateway,
 ) {
     private val refreshRequests = MutableSharedFlow<Unit>(replay = 1)
+    private val voiceSelectionMutex = Mutex()
     private val bookChanges = callbackFlow {
         val observer = Observer<Any> { trySend(Unit) }
         EVENT_KEYS.forEach { LiveEventBus.get<Any>(it).observeForever(observer) }
@@ -401,57 +407,179 @@ class ReadAloudPlayerCoordinator(
         ReadAloud.play(application, play = true, chapterPosition = position, fromReader = false)
     }
 
-    suspend fun selectVoice(voiceId: String) {
-        val voice = voiceGateway.getVoice(voiceId) ?: return
-        if (voice.engineType != ReadAloudVoice.ENGINE_CLOUD) return
-        val engineValue = GSON.toJson(
-            ReadAloudEngineSelection(
-                engineType = voice.engineType,
-                engineId = voice.engineId,
-                speakerId = voice.speakerId,
-                displayName = voice.displayName,
-            )
-        )
+    suspend fun selectVoice(voiceId: String): Result<Unit> = voiceSelectionMutex.withLock {
+        runVoiceSelection {
+            val voice = voiceGateway.getVoice(voiceId) ?: error("voice not found")
+            if (voice.engineType != ReadAloudVoice.ENGINE_CLOUD) error("unsupported voice engine")
+            val engineValue = voice.engineSelectionJson()
+            val bookUrl = currentReadingBook()?.bookUrl.orEmpty()
+            if (bookUrl.isNotBlank()) {
+                persistBookNarratorSelectionInTransaction(
+                    bookRepository = bookRepository,
+                    voiceGateway = voiceGateway,
+                    bookUrl = bookUrl,
+                    voiceId = voice.id,
+                    engineValue = engineValue,
+                )
+                syncMemoryBookEngine(bookUrl, engineValue)
+            }
+            readAloudSettingsGateway.update { it.copy(ttsEngine = engineValue) }
+        }
+    }
 
-        val bookUrl = (ReadAloud.bookSession.book ?: ReadBook.book)?.bookUrl.orEmpty()
-        if (bookUrl.isNotBlank()) {
-            withContext(Dispatchers.IO) {
-                bookRepository.getBook(bookUrl)?.let { book ->
-                    book.setTtsEngine(engineValue)
-                    bookRepository.update(book)
+    /**
+     * 全局朗读设置页：只改全局默认旁白，不写任何单书覆盖或绑定。
+     */
+    suspend fun selectGlobalDefaultVoice(voiceId: String): Result<Unit> = voiceSelectionMutex.withLock {
+        runVoiceSelection {
+            val voice = voiceGateway.getVoice(voiceId) ?: error("voice not found")
+            if (voice.engineType != ReadAloudVoice.ENGINE_CLOUD) error("unsupported voice engine")
+            readAloudSettingsGateway.update {
+                it.copy(ttsEngine = voice.engineSelectionJson())
+            }
+        }
+    }
+
+    suspend fun persistAndSelectGlobalFishVoice(
+        engineId: String,
+        descriptor: CloudTtsVoiceDescriptor,
+    ): Result<Unit> = voiceSelectionMutex.withLock {
+        runVoiceSelection {
+            val voice = voiceGateway.withTransaction {
+                persistFishAudioVoice(voiceGateway, engineId, descriptor)
+                    ?: error("invalid fish voice")
+            }
+            readAloudSettingsGateway.update {
+                it.copy(ttsEngine = voice.engineSelectionJson())
+            }
+        }
+    }
+
+    /**
+     * 单书旁白音色：null/空串 = 跟随全局，清掉单书覆盖与旁白绑定；否则写入锁定绑定并同步单书引擎覆盖。
+     */
+    suspend fun selectBookNarratorVoice(bookUrl: String, voiceId: String?): Result<Unit> =
+        voiceSelectionMutex.withLock {
+            runVoiceSelection {
+                if (bookUrl.isBlank()) error("blank book url")
+                if (voiceId.isNullOrBlank()) {
+                    persistBookFollowGlobalInTransaction(
+                        bookRepository = bookRepository,
+                        voiceGateway = voiceGateway,
+                        bookUrl = bookUrl,
+                    )
+                    syncMemoryBookEngine(bookUrl, null)
+                } else {
+                    val voice = voiceGateway.getVoice(voiceId) ?: error("voice not found")
+                    if (voice.engineType != ReadAloudVoice.ENGINE_CLOUD) {
+                        error("unsupported voice engine")
+                    }
+                    val engineValue = voice.engineSelectionJson()
+                    persistBookNarratorSelectionInTransaction(
+                        bookRepository = bookRepository,
+                        voiceGateway = voiceGateway,
+                        bookUrl = bookUrl,
+                        voiceId = voice.id,
+                        engineValue = engineValue,
+                    )
+                    syncMemoryBookEngine(bookUrl, engineValue)
                 }
             }
-            ReadAloud.bookSession.book?.takeIf { it.bookUrl == bookUrl }?.setTtsEngine(engineValue)
-            ReadBook.book?.takeIf { it.bookUrl == bookUrl }?.setTtsEngine(engineValue)
-            voiceGateway.upsertBinding(
-                BookVoiceBinding(
-                    bookUrl = bookUrl,
-                    subjectType = BookVoiceBinding.SUBJECT_NARRATOR,
-                    subjectId = BookVoiceBinding.SUBJECT_NARRATOR,
-                    voiceId = voice.id,
-                    locked = true,
-                    source = BookVoiceBinding.SOURCE_USER,
-                    confidence = 1f,
-                    createdAt = System.currentTimeMillis(),
-                    updatedAt = System.currentTimeMillis(),
-                )
-            )
         }
-        readAloudSettingsGateway.update { it.copy(ttsEngine = engineValue) }
 
-        val wasRunning = BaseReadAloudService.isRun && !BaseReadAloudService.pause
-        val currentPos = ReadAloud.bookSession.state.value.chapterPosition.takeIf { it > 0 }
-            ?: (snapshotBook().chapterIndex.takeIf { it >= 0 }?.let { ReadBook.durChapterPos } ?: 0)
-        ReadAloud.upReadAloudClass()
-        if (wasRunning) {
+    suspend fun persistAndSelectBookNarratorFishVoice(
+        bookUrl: String,
+        engineId: String,
+        descriptor: CloudTtsVoiceDescriptor,
+    ): Result<Unit> = voiceSelectionMutex.withLock {
+        runVoiceSelection {
+            if (bookUrl.isBlank()) error("blank book url")
+            val voice = persistAndSelectBookFishVoiceInTransaction(
+                bookRepository = bookRepository,
+                voiceGateway = voiceGateway,
+                bookUrl = bookUrl,
+                engineId = engineId,
+                descriptor = descriptor,
+            )
+            syncMemoryBookEngine(bookUrl, voice.engineSelectionJson())
+        }
+    }
+
+    private suspend fun runVoiceSelection(block: suspend () -> Unit): Result<Unit> {
+        val snapshot = captureResumeSnapshot()
+        return try {
+            block()
+            restartPlaybackIfSourceChanged(snapshot)
+            refresh()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            refresh()
+            Result.failure(e)
+        }
+    }
+
+    private fun currentReadingBook(): Book? = ReadAloud.bookSession.book ?: ReadBook.book
+
+    private fun effectiveSourceKey(book: Book?): String? {
+        val raw = book?.getTtsEngine()?.takeIf { it.isNotBlank() }
+            ?: readAloudSettingsGateway.currentSettings.ttsEngine
+        if (raw.isNullOrBlank()) return null
+        val selection = GSON.fromJsonObject<ReadAloudEngineSelection>(raw).getOrNull()
+            ?: return "raw:$raw"
+        return "${selection.engineType.orEmpty()}:${selection.engineId.orEmpty()}:${selection.speakerId.orEmpty()}"
+    }
+
+    private fun captureResumeSnapshot(): ReadAloudResumeSnapshot {
+        val session = ReadAloud.bookSession.state.value
+        val book = currentReadingBook()
+        val hasSession = session.book != null
+        return ReadAloudResumeSnapshot(
+            bookUrl = book?.bookUrl.orEmpty(),
+            sessionBookUrl = session.book?.bookUrl.orEmpty(),
+            sessionGeneration = session.generation,
+            chapterIndex = session.chapterIndex,
+            chapterPosition = resolveReadAloudResumePosition(
+                sessionPosition = if (hasSession) session.chapterPosition else null,
+                readerPosition = ReadBook.durChapterPos,
+            ),
+            wasRunning = BaseReadAloudService.isRun && !BaseReadAloudService.pause,
+            sourceKey = effectiveSourceKey(book),
+        )
+    }
+
+    private suspend fun restartPlaybackIfSourceChanged(snapshot: ReadAloudResumeSnapshot) {
+        val afterBook = currentReadingBook() ?: return
+        val afterSession = ReadAloud.bookSession.state.value
+        val afterBookUrl = afterBook.bookUrl
+        val afterKey = effectiveSourceKey(afterBook)
+        val shouldRestart = shouldRestartReadAloudPlayback(
+            snapshot = snapshot,
+            afterWasRunning = BaseReadAloudService.isRun && !BaseReadAloudService.pause,
+            afterBookUrl = afterBookUrl,
+            afterSessionBookUrl = afterSession.book?.bookUrl.orEmpty(),
+            afterSessionGeneration = afterSession.generation,
+            afterChapterIndex = afterSession.chapterIndex,
+            afterSourceKey = afterKey,
+        )
+        if (shouldRestart) {
+            ReadAloud.upReadAloudClass()
             ReadAloud.play(
                 application,
                 play = true,
-                chapterPosition = currentPos,
-                fromReader = false
+                chapterPosition = snapshot.chapterPosition,
+                fromReader = false,
             )
+        } else if (snapshot.sourceKey != afterKey) {
+            // 暂停态/已切书或切章：不 stop 当前服务，只刷新下次起播使用的类。
+            ReadAloud.refreshReadAloudClass()
         }
-        refresh()
+    }
+
+    private fun syncMemoryBookEngine(bookUrl: String, engineValue: String?) {
+        ReadAloud.bookSession.book?.takeIf { it.bookUrl == bookUrl }?.setTtsEngine(engineValue)
+        ReadBook.book?.takeIf { it.bookUrl == bookUrl }?.setTtsEngine(engineValue)
     }
 
     private fun mapVoiceItems(

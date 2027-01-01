@@ -8,12 +8,14 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
+import io.legado.app.constant.ReadAloudBgMode
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
 import io.legado.app.help.config.AppConfigStore
+import io.legado.app.help.config.compatDsInt
 import io.legado.app.help.config.compatDsString
 import io.legado.app.help.config.compatDsValue
 import kotlinx.coroutines.CancellationException
@@ -32,6 +34,13 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
             preferences.toReadAloudSettings()
         }
     val preferences: Flow<ReadAloudSettings> = settings
+
+    override val playerBgMode: Flow<Int> = AppConfigStore.preferencesFlow
+        .map { it.compatDsInt(PreferKey.readAloudPlayerBgMode) ?: ReadAloudBgMode.Blur }
+
+    override suspend fun setPlayerBgMode(value: Int) {
+        AppConfigStore.putInt(PreferKey.readAloudPlayerBgMode, value.coerceIn(0, 3))
+    }
 
     override suspend fun update(transform: (ReadAloudSettings) -> ReadAloudSettings) {
         AppConfigStore.atomicUpdate(
@@ -192,7 +201,7 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
     timerChapters = PlaybackTimer.normalizeChapters(
         compatDsValue(ReadAloudKeys.TimerChapters, 0)
     ),
-    ttsFollowSys = compatDsValue(ReadAloudKeys.TtsFollowSys, true),
+    ttsFollowSys = compatDsValue(ReadAloudKeys.TtsFollowSys, false),
     ttsSpeechRate = compatDsValue(ReadAloudKeys.TtsSpeechRate, 15),
     speechAnalysisMode = compatDsValue(ReadAloudKeys.SpeechAnalysisMode, "rule"),
     enableSpeechEmotion = compatDsValue(ReadAloudKeys.EnableSpeechEmotion, true),

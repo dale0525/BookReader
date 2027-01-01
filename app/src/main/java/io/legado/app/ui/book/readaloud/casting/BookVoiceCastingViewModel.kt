@@ -7,11 +7,14 @@ import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.domain.gateway.BookKnowledgeGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.help.readaloud.cast.CastVoicePicker
+import io.legado.app.utils.GSON
+import io.legado.app.utils.fromJsonObject
 import io.legado.app.ui.book.knowledge.deleteCharacterAvatar
 import io.legado.app.ui.book.readaloud.cloudtts.buildFishAudioReadAloudVoice
 import kotlinx.collections.immutable.toImmutableList
@@ -60,6 +63,7 @@ class BookVoiceCastingViewModel(
             is BookVoiceCastingIntent.SaveCharacterOrder -> saveCharacterOrder(intent.characterIds)
             is BookVoiceCastingIntent.SetAvatar -> setAvatar(intent.characterId, intent.avatarUri)
             is BookVoiceCastingIntent.AddAndLockFishAudioVoice -> addAndLockFishAudioVoice(intent)
+            is BookVoiceCastingIntent.LockSavedVoice -> lockSavedVoice(intent)
         }
     }
 
@@ -137,7 +141,12 @@ class BookVoiceCastingViewModel(
                 name = voice.displayName,
                 engineType = voice.engineType,
                 engineName = voice.engineId,
+                engineId = voice.engineId,
                 selectable = voice.available && voice.enabled,
+                sampleAudioUrl = runCatching {
+                    GSON.fromJsonObject<CloudTtsVoiceConfig>(voice.traitsJson)
+                        .getOrNull()?.sampleAudioUrl
+                }.getOrNull(),
             )
         }.sortedWith(
             compareByDescending<VoiceOptionUi> { it.selectable }
@@ -303,6 +312,56 @@ class BookVoiceCastingViewModel(
                         appCtx.getString(R.string.fish_tts_voice_locked_toast)
                     )
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showSaveError(e)
+            }
+        }
+    }
+
+    private fun lockSavedVoice(intent: BookVoiceCastingIntent.LockSavedVoice) {
+        val voiceId = intent.voiceId.takeIf(String::isNotBlank) ?: return
+        val subjectId = intent.subjectId.takeIf(String::isNotBlank) ?: return
+        if (intent.subjectType == BookVoiceBinding.SUBJECT_NARRATOR) {
+            setNarratorVoice(voiceId)
+            return
+        }
+        val voice = voices.firstOrNull { it.id == voiceId && it.available && it.enabled } ?: return
+        val currentProfiles = profiles
+        val currentRows = castRows
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    voiceGateway.withTransaction {
+                        val now = System.currentTimeMillis()
+                        fishAudioLockSubjectIds(
+                            subjectType = intent.subjectType,
+                            subjectId = subjectId,
+                            profiles = currentProfiles,
+                            rowsById = currentRows,
+                        ).forEach { id ->
+                            val existing = voiceGateway.getBinding(
+                                bookUrl,
+                                intent.subjectType,
+                                id,
+                            )
+                            voiceGateway.upsertBinding(
+                                BookVoiceBinding(
+                                    bookUrl = bookUrl,
+                                    subjectType = intent.subjectType,
+                                    subjectId = id,
+                                    voiceId = voice.id,
+                                    locked = true,
+                                    source = BookVoiceBinding.SOURCE_USER,
+                                    confidence = 1f,
+                                    createdAt = existing?.createdAt ?: now,
+                                    updatedAt = now,
+                                )
+                            )
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

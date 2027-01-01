@@ -427,6 +427,16 @@ internal class FishAudioVoiceBrowserController(
         runSearch(debounce = false, clearNow = true)
     }
 
+    fun stopPreview() {
+        stopPreviewInternal()
+        _state.update {
+            it.copy(
+                previewVoiceId = null,
+                previewState = FishAudioPreviewState.Idle,
+            )
+        }
+    }
+
     fun dismiss() {
         cancelSearches()
         stopPreviewInternal()

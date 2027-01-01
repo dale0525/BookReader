@@ -21,6 +21,8 @@ import io.legado.app.domain.model.settings.AppShellSettings
 import io.legado.app.domain.model.settings.ThemeSettings
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
+import io.legado.app.domain.model.readaloud.FishAudioConnectionState
+import io.legado.app.domain.model.readaloud.FishAudioConnectionStatusHolder
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechAnalysisMode
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
@@ -33,6 +35,7 @@ import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfigStore
 import io.legado.app.help.globalExecutor
 import io.legado.app.model.ReadAloud
+import io.legado.app.model.ReadAloudConfigurationIssue
 import io.legado.app.model.ReadAloudSessionStore
 import io.legado.app.model.ReadBook
 import io.legado.app.model.ReaderPaginationEnvironment
@@ -40,10 +43,13 @@ import io.legado.app.service.BaseReadAloudService
 import io.legado.app.support.InMemoryAppDatabaseFixture
 import io.legado.app.utils.GSON
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -86,6 +92,7 @@ class ReadAloudBookSessionTest {
     fun setUp() {
         Dispatchers.setMain(mainDispatcher)
         stopKoin()
+        FishAudioConnectionStatusHolder.clear()
         RuntimeEnvironment.getApplication().injectAsAppCtx()
         AppConfigStore.init(RuntimeEnvironment.getApplication())
         database = InMemoryAppDatabaseFixture(RuntimeEnvironment.getApplication())
@@ -93,6 +100,9 @@ class ReadAloudBookSessionTest {
             appDb.cloudTtsEngineDao.upsert(
                 CloudTtsEngineEntity(
                     id = "fish-session", name = "Fish", provider = "fish_audio",
+                    baseUrl = "https://gateway.example.com/v1",
+                    apiKey = "test-key",
+                    model = "fish-model",
                     createdAt = 1L, updatedAt = 1L,
                 ),
             )
@@ -148,6 +158,7 @@ class ReadAloudBookSessionTest {
         ReadAloud.bookSession.adopt(ReadAloudBookSession.Snapshot())
         ReadBook.clearCurrentBook()
         database.close()
+        FishAudioConnectionStatusHolder.clear()
         stopKoin()
         Dispatchers.resetMain()
     }
@@ -248,6 +259,81 @@ class ReadAloudBookSessionTest {
     }
 
     @Test
+    fun unconfiguredPlayRequestReportsGuidanceWithoutStartingService() = runTest(mainDispatcher) {
+        aloudSettings.settings.value = ReadAloudSettings()
+        val context = RecordingContext(RuntimeEnvironment.getApplication())
+        val (issues, guidanceJob) = collectGuidance()
+        try {
+            val request = ReadAloud.playRequest(
+                context,
+                ReadAloudBookSession.Snapshot(book = b, chapterIndex = 5),
+                chapterPosition = 20,
+            )
+            awaitCondition { request.isCompleted }
+            assertEquals(
+                listOf(ReadAloudConfigurationIssue.GatewayNotConfigured),
+                issues,
+            )
+            assertTrue(context.startedServices.isEmpty())
+        } finally {
+            guidanceJob.cancel()
+        }
+    }
+
+    @Test
+    fun blankKeyRouteIsNotInterceptedBeforePlayback() = runTest(mainDispatcher) {
+        runBlocking {
+            val engine = appDb.cloudTtsEngineDao.get("fish-session")!!
+            appDb.cloudTtsEngineDao.upsert(engine.copy(apiKey = ""))
+        }
+        val context = RecordingContext(RuntimeEnvironment.getApplication())
+        val (issues, guidanceJob) = collectGuidance()
+        try {
+            val request = ReadAloud.playRequest(
+                context,
+                ReadAloudBookSession.Snapshot(book = b, chapterIndex = 5),
+                chapterPosition = 20,
+            )
+            awaitCondition { request.isCompleted }
+            assertTrue(
+                "route with blank key must still start playback service",
+                context.startedServices.isNotEmpty(),
+            )
+            assertTrue("start must not emit guidance before checking local cache", issues.isEmpty())
+        } finally {
+            guidanceJob.cancel()
+        }
+    }
+
+    @Test
+    fun rejectedKeyRouteIsNotInterceptedBeforePlayback() = runTest(mainDispatcher) {
+        FishAudioConnectionStatusHolder.record(
+            engineId = "fish-session",
+            apiKey = "test-key",
+            model = "fish-model",
+            baseUrl = "https://gateway.example.com/v1",
+            state = FishAudioConnectionState.AuthError,
+        )
+        val context = RecordingContext(RuntimeEnvironment.getApplication())
+        val (issues, guidanceJob) = collectGuidance()
+        try {
+            val request = ReadAloud.playRequest(
+                context,
+                ReadAloudBookSession.Snapshot(book = b, chapterIndex = 5),
+                chapterPosition = 20,
+            )
+            awaitCondition { request.isCompleted }
+            assertTrue(
+                "route with rejected key must still start playback service",
+                context.startedServices.isNotEmpty(),
+            )
+            assertTrue("start must not emit guidance before checking local cache", issues.isEmpty())
+        } finally {
+            guidanceJob.cancel()
+        }
+    }
+
+    @Test
     fun slowPlayRequestDoesNotStopNewerBookPlayback() = runTest(mainDispatcher) {
         val context = RecordingContext(RuntimeEnvironment.getApplication())
         val firstEntered = CountDownLatch(1)
@@ -323,6 +409,14 @@ class ReadAloudBookSessionTest {
             bookUrl = a.bookUrl,
         )
         assertNull(jobField.get(session))
+    }
+
+    private fun collectGuidance(): Pair<MutableList<ReadAloudConfigurationIssue>, Job> {
+        val issues = mutableListOf<ReadAloudConfigurationIssue>()
+        val job = CoroutineScope(Dispatchers.Unconfined).launch {
+            ReadAloud.configurationGuidance.collect { issues += it }
+        }
+        return issues to job
     }
 
     private fun TestScope.awaitCondition(

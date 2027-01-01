@@ -136,6 +136,14 @@ interface ReadBookInputHandler {
     fun toggleMenu()
 }
 
+internal fun isReaderEntranceSettled(
+    hasAnimatedVisibilityScope: Boolean,
+    isRunning: Boolean,
+    currentVisible: Boolean,
+    targetVisible: Boolean,
+): Boolean = !hasAnimatedVisibilityScope ||
+    (!isRunning && currentVisible && targetVisible)
+
 /**
  * Outer wrapper for ReadBookScreen — handles system UI state sync
  * and ActivityResult launcher registration.
@@ -163,6 +171,7 @@ fun ReadBookRouteScreen(
         { _, _, _ -> },
     onOpenAiSettings: () -> Unit = {},
     onOpenTtsEnginesAndVoices: (Int?) -> Unit = {},
+    onOpenGlobalReadAloudSettings: () -> Unit = {},
     onOpenTtsCache: () -> Unit = {},
     onOpenSourceEdit: (sourceUrl: String) -> Unit,
     onNavigateBack: () -> Boolean = { true },
@@ -420,6 +429,8 @@ fun ReadBookRouteScreen(
                             ReadBookEffect.OpenAiSettings -> onOpenAiSettings()
                             is ReadBookEffect.OpenTtsEnginesAndVoices ->
                                 onOpenTtsEnginesAndVoices(effect.initialTab)
+                            ReadBookEffect.OpenGlobalReadAloudSettings ->
+                                onOpenGlobalReadAloudSettings()
                             ReadBookEffect.OpenTtsCache -> onOpenTtsCache()
                             is ReadBookEffect.MenuSettingReplace -> {
                                 onOpenReplaceRule(ReadBook.book?.bookUrl, null)
@@ -610,13 +621,21 @@ fun ReadBookRouteScreen(
         readerBackground.meanColorArgb.takeIf { it != 0 }?.let(::Color) ?: readerPlaceholderColor
     } else readerPlaceholderColor
     val readerEntranceSettled = animatedVisibilityScope?.transition?.let { transition ->
-        !transition.isRunning &&
-            transition.currentState == EnterExitState.Visible &&
-            transition.targetState == EnterExitState.Visible
-    } ?: true
-    LaunchedEffect(readerEntranceSettled) {
+        isReaderEntranceSettled(
+            hasAnimatedVisibilityScope = true,
+            isRunning = transition.isRunning,
+            currentVisible = transition.currentState == EnterExitState.Visible,
+            targetVisible = transition.targetState == EnterExitState.Visible,
+        )
+    } ?: isReaderEntranceSettled(
+        hasAnimatedVisibilityScope = false,
+        isRunning = false,
+        currentVisible = false,
+        targetVisible = false,
+    )
+    LaunchedEffect(readerEntranceSettled, isTopRoute) {
         controller.onReaderEntranceStateChanged(readerEntranceSettled)
-        if (readerEntranceSettled) viewModel.onReaderEntranceSettled()
+        if (readerEntranceSettled) viewModel.onReaderEntranceSettled(isTopRoute)
     }
     // A chapter boundary can publish an empty window for one composition while the controller
     // swaps a simulated-page turn to its cached/placeholder successor. Keeping the last complete

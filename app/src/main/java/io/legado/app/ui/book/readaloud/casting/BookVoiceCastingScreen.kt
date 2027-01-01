@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
@@ -27,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +47,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -56,10 +61,18 @@ import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.ui.book.knowledge.CharacterAvatarCropDialog
 import io.legado.app.ui.book.knowledge.CharacterAvatarSourceSheet
 import io.legado.app.ui.book.knowledge.saveCharacterAvatar
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerIntent
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerSheet
+import io.legado.app.ui.book.readaloud.UnifiedVoiceOptionUi
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerUiState
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerTab
+import io.legado.app.ui.book.readaloud.cloudtts.FishAudioVoiceBrowserIntent
 import io.legado.app.ui.book.readaloud.cloudtts.FishAudioVoiceBrowserMode
-import io.legado.app.ui.book.readaloud.cloudtts.FishAudioVoiceBrowserSheet
-import io.legado.app.help.readaloud.playback.FishAudioVoiceSearch
 import io.legado.app.ui.book.readaloud.cloudtts.rememberFishAudioVoiceBrowserController
+import io.legado.app.ui.book.readaloud.rememberSavedVoicePreviewController
+import io.legado.app.ui.book.readaloud.toUnifiedOnlineVoicesUi
+import io.legado.app.help.readaloud.playback.FishAudioVoiceSearch
+import kotlinx.collections.immutable.toImmutableList
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.AppScaffold
@@ -92,8 +105,11 @@ fun BookVoiceCastingScreen(
     onBack: () -> Unit,
     onManageCloudTts: () -> Unit,
     onOpenCharacterDetail: (String) -> Unit,
+    onOpenGlobalSettings: () -> Unit = {},
     /** Wave B 负责传入当前 Fish Audio 引擎快照；缺省 null 时页面保持原有行为，不破坏调用方。 */
     fishEngine: CloudTtsEngine? = null,
+    /** 已通过网关完整性校验的 Fish 引擎 id 集合；用于禁用所属网关不可用的已收藏音色。 */
+    configuredEngineIds: Set<String> = emptySet(),
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -155,7 +171,9 @@ fun BookVoiceCastingScreen(
                 onIntent = onIntent,
                 onOpenCharacterDetail = onOpenCharacterDetail,
                 onManageCloudTts = onManageCloudTts,
+                onOpenGlobalSettings = onOpenGlobalSettings,
                 fishEngine = fishEngine,
+                configuredEngineIds = configuredEngineIds,
                 contentPadding = paddingValues,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -171,7 +189,9 @@ private fun VoiceCastingList(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     fishEngine: CloudTtsEngine? = null,
+    configuredEngineIds: Set<String> = emptySet(),
     onManageCloudTts: () -> Unit = {},
+    onOpenGlobalSettings: () -> Unit = {},
 ) {
     val specialItems = state.items.filter { it.kind != CastingSubjectKind.Character }
     val characters = state.items.filter { it.kind == CastingSubjectKind.Character }
@@ -189,14 +209,24 @@ private fun VoiceCastingList(
         searchVoices = FishAudioVoiceSearch.search,
     )
     val fishBrowserState by fishBrowserController.state.collectAsStateWithLifecycle()
+    val savedVoicePreview = rememberSavedVoicePreviewController()
     var fishTarget by remember { mutableStateOf<VoiceCastingItemUi?>(null) }
     fun openFishBrowser(target: VoiceCastingItemUi) {
-        val engine = fishEngine ?: return
         fishTarget = target
-        fishBrowserController.open(
-            engine = engine,
-            mode = FishAudioVoiceBrowserMode.SelectAndLock,
-        )
+        if (fishEngine != null) {
+            fishBrowserController.open(
+                engine = fishEngine,
+                mode = FishAudioVoiceBrowserMode.SelectAndLock,
+            )
+        } else {
+            fishBrowserController.dismiss()
+        }
+    }
+    LaunchedEffect(fishTarget) {
+        if (fishTarget == null) {
+            fishBrowserController.dismiss()
+            savedVoicePreview.stop()
+        }
     }
     val avatarContext = LocalContext.current
     val imagePicker = rememberLauncherForActivityResult(
@@ -289,9 +319,7 @@ private fun VoiceCastingList(
                         editingId = null
                         onIntent(BookVoiceCastingIntent.Refresh)
                     },
-                    onBrowseFishVoice = if (fishEngine != null) {
-                        { openFishBrowser(item) }
-                    } else null,
+                    onBrowseFishVoice = { openFishBrowser(item) },
                 )
             }
             item(key = "section", contentType = "section") {
@@ -337,9 +365,7 @@ private fun VoiceCastingList(
                                 editingId = null
                                 onIntent(BookVoiceCastingIntent.Refresh)
                             },
-                            onBrowseFishVoice = if (fishEngine != null) {
-                                { openFishBrowser(item) }
-                            } else null,
+                            onBrowseFishVoice = { openFishBrowser(item) },
                             dragModifier = Modifier
                                 .reorderAccessibility(
                                     index = index,
@@ -384,38 +410,116 @@ private fun VoiceCastingList(
                 onIntent(BookVoiceCastingIntent.Refresh)
             },
         )
-        FishAudioVoiceBrowserSheet(
-            state = fishBrowserState,
-            onDismiss = {
-                fishTarget = null
-                fishBrowserController.dismiss()
-            },
-            onIntent = { fishBrowserController.onIntent(it) },
-            onPrimaryAction = { item ->
-                val target = fishTarget
-                val engine = fishEngine
-                if (target != null && engine != null) {
-                    onIntent(
-                        BookVoiceCastingIntent.AddAndLockFishAudioVoice(
-                            subjectType = target.subjectType,
-                            subjectId = target.subjectId,
-                            engineId = engine.id,
-                            descriptor = item.descriptor,
+        val pickerTarget = fishTarget
+        val pickerOptions = state.voices.map { voice ->
+            val engineConfigured = voice.engineId in configuredEngineIds
+            UnifiedVoiceOptionUi(
+                id = voice.id,
+                name = voice.name,
+                subtitle = voice.engineName,
+                sampleAudioUrl = voice.sampleAudioUrl,
+                isGlobalDefault = false,
+                selected = pickerTarget?.voiceId == voice.id,
+                selectable = voice.selectable && engineConfigured,
+                engineConfigured = engineConfigured,
+            )
+        }
+        UnifiedVoicePickerSheet(
+            state = UnifiedVoicePickerUiState(
+                visible = pickerTarget != null,
+                showFollowGlobal = false,
+                followGlobal = false,
+                savedVoices = pickerOptions.toImmutableList(),
+                online = fishBrowserState.toUnifiedOnlineVoicesUi(),
+                savedPreviewVoiceId = savedVoicePreview.voiceId,
+                savedPreviewPlaying = savedVoicePreview.playing,
+                gatewayConfigured = fishEngine != null,
+            ),
+            title = stringResource(R.string.voice_picker_title_character),
+            onIntent = { intent ->
+                when (intent) {
+                    UnifiedVoicePickerIntent.Dismiss -> {
+                        fishTarget = null
+                        fishBrowserController.dismiss()
+                        savedVoicePreview.stop()
+                    }
+                    UnifiedVoicePickerIntent.FollowGlobalSelected -> Unit
+                    is UnifiedVoicePickerIntent.SelectSavedVoice -> {
+                        val target = pickerTarget
+                        if (target != null) {
+                            onIntent(
+                                BookVoiceCastingIntent.LockSavedVoice(
+                                    subjectType = target.subjectType,
+                                    subjectId = target.subjectId,
+                                    voiceId = intent.voiceId,
+                                )
+                            )
+                        }
+                        fishTarget = null
+                        fishBrowserController.dismiss()
+                        savedVoicePreview.stop()
+                    }
+                    is UnifiedVoicePickerIntent.SelectOnlineVoice -> {
+                        val target = pickerTarget
+                        val engine = fishEngine
+                        if (target != null && engine != null) {
+                            onIntent(
+                                BookVoiceCastingIntent.AddAndLockFishAudioVoice(
+                                    subjectType = target.subjectType,
+                                    subjectId = target.subjectId,
+                                    engineId = engine.id,
+                                    descriptor = intent.item.descriptor,
+                                )
+                            )
+                            fishTarget = null
+                            fishBrowserController.dismiss()
+                            savedVoicePreview.stop()
+                        } else if (engine == null) {
+                            fishTarget = null
+                            fishBrowserController.dismiss()
+                            savedVoicePreview.stop()
+                            onOpenGlobalSettings()
+                        } else {
+                            fishTarget = null
+                            fishBrowserController.dismiss()
+                            savedVoicePreview.stop()
+                        }
+                    }
+                    is UnifiedVoicePickerIntent.ToggleSavedPreview -> {
+                        pickerOptions.firstOrNull { it.id == intent.voiceId }?.let {
+                            savedVoicePreview.toggle(it)
+                        }
+                    }
+                    is UnifiedVoicePickerIntent.QueryChanged ->
+                        fishBrowserController.onIntent(
+                            FishAudioVoiceBrowserIntent.QueryChanged(intent.query)
                         )
-                    )
+                    is UnifiedVoicePickerIntent.SelectFilter ->
+                        fishBrowserController.onIntent(
+                            FishAudioVoiceBrowserIntent.SelectFilter(intent.filter)
+                        )
+                    UnifiedVoicePickerIntent.Retry ->
+                        fishBrowserController.onIntent(FishAudioVoiceBrowserIntent.Retry)
+                    UnifiedVoicePickerIntent.LoadMore ->
+                        fishBrowserController.onIntent(FishAudioVoiceBrowserIntent.LoadMore)
+                    is UnifiedVoicePickerIntent.ToggleOnlinePreview ->
+                        fishBrowserController.onIntent(
+                            FishAudioVoiceBrowserIntent.TogglePreview(intent.voiceId)
+                        )
+                    is UnifiedVoicePickerIntent.SelectTab -> {
+                        if (intent.tab == UnifiedVoicePickerTab.Mine) {
+                            fishBrowserController.stopPreview()
+                        } else {
+                            savedVoicePreview.stop()
+                        }
+                    }
+                    UnifiedVoicePickerIntent.OpenGatewaySettings -> {
+                        fishTarget = null
+                        fishBrowserController.dismiss()
+                        savedVoicePreview.stop()
+                        onOpenGlobalSettings()
+                    }
                 }
-                fishTarget = null
-                fishBrowserController.dismiss()
-            },
-            onConfigure = {
-                fishTarget = null
-                fishBrowserController.dismiss()
-                onManageCloudTts()
-            },
-            onSwitchToFreeModel = {
-                fishTarget = null
-                fishBrowserController.dismiss()
-                onManageCloudTts()
             },
         )
         CharacterAvatarSourceSheet(
@@ -591,11 +695,31 @@ private fun VoiceCastingCard(
 
                 isCharacter -> {
                     {
-                        CastRoleRowActions(
-                            editing = editing,
-                            onToggleEdit = onToggleEdit,
-                            onDelete = onDelete,
-                            onSetAvatar = onSetAvatar,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (onBrowseFishVoice != null) {
+                                CastVoiceEntryButton(
+                                    onClick = onBrowseFishVoice,
+                                    testTag = "cast_voice_entry_${item.subjectId}",
+                                )
+                            }
+                            CastRoleRowActions(
+                                editing = editing,
+                                onToggleEdit = onToggleEdit,
+                                onDelete = onDelete,
+                                onSetAvatar = onSetAvatar,
+                            )
+                        }
+                    }
+                }
+
+                onBrowseFishVoice != null -> {
+                    {
+                        CastVoiceEntryButton(
+                            onClick = onBrowseFishVoice,
+                            testTag = "cast_voice_entry_${item.subjectId}",
                         )
                     }
                 }
@@ -630,6 +754,32 @@ private fun VoiceCastingCard(
                 )
             }
         }
+    }
+}
+
+/** 每行直达音色选择器的入口：不需要先展开行内编辑面板，触控目标不小于 48dp。 */
+@Composable
+private fun CastVoiceEntryButton(
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val description = stringResource(R.string.cast_voice_picker_entry)
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppIcon(
+            imageVector = Icons.Default.GraphicEq,
+            contentDescription = description,
+            tint = LegadoTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 

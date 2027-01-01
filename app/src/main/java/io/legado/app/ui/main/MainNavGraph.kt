@@ -42,12 +42,14 @@ import io.legado.app.core.ui.morph.isAnchorVisibleInScreen
 import io.legado.app.core.ui.player.PlayerMorphAppearance
 import io.legado.app.core.ui.player.PlayerMorphHost
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
+import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.model.BookSearchScope
 import io.legado.app.domain.model.PlaybackCapsuleSource
 import io.legado.app.domain.model.PlaybackCapsuleState
-import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.settings.AppUiConfiguration
 import io.legado.app.feature.reader.platform.ReaderPerfTrace
+import io.legado.app.help.readaloud.playback.isReadAloudGatewayConfigured
+import io.legado.app.help.readaloud.playback.resolveSelectableReadAloudGateway
 import io.legado.app.model.AudioPlay
 import io.legado.app.model.Download
 import io.legado.app.model.ReadAloudSessionStore
@@ -107,7 +109,7 @@ import io.legado.app.ui.book.readRecord.ReadRecordOverviewRouteScreen
 import io.legado.app.ui.book.readRecord.ReadRecordRouteScreen
 import io.legado.app.ui.book.readaloud.ReadAloudPlayerOverlayBus
 import io.legado.app.ui.book.readaloud.cache.TtsCacheRouteScreen
-import io.legado.app.ui.book.readaloud.cast.MultiRoleRuleRouteScreen
+import io.legado.app.ui.book.readaloud.global.GlobalReadAloudSettingsRouteScreen
 import io.legado.app.ui.book.readaloud.casting.BookVoiceCastingScreen
 import io.legado.app.ui.book.readaloud.casting.BookVoiceCastingViewModel
 import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsEffect
@@ -192,6 +194,7 @@ import io.legado.app.utils.toggleSystemBar
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -683,8 +686,8 @@ fun MainActivity.mainEntryProvider(
             onNavigateToOther = { pushRoute(MainRouteSettingsOther) },
             onNavigateToRead = { pushRoute(MainRouteSettingsRead) },
             onNavigateToManga = { pushRoute(MainRouteSettingsManga()) },
-            // 朗读规则 hub：入口从「我的」移到设置，页面标题与这里统一叫「朗读设置」
-            onNavigateToReadAloud = { pushRoute(MainRouteMultiRoleRule) },
+            // 全局朗读设置：入口从「我的」移到设置，页面标题与这里统一叫「朗读设置」
+            onNavigateToReadAloud = { pushRoute(MainRouteGlobalReadAloudSettings) },
             onNavigateToCover = { pushRoute(MainRouteSettingsCover) },
             onNavigateToTheme = { pushRoute(MainRouteSettingsTheme) },
             onNavigateToBackup = { pushRoute(MainRouteSettingsBackup) },
@@ -981,9 +984,7 @@ fun MainActivity.mainEntryProvider(
                 },
                 animatedVisibilityScope = LocalNavAnimatedContentScope.current,
                 sharedCoverKey = route.sharedCoverKey,
-                isTopRoute = (backStack.lastOrNull() as? MainRouteReadBook)?.let {
-                    route.bookUrl == null || it.bookUrl == route.bookUrl
-                } ?: false,
+                isTopRoute = backStack.lastOrNull() == route,
                 onEffectsReady = { effectsReady.complete(Unit) },
                 onOpenToc = { bookUrl, page -> onNavigateToRoute(MainRouteToc(bookUrl, page)) },
                 onOpenTocRulePreview = { bookUrl, tocRegex ->
@@ -1034,6 +1035,9 @@ fun MainActivity.mainEntryProvider(
                         )
                     )
                 },
+                onOpenGlobalReadAloudSettings = {
+                    onNavigateToRoute(MainRouteGlobalReadAloudSettings)
+                },
                 onOpenTtsCache = {
                     onNavigateToRoute(MainRouteTtsCache)
                 },
@@ -1079,6 +1083,7 @@ fun MainActivity.mainEntryProvider(
                 onDispose {
                     pauseReader()
                     readBookViewModel.onIntent(ReadBookIntent.OnDispose)
+                    readBookViewModel.onReaderRouteDisposed(route.bookUrl)
                     lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
                     if (activeReadBookInputHandler === controller) {
                         activeReadBookInputHandler = null
@@ -1101,6 +1106,10 @@ fun MainActivity.mainEntryProvider(
                 collectorReady[0] = true
                 readBookViewModel.initData(initRequest, initialBook) {
                     readBookViewModel.markJustInitData()
+                    // 「目标书加载完成」事件与入场完成共用同一消费方法，避免谁先到谁漏掉。
+                    readBookViewModel.consumePendingClassicReadAloudControls(
+                        isTopReader = backStack.lastOrNull() == route
+                    )
                     controller.onRouteInitialized()
                     if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                         resumeReader()
@@ -1640,22 +1649,37 @@ fun MainActivity.mainEntryProvider(
         )
         val cloudTtsEngineGateway: CloudTtsEngineGateway =
             org.koin.compose.koinInject()
-        val fishEngine = cloudTtsEngineGateway.observeAll()
-            .map { engines ->
-                engines.firstOrNull { it.provider == CloudTtsProviderType.FishAudio }
-            }
-            .collectAsStateWithLifecycle(initialValue = null)
+        val settingsGateway: ReadAloudSettingsGateway =
+            org.koin.compose.koinInject()
+        val (fishEngine, configuredEngineIds) = combine(
+            cloudTtsEngineGateway.observeAllReadOnly(),
+            settingsGateway.settings,
+            bookRepository.flowBook(route.bookUrl),
+        ) { engines, settings, book ->
+            resolveSelectableReadAloudGateway(
+                engines = engines,
+                settingsTtsEngine = settings.ttsEngine,
+                bookTtsEngine = book?.getTtsEngine(),
+            ) to engines
+                .filter(::isReadAloudGatewayConfigured)
+                .mapTo(mutableSetOf()) { it.id }
+        }
+            .collectAsStateWithLifecycle(initialValue = null to emptySet<String>())
             .value
         BookVoiceCastingScreen(
             state = viewModel.uiState.collectAsStateWithLifecycle().value,
             onIntent = viewModel::onIntent,
             effects = viewModel.effects,
             onBack = { onNavigateBack() },
-            onManageCloudTts = { onNavigateToRoute(MainRouteCloudTtsEngines(route.bookUrl)) },
+            onManageCloudTts = {
+                onNavigateToRoute(MainRouteCloudTtsEngines(route.bookUrl, voicesOnly = true))
+            },
             onOpenCharacterDetail = { characterId ->
                 onNavigateToRoute(MainRouteBookCharacterDetail(route.bookUrl, characterId))
             },
+            onOpenGlobalSettings = { onNavigateToRoute(MainRouteGlobalReadAloudSettings) },
             fishEngine = fishEngine,
+            configuredEngineIds = configuredEngineIds,
         )
     }
 
@@ -1681,6 +1705,7 @@ fun MainActivity.mainEntryProvider(
             effects = viewModel.effects,
             onBack = { onNavigateBack() },
             initialTab = route.initialTab,
+            voicesOnly = route.voicesOnly,
         )
     }
 
@@ -1822,11 +1847,19 @@ fun MainActivity.mainEntryProvider(
         AllBookmarkRouteScreen(onBack = { onNavigateBack() })
     }
 
-    entry<MainRouteMultiRoleRule> {
-        MultiRoleRuleRouteScreen(
+    entry<MainRouteGlobalReadAloudSettings> {
+        GlobalReadAloudSettingsRouteScreen(
             onBackClick = { onNavigateBack() },
-            onNavigateToEngines = { pushRoute(MainRouteCloudTtsEngines()) },
-            onNavigateToCastModel = { pushRoute(MainRouteSettingsAi) },
+            onOpenVoiceLibrary = {
+                pushRoute(
+                    MainRouteCloudTtsEngines(
+                        initialTab = io.legado.app.ui.book.readaloud.cloudtts.CloudTtsTab.Voices.ordinal,
+                        voicesOnly = true,
+                    )
+                )
+            },
+            onOpenAiSettings = { pushRoute(MainRouteSettingsAi) },
+            onOpenTtsCache = { pushRoute(MainRouteTtsCache) },
         )
     }
 
@@ -2077,10 +2110,18 @@ private fun MainEntryNavigation.SettingsDestinationContent(
             )
         }
         SettingsSearchPage.ReadAloud -> {
-            MultiRoleRuleRouteScreen(
+            GlobalReadAloudSettingsRouteScreen(
                 onBackClick = { onNavigateBack() },
-                onNavigateToEngines = { pushRoute(MainRouteCloudTtsEngines()) },
-                onNavigateToCastModel = { pushRoute(MainRouteSettingsAi) },
+                onOpenVoiceLibrary = {
+                    pushRoute(
+                        MainRouteCloudTtsEngines(
+                            initialTab = io.legado.app.ui.book.readaloud.cloudtts.CloudTtsTab.Voices.ordinal,
+                            voicesOnly = true,
+                        )
+                    )
+                },
+                onOpenAiSettings = { pushRoute(MainRouteSettingsAi) },
+                onOpenTtsCache = { pushRoute(MainRouteTtsCache) },
             )
         }
         SettingsSearchPage.Cover -> {

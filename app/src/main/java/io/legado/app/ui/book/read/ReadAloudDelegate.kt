@@ -246,6 +246,10 @@ class ReadAloudDelegate(
         host.emitEffect(ReadBookEffect.OpenTtsEnginesAndVoices(initialTab))
     }
 
+    fun openGlobalReadAloudSettings() {
+        host.emitEffect(ReadBookEffect.OpenGlobalReadAloudSettings)
+    }
+
     fun openTtsCache() {
         host.emitEffect(ReadBookEffect.OpenTtsCache)
     }

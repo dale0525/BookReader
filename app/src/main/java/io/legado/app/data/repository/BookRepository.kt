@@ -197,6 +197,14 @@ class BookRepository(
         }
     }
 
+    /** 仅供外层 `withTransaction` 内调用：不切 Dispatchers.IO，避免 Room 事务线程断言回滚。 */
+    internal suspend fun getBookInTransaction(bookUrl: String): Book? = bookDao.getBook(bookUrl)
+
+    /** 仅供外层 `withTransaction` 内调用：不切 Dispatchers.IO，保证与绑定写入同事务。 */
+    internal suspend fun updateInTransaction(vararg book: Book) {
+        bookDao.update(*book)
+    }
+
     suspend fun upVideoPlayProgress(
         bookUrl: String,
         index: Int,

@@ -19,7 +19,48 @@ object ReadAloudControlsRequestBus {
     private val _events = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val events: SharedFlow<Unit> = _events
 
+    private var pendingBookUrl: String? = null
+
     fun request() {
         _events.tryEmit(Unit)
+    }
+
+    /**
+     * 需要新开阅读界面时先登记待处理请求；目标阅读页入场稳定后消费并打开经典朗读控制。
+     * 空字符串表示不限定 bookUrl（路由使用「最后读过的书」）。
+     */
+    @Synchronized
+    fun requestPending(bookUrl: String?) {
+        pendingBookUrl = bookUrl.orEmpty().trim()
+    }
+
+    /**
+     * 仅当「入场完成」或「目标书加载完成」事件同时满足以下条件时才原子消费：
+     * 当前顶层路由是目标阅读页，且已加载书籍 URL 与待办 URL 匹配（空待办为通配）。
+     */
+    @Synchronized
+    fun consumePendingForReader(
+        isTopReader: Boolean,
+        loadedBookUrl: String?,
+    ): Boolean {
+        if (!isTopReader) return false
+        val pending = pendingBookUrl ?: return false
+        val loaded = loadedBookUrl.orEmpty().trim()
+        if (pending.isNotEmpty() && pending != loaded) return false
+        pendingBookUrl = null
+        return true
+    }
+
+    /**
+     * 退出阅读页时取消待办。只取消属于该退出路由的待办，避免切书时旧路由 onDispose
+     * 误取消新目标书已经登记的待办。
+     */
+    @Synchronized
+    fun cancelPendingForReader(routeBookUrl: String?) {
+        val pending = pendingBookUrl ?: return
+        val route = routeBookUrl.orEmpty().trim()
+        if (pending.isEmpty() || (route.isNotEmpty() && route == pending)) {
+            pendingBookUrl = null
+        }
     }
 }

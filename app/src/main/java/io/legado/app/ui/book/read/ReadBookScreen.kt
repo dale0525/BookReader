@@ -13,10 +13,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.legado.app.model.ReadAloud
 import io.legado.app.R
 import io.legado.app.data.repository.ReadPreferences
 import io.legado.app.domain.usecase.BookmarkTargetVerdict
@@ -39,8 +41,6 @@ import io.legado.app.ui.book.read.sheet.MoreConfigSheet
 import io.legado.app.ui.book.read.sheet.PageAnimConfigSheet
 import io.legado.app.ui.book.read.sheet.PageKeyConfigSheet
 import io.legado.app.ui.book.read.sheet.PhotoSheet
-import io.legado.app.ui.book.read.sheet.ReadAloudConfigContent
-import io.legado.app.ui.book.read.sheet.rememberReadAloudAiReadiness
 import io.legado.app.ui.book.read.sheet.ReadAloudNumberConfigSheet
 import io.legado.app.ui.book.read.sheet.ReaderMoreActionsSheet
 import io.legado.app.ui.book.read.sheet.ShadowSetSheet
@@ -49,7 +49,12 @@ import io.legado.app.ui.book.read.sheet.TextProcessingSheet
 import io.legado.app.ui.book.read.sheet.TitleBarActionConfigSheet
 import io.legado.app.ui.book.read.sheet.ToolButtonConfigSheet
 import io.legado.app.ui.book.read.sheet.UnderlineConfigSheet
+import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerEffect
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerViewModel
+import io.legado.app.ui.book.readaloud.sheet.BookReadAloudSheetHost
+import io.legado.app.ui.book.readaloud.sheet.BookReadAloudSheetIntent
+import io.legado.app.ui.book.readaloud.sheet.BookReadAloudSheetUiState
+import io.legado.app.ui.book.readaloud.sheet.rememberBookCastCount
 import io.legado.app.ui.dict.DictSheet
 import io.legado.app.ui.widget.components.FontFolderState
 import io.legado.app.ui.widget.components.FontSelectSheet
@@ -425,6 +430,8 @@ private fun ReadBookSheetContent(
 ) {
     val visibleState =
         if (sheetsVisible) state else state.copy(sheetStack = kotlinx.collections.immutable.persistentListOf())
+    val context = LocalContext.current
+    val resources = LocalResources.current
 
     // Each mounted layer composes its own sheet; show controls its enter/exit animation.
     fun dismissSheet(sheet: ReadBookSheet?): () -> Unit = {
@@ -726,6 +733,18 @@ private fun ReadBookSheetContent(
     val aloudPlayerViewModel: ReadAloudPlayerViewModel =
         org.koin.compose.koinInject()
     val aloudPlayerShellState by aloudPlayerViewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(aloudPlayerViewModel) {
+        aloudPlayerViewModel.effects.collect { effect ->
+            when (effect) {
+                is ReadAloudPlayerEffect.ShowError -> {
+                    if (aloudPlayerViewModel.claimShowErrorEffect(effect)) {
+                        context.toastOnUi(resources.getString(effect.messageRes))
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
     /*
      * 朗读设置是窗口级浮层（AppModalBottomSheet 在 miuix 引擎下走独立窗口），压上整屏页时它
      * 不会跟着下沉，于是从「引擎与音色」「角色与配音」里那几个跳转项进新页面时，朗读设置
@@ -738,21 +757,81 @@ private fun ReadBookSheetContent(
     // 听书播放页是 Activity 级 morph 浮层（见 ReadAloudPlayerMorphHost），阅读器内
     // 只保留经典控制面板自己的朗读配置卡片；两者共用同一份配置内容。
     if (state.activeSheet is ReadBookSheet.ReadAloudConfig) {
-        AppModalBottomSheet(
-            show = visibleState.findSheet<ReadBookSheet.ReadAloudConfig>() != null && readerIsTop,
-            onDismissRequest = dismissSheet(visibleState.findSheet<ReadBookSheet.ReadAloudConfig>()),
-            title = stringResource(R.string.aloud_config),
-        ) {
-            ReadAloudConfigContent(
-                state = state,
-                playerState = aloudPlayerShellState,
-                onIntent = onIntent,
-                onPlayerIntent = aloudPlayerViewModel::onIntent,
-                selectedTab = state.readAloudConfigTab,
-                onTabSelected = { onIntent(ReadBookIntent.SetReadAloudConfigTab(it)) },
-                aiReadiness = rememberReadAloudAiReadiness(state.book?.bookUrl.orEmpty()),
-            )
-        }
+        val aloudBookUrl = state.book?.bookUrl.orEmpty()
+        val aloudChapterIndex = state.durChapterIndex
+        val aloudPreCache by ReadAloud.preCacheState.collectAsStateWithLifecycle()
+        val aloudCastCount = rememberBookCastCount(aloudBookUrl)
+        BookReadAloudSheetHost(
+            state = BookReadAloudSheetUiState(
+                visible = visibleState.findSheet<ReadBookSheet.ReadAloudConfig>() != null &&
+                    readerIsTop,
+                bookName = state.bookName.ifBlank { state.book?.name.orEmpty() },
+                chapterIndex = aloudChapterIndex,
+                castCount = aloudCastCount,
+                preCache = aloudPreCache.stateFor(aloudBookUrl, aloudChapterIndex),
+                speed = state.readAloudTtsSpeechRate,
+                timerMode = state.readAloudTimerMode,
+                timerMinutes = state.readAloudTtsTimer,
+                timerChapters = state.readAloudTimerChapters,
+                finishCurrentChapterAfterTimer = state.readAloudFinishCurrentChapterAfterTimer,
+            ),
+            bookUrl = aloudBookUrl,
+            bookTtsEngine = state.book?.getTtsEngine(),
+            onIntent = { intent ->
+                when (intent) {
+                    BookReadAloudSheetIntent.Dismiss ->
+                        dismissSheet(visibleState.findSheet<ReadBookSheet.ReadAloudConfig>())
+                    BookReadAloudSheetIntent.OpenNarratorPicker -> Unit
+                    BookReadAloudSheetIntent.OpenVoiceCasting ->
+                        onIntent(ReadBookIntent.OpenBookVoiceCasting)
+                    BookReadAloudSheetIntent.OpenSpeechPreview ->
+                        onIntent(ReadBookIntent.OpenChapterSpeechPreview)
+                    is BookReadAloudSheetIntent.PreCacheChapter -> {
+                        if (aloudBookUrl.isNotBlank() && aloudChapterIndex >= 0) {
+                            ReadAloud.preCacheChapter(
+                                context,
+                                aloudBookUrl,
+                                aloudChapterIndex,
+                                intent.includeNextChapter,
+                            )
+                        }
+                    }
+                    BookReadAloudSheetIntent.CancelPreCache ->
+                        ReadAloud.cancelPreCacheChapter(context)
+                    is BookReadAloudSheetIntent.SetSpeed ->
+                        onIntent(ReadBookIntent.SetReadAloudTtsSpeechRate(intent.value))
+                    is BookReadAloudSheetIntent.SetTimerMode ->
+                        onIntent(ReadBookIntent.SetReadAloudTimerMode(intent.value))
+                    is BookReadAloudSheetIntent.SetTimerMinutes ->
+                        onIntent(ReadBookIntent.SetReadAloudTtsTimer(intent.value))
+                    is BookReadAloudSheetIntent.SetTimerChapters ->
+                        onIntent(ReadBookIntent.SetReadAloudTimerChapters(intent.value))
+                    is BookReadAloudSheetIntent.SetFinishCurrentChapterAfterTimer ->
+                        onIntent(ReadBookIntent.SetFinishCurrentChapterAfterTimer(intent.value))
+                    BookReadAloudSheetIntent.OpenFullscreenPlayer ->
+                        onIntent(ReadBookIntent.OpenReadAloudPlayer)
+                    BookReadAloudSheetIntent.SwitchToClassicPanel -> Unit
+                    BookReadAloudSheetIntent.OpenGlobalSettings ->
+                        onIntent(ReadBookIntent.OpenGlobalReadAloudSettings)
+                }
+            },
+            onSelectFollowGlobal = {
+                aloudPlayerViewModel.selectBookNarratorVoice(aloudBookUrl, null)
+            },
+            onSelectSavedVoice = { voiceId ->
+                aloudPlayerViewModel.selectBookNarratorVoice(aloudBookUrl, voiceId)
+            },
+            onSelectOnlineVoice = { engineId, descriptor ->
+                aloudPlayerViewModel.selectBookNarratorFishVoice(
+                    aloudBookUrl,
+                    engineId,
+                    descriptor,
+                )
+            },
+            onOpenGlobalSettings = {
+                onIntent(ReadBookIntent.OpenGlobalReadAloudSettings)
+            },
+        )
     }
 
     val dictSheet = state.findSheet<ReadBookSheet.Dict>()

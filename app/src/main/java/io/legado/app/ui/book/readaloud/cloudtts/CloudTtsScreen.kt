@@ -55,6 +55,12 @@ import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.profile
+import io.legado.app.ui.book.readaloud.UnifiedVoiceOptionUi
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerIntent
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerSheet
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerTab
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerUiState
+import io.legado.app.ui.book.readaloud.toUnifiedOnlineVoicesUi
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.AppFloatingActionButton
@@ -100,6 +106,7 @@ fun CloudTtsScreen(
     effects: Flow<CloudTtsEffect>,
     onBack: () -> Unit,
     initialTab: Int? = null,
+    voicesOnly: Boolean = false,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
@@ -111,14 +118,22 @@ fun CloudTtsScreen(
     val fishBrowserState by fishBrowserController.state.collectAsStateWithLifecycle()
     val latestState by rememberUpdatedState(state)
     // tab 是唯一事实源（在 VM 里）：点 tab / 滑页都回到同一个 SelectTab，见 rememberTabPagerState
+    val effectiveTab = if (voicesOnly) CloudTtsTab.Voices else state.selectedTab
     val pagerState = rememberTabPagerState(
-        selectedIndex = state.selectedTab.ordinal,
-        pageCount = CloudTtsTab.entries.size,
+        selectedIndex = if (voicesOnly) 0 else state.selectedTab.ordinal,
+        pageCount = if (voicesOnly) 1 else CloudTtsTab.entries.size,
         onPageSelected = { page ->
-            CloudTtsTab.entries.getOrNull(page)
-                ?.let { onIntent(CloudTtsIntent.SelectTab(it)) }
+            if (!voicesOnly) {
+                CloudTtsTab.entries.getOrNull(page)
+                    ?.let { onIntent(CloudTtsIntent.SelectTab(it)) }
+            }
         },
     )
+    LaunchedEffect(voicesOnly) {
+        if (voicesOnly && state.selectedTab != CloudTtsTab.Voices) {
+            onIntent(CloudTtsIntent.SelectTab(CloudTtsTab.Voices))
+        }
+    }
     // 仅进入或 initialTab 变化时切换一次；之后用户手动点页签/滑页不被劫持。
     LaunchedEffect(initialTab) {
         val target = initialTab?.let { CloudTtsTab.entries.getOrNull(it) } ?: return@LaunchedEffect
@@ -181,10 +196,13 @@ fun CloudTtsScreen(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             GlassMediumFlexibleTopAppBar(
-                title = stringResource(R.string.read_aloud_engines_and_voices),
+                title = stringResource(
+                    if (voicesOnly) R.string.global_read_aloud_my_voices
+                    else R.string.read_aloud_engines_and_voices
+                ),
                 navigationIcon = { TopBarNavigationButton(onClick = onBack) },
                 actions = {
-                    if (state.selectedTab == CloudTtsTab.Voices) {
+                    if (effectiveTab == CloudTtsTab.Voices) {
                         TopBarActionButton(
                             onClick = { onIntent(CloudTtsIntent.ToggleVoiceBatchMode) },
                             imageVector = if (state.voiceBatchMode) {
@@ -201,7 +219,7 @@ fun CloudTtsScreen(
                             ),
                         )
                     }
-                    if (state.selectedTab == CloudTtsTab.Engines) {
+                    if (effectiveTab == CloudTtsTab.Engines) {
                         TopBarActionButton(
                             onClick = { showAddEngineSheet = true },
                             imageVector = Icons.Default.Add,
@@ -234,25 +252,27 @@ fun CloudTtsScreen(
                 },
                 scrollBehavior = scrollBehavior,
                 bottomContent = {
-                    AppTabRow(
-                        tabTitles = listOf(
-                            stringResource(R.string.cloud_tts_voices_tab),
-                            stringResource(R.string.cloud_tts_engines_tab),
-                        ),
-                        selectedTabIndex = state.selectedTab.ordinal,
-                        // 点 tab 只派发意图；滚页交给上面那个 LaunchedEffect，保持一条同步路径
-                        onTabSelected = { page ->
-                            onIntent(CloudTtsIntent.SelectTab(CloudTtsTab.entries[page]))
-                        },
-                        isScrollable = false,
-                    )
+                    if (!voicesOnly) {
+                        AppTabRow(
+                            tabTitles = listOf(
+                                stringResource(R.string.cloud_tts_voices_tab),
+                                stringResource(R.string.cloud_tts_engines_tab),
+                            ),
+                            selectedTabIndex = state.selectedTab.ordinal,
+                            // 点 tab 只派发意图；滚页交给上面那个 LaunchedEffect，保持一条同步路径
+                            onTabSelected = { page ->
+                                onIntent(CloudTtsIntent.SelectTab(CloudTtsTab.entries[page]))
+                            },
+                            isScrollable = false,
+                        )
+                    }
                 }
             )
         },
         floatingActionButton = {
             // 引擎配置 Tab 不再保留右下角悬浮 FAB：它会压住 Fish 卡片底部按钮，
             // 新增引擎入口已移到 TopBar actions。这里只服务音色预设 Tab。
-            if (state.selectedTab == CloudTtsTab.Voices) {
+            if (effectiveTab == CloudTtsTab.Voices) {
                 // 批量操作放右下角折叠菜单：列表顶部那条横排按钮划到下面就够不着了
                 if (state.voiceBatchMode) {
                     val selectedCount = state.selectedVoiceIds.size
@@ -522,18 +542,64 @@ fun CloudTtsScreen(
             onIntent(CloudTtsIntent.MarkFishAudioKeyInvalid)
         }
     }
-    FishAudioVoiceBrowserSheet(
-        state = fishBrowserState,
-        onDismiss = { fishBrowserController.dismiss() },
-        onIntent = { fishBrowserController.onIntent(it) },
-        onPrimaryAction = { item ->
-            onIntent(CloudTtsIntent.AddFishAudioVoice(item.descriptor))
-        },
-        onConfigure = { fishBrowserController.dismiss() },
-        onSwitchToFreeModel = {
-            fishBrowserController.dismiss()
-            onIntent(CloudTtsIntent.SelectFishAudioModel(CloudTtsFishAudio.FREE_MODEL))
-            onIntent(CloudTtsIntent.OpenFishAudioVoiceBrowser)
+    UnifiedVoicePickerSheet(
+        state = UnifiedVoicePickerUiState(
+            visible = fishBrowserState.visible,
+            showFollowGlobal = false,
+            followGlobal = false,
+            savedVoices = state.voices.map { voice ->
+                UnifiedVoiceOptionUi(
+                    id = voice.id,
+                    name = voice.title,
+                    subtitle = voice.summary,
+                    selected = false,
+                    selectable = voice.engineConfigured,
+                    engineConfigured = voice.engineConfigured,
+                )
+            }.toImmutableList(),
+            online = fishBrowserState.toUnifiedOnlineVoicesUi(),
+        ),
+        title = stringResource(R.string.voice_picker_online),
+        onIntent = { intent ->
+            when (intent) {
+                UnifiedVoicePickerIntent.Dismiss -> fishBrowserController.dismiss()
+                UnifiedVoicePickerIntent.FollowGlobalSelected -> Unit
+                is UnifiedVoicePickerIntent.SelectSavedVoice -> {
+                    onIntent(CloudTtsIntent.SelectVoice(intent.voiceId))
+                    fishBrowserController.dismiss()
+                }
+                is UnifiedVoicePickerIntent.SelectOnlineVoice -> {
+                    onIntent(CloudTtsIntent.AddFishAudioVoice(intent.item.descriptor))
+                }
+                is UnifiedVoicePickerIntent.ToggleSavedPreview -> Unit
+                is UnifiedVoicePickerIntent.QueryChanged ->
+                    fishBrowserController.onIntent(
+                        FishAudioVoiceBrowserIntent.QueryChanged(intent.query)
+                    )
+                is UnifiedVoicePickerIntent.SelectFilter ->
+                    fishBrowserController.onIntent(
+                        FishAudioVoiceBrowserIntent.SelectFilter(intent.filter)
+                    )
+                UnifiedVoicePickerIntent.Retry ->
+                    fishBrowserController.onIntent(FishAudioVoiceBrowserIntent.Retry)
+                UnifiedVoicePickerIntent.LoadMore ->
+                    fishBrowserController.onIntent(FishAudioVoiceBrowserIntent.LoadMore)
+                is UnifiedVoicePickerIntent.ToggleOnlinePreview ->
+                    fishBrowserController.onIntent(
+                        FishAudioVoiceBrowserIntent.TogglePreview(intent.voiceId)
+                    )
+                is UnifiedVoicePickerIntent.SelectTab -> {
+                    if (intent.tab == UnifiedVoicePickerTab.Mine) {
+                        fishBrowserController.stopPreview()
+                    }
+                }
+                UnifiedVoicePickerIntent.OpenGatewaySettings -> {
+                    fishBrowserController.dismiss()
+                    if (!voicesOnly) {
+                        onIntent(CloudTtsIntent.SelectTab(CloudTtsTab.Engines))
+                    }
+                }
+            }
         },
     )
 }

@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>朗读设置</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#B1D18A",
+            "background-light": "#f7f8f6",
+            "background-dark": "#191d15",
+          },
+          fontFamily: {
+            "display": ["Public Sans"]
+          },
+          borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
+        },
+      },
+    }
+  </script>
+<style>
+    :root {
+      --m3-bg: #12140E;
+      --m3-surface-low: #1A1C16;
+      --m3-surface-container: #1E201A;
+      --m3-surface-high: #282B24;
+      --m3-surface-highest: #33362E;
+      --m3-on-surface: #E2E3D8;
+      --m3-on-surface-variant: #C5C8BA;
+      --m3-primary: #B1D18A;
+      --m3-on-primary: #1F3701;
+      --m3-primary-container: #354E16;
+      --m3-on-primary-container: #CDEDA3;
+      --m3-outline: #8F9285;
+      --m3-outline-variant: #44483D;
+    }
+
+    body {
+      background-color: var(--m3-bg);
+      color: var(--m3-on-surface);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .m3-topbar {
+      background-color: var(--m3-bg);
+    }
+
+    .m3-card {
+      background-color: var(--m3-surface-low);
+      border: 1px solid var(--m3-outline-variant);
+      border-radius: 16px;
+    }
+
+    .m3-on-surface { color: var(--m3-on-surface); }
+    .m3-on-surface-variant { color: var(--m3-on-surface-variant); }
+    .m3-on-primary { color: var(--m3-on-primary); }
+    .m3-primary-badge {
+      background-color: var(--m3-primary-container);
+      color: var(--m3-on-primary-container);
+    }
+    .m3-chip-muted {
+      background-color: var(--m3-surface-high);
+      color: var(--m3-on-surface-variant);
+    }
+
+    .m3-input-box {
+      background-color: var(--m3-surface-container);
+      border: 1px solid var(--m3-outline-variant);
+      border-radius: 12px;
+      transition: border-color 150ms ease;
+    }
+    .m3-input-box:focus-within {
+      border-color: var(--m3-primary);
+    }
+
+    .m3-option-tile {
+      background-color: var(--m3-surface-container);
+      border: 1px solid var(--m3-outline-variant);
+      border-radius: 12px;
+      transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+    }
+    .m3-option-tile.is-selected {
+      background-color: rgba(177, 209, 138, 0.1);
+      border-color: var(--m3-primary);
+    }
+
+    .m3-row-hover:hover {
+      background-color: var(--m3-surface-container);
+    }
+    .m3-divider {
+      border-color: var(--m3-outline-variant);
+    }
+
+    .m3-switch {
+      width: 52px;
+      height: 32px;
+      border-radius: 9999px;
+      background-color: var(--m3-surface-highest);
+      border: 2px solid var(--m3-outline);
+      position: relative;
+      transition: background-color 180ms ease, border-color 180ms ease;
+      flex-shrink: 0;
+    }
+    .m3-switch-thumb {
+      width: 16px;
+      height: 16px;
+      border-radius: 9999px;
+      background-color: var(--m3-outline);
+      position: absolute;
+      top: 50%;
+      left: 6px;
+      transform: translateY(-50%);
+      transition: all 180ms ease;
+    }
+    .m3-switch[aria-checked="true"] {
+      background-color: var(--m3-primary);
+      border-color: var(--m3-primary);
+    }
+    .m3-switch[aria-checked="true"] .m3-switch-thumb {
+      width: 24px;
+      height: 24px;
+      background-color: var(--m3-on-primary);
+      left: 22px;
+    }
+
+    .m3-stepper-btn {
+      background-color: var(--m3-surface-high);
+      color: var(--m3-on-surface);
+      border: 1px solid var(--m3-outline-variant);
+    }
+    .m3-stepper-btn:hover {
+      background-color: var(--m3-surface-highest);
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased">
+<header class="m3-topbar sticky top-0 z-30 w-full">
+<div class="max-w-2xl mx-auto flex items-center justify-between w-full px-4 h-16">
+<div class="flex items-center gap-2">
+<button aria-label="返回" class="w-12 h-12 -ml-2 rounded-full flex items-center justify-center m3-on-surface m3-row-hover active:scale-95 transition-transform duration-150" type="button">
+<span class="material-symbols-outlined text-[24px]">arrow_back</span>
+</button>
+<h1 class="text-[22px] font-semibold leading-7 tracking-tight m3-on-surface">朗读设置</h1>
+</div>
+<div class="w-12 h-12"></div>
+</div>
+</header>
+<main class="max-w-2xl mx-auto px-4 pt-2 pb-10 space-y-3">
+<!-- 卡片一：语音服务 -->
+<section class="m3-card p-4 space-y-4">
+<div class="flex items-center justify-between min-h-[32px]">
+<h2 class="text-[14px] font-semibold m3-on-surface">语音服务</h2>
+<span class="m3-primary-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-primary"></span>
+          已连接
+        </span>
+</div>
+<div class="space-y-3">
+<div>
+<label class="block text-[12px] m3-on-surface-variant mb-1.5" for="gateway-url">网关地址</label>
+<div class="m3-input-box flex items-center min-h-[48px] px-3.5">
+<input class="w-full bg-transparent border-0 p-0 text-[14px] m3-on-surface focus:ring-0 focus:outline-none" id="gateway-url" type="url" value="https://your-gateway.example.com/v1"/>
+</div>
+</div>
+<div>
+<label class="block text-[12px] m3-on-surface-variant mb-1.5" for="api-key">API Key</label>
+<div class="m3-input-box flex items-center min-h-[48px] pl-3.5 pr-1">
+<input class="w-full bg-transparent border-0 p-0 text-[14px] m3-on-surface focus:ring-0 focus:outline-none tracking-wider" id="api-key" type="password" value="sk-legado-secret-key-2025"/>
+<button aria-label="显示或隐藏密钥" class="w-12 h-12 rounded-full flex items-center justify-center m3-on-surface-variant active:scale-95 transition-transform duration-150 shrink-0 min-w-[48px] min-h-[48px]" id="toggle-api-key" type="button">
+<span class="material-symbols-outlined text-[20px]">visibility_off</span>
+</button>
+</div>
+<p class="mt-1.5 text-[12px] m3-on-surface-variant">切换域名自动清空旧密钥，本地加密保存</p>
+</div>
+</div>
+<div>
+<div class="text-[12px] m3-on-surface-variant mb-2">模型选择</div>
+<div class="grid grid-cols-2 gap-2.5" id="model-grid">
+<button class="m3-option-tile is-selected text-left p-3 min-h-[64px] flex flex-col justify-between active:scale-95" data-model="s3-pro-free" type="button">
+<div class="flex items-center justify-between gap-1.5 w-full">
+<span class="text-[12px] m3-on-surface-variant truncate">fishaudio</span>
+<span class="m3-primary-badge px-1.5 py-0.5 rounded text-[11px] font-medium shrink-0">免费推荐</span>
+</div>
+<div class="text-[14px] font-semibold m3-on-surface mt-1 truncate">s3-pro-free</div>
+</button>
+<button class="m3-option-tile text-left p-3 min-h-[64px] flex flex-col justify-between active:scale-95" data-model="s2.1-pro-free" type="button">
+<div class="flex items-center justify-between gap-1.5 w-full">
+<span class="text-[12px] m3-on-surface-variant truncate">fishaudio</span>
+</div>
+<div class="text-[14px] font-semibold m3-on-surface mt-1 truncate">s2.1-pro-free</div>
+</button>
+<button class="m3-option-tile text-left p-3 min-h-[64px] flex flex-col justify-between active:scale-95" data-model="s3-pro" type="button">
+<div class="flex items-center justify-between gap-1.5 w-full">
+<span class="text-[12px] m3-on-surface-variant truncate">fishaudio</span>
+<span class="m3-chip-muted px-1.5 py-0.5 rounded text-[11px] font-medium shrink-0">付费</span>
+</div>
+<div class="text-[14px] font-semibold m3-on-surface mt-1 truncate">s3-pro</div>
+</button>
+<button class="m3-option-tile text-left p-3 min-h-[64px] flex flex-col justify-between active:scale-95" data-model="custom" type="button">
+<div class="flex items-center justify-between gap-1.5 w-full">
+<span class="text-[12px] m3-on-surface-variant truncate">自定义</span>
+</div>
+<div class="text-[14px] font-semibold m3-on-surface mt-1 truncate">填写模型名</div>
+</button>
+</div>
+</div>
+<div class="flex items-start gap-2 pt-0.5">
+<span class="material-symbols-outlined text-[18px] m3-on-surface-variant shrink-0 mt-0.5">info</span>
+<p class="text-[12px] leading-5 m3-on-surface-variant">免费模型请求可能用于服务改进，敏感内容可切换付费模型</p>
+</div>
+<button class="w-full h-12 rounded-full bg-primary m3-on-primary text-[14px] font-semibold flex items-center justify-center gap-2 active:scale-[0.98] transition-transform duration-150" id="test-connection-btn" type="button">
+<span>连接测试</span>
+</button>
+</section>
+<!-- 卡片二：音色与默认旁白 -->
+<section class="m3-card overflow-hidden">
+<div class="px-4 pt-4 pb-2">
+<h2 class="text-[14px] font-semibold m3-on-surface">音色与默认旁白</h2>
+</div>
+<div class="divide-y m3-divider">
+<button class="w-full min-h-[56px] px-4 py-2.5 flex items-center justify-between gap-3 text-left m3-row-hover active:scale-[0.99] transition-transform duration-150" type="button">
+<span class="text-[14px] m3-on-surface">全局默认旁白音色</span>
+<span class="flex items-center gap-1 text-[14px] m3-on-surface-variant shrink-0">
+<span>青松</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+<button class="w-full min-h-[56px] px-4 py-2.5 flex items-center justify-between gap-3 text-left m3-row-hover active:scale-[0.99] transition-transform duration-150" type="button">
+<span class="text-[14px] m3-on-surface">我的音色库</span>
+<span class="flex items-center gap-1 text-[14px] m3-on-surface-variant shrink-0">
+<span>已收藏 6 个</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+</div>
+</section>
+<!-- 卡片三：AI 多角色与分析 -->
+<section class="m3-card overflow-hidden">
+<div class="px-4 pt-4 pb-2">
+<h2 class="text-[14px] font-semibold m3-on-surface">AI 多角色与分析</h2>
+</div>
+<div class="divide-y m3-divider">
+<div class="min-h-[56px] px-4 py-2.5 flex items-center justify-between gap-4">
+<span class="text-[14px] m3-on-surface">AI 多角色朗读</span>
+<button aria-checked="true" aria-label="AI 多角色朗读" class="min-w-[52px] min-h-[48px] bg-transparent border-0 p-0 flex items-center justify-center shrink-0" role="switch" type="button"><span class="w-[52px] h-[32px] rounded-full bg-[#B1D18A] flex items-center justify-end px-1"><span class="w-6 h-6 rounded-full bg-[#1F3701]"></span></span></button>
+</div>
+<div class="min-h-[60px] px-4 py-2.5 flex items-center justify-between gap-4">
+<div>
+<div class="text-[14px] m3-on-surface">情绪语气演绎</div>
+<div class="text-[12px] m3-on-surface-variant mt-0.5">随对白情绪变化语调</div>
+</div>
+<button aria-checked="true" aria-label="情绪语气演绎" class="min-w-[52px] min-h-[48px] bg-transparent border-0 p-0 flex items-center justify-center shrink-0" role="switch" type="button"><span class="w-[52px] h-[32px] rounded-full bg-[#B1D18A] flex items-center justify-end px-1"><span class="w-6 h-6 rounded-full bg-[#1F3701]"></span></span></button>
+</div>
+<div class="px-4 py-3.5 space-y-2.5">
+<div class="text-[14px] font-semibold m3-on-surface">朗读切分方式</div>
+<div class="grid grid-cols-2 gap-2.5" id="segment-grid">
+<button class="m3-option-tile is-selected text-left p-3 min-h-[72px] flex flex-col justify-start active:scale-95" data-segment="smart" type="button">
+<div class="text-[14px] font-semibold m3-on-surface">智能合并（推荐）</div>
+<div class="text-[12px] leading-4 m3-on-surface-variant mt-1">连续同说话人合并，约 250 字封顶，省约 3 倍请求数</div>
+</button>
+<button class="m3-option-tile text-left p-3 min-h-[72px] flex flex-col justify-start active:scale-95" data-segment="sentence" type="button">
+<div class="text-[14px] font-semibold m3-on-surface">逐句精细</div>
+<div class="text-[12px] leading-4 m3-on-surface-variant mt-1">逐句高亮更精准</div>
+</button>
+</div>
+</div>
+<button class="w-full min-h-[56px] px-4 py-2.5 flex items-center justify-between gap-3 text-left m3-row-hover active:scale-[0.99] transition-transform duration-150" type="button">
+<span class="text-[14px] m3-on-surface">AI 分析模型</span>
+<span class="flex items-center gap-1 text-[14px] m3-on-surface-variant shrink-0">
+<span>gpt-4o-mini</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+</div>
+</section>
+<!-- 卡片四：播放与缓存 -->
+<section class="m3-card overflow-hidden">
+<div class="px-4 pt-4 pb-2">
+<h2 class="text-[14px] font-semibold m3-on-surface">播放与缓存</h2>
+</div>
+<div class="divide-y m3-divider">
+<div class="min-h-[64px] px-4 py-2.5 flex items-center justify-between gap-3">
+<div>
+<div class="text-[14px] m3-on-surface">TTS 并发数</div>
+<div class="text-[12px] m3-on-surface-variant mt-0.5">同时合成的朗读块数（1–16）</div>
+</div>
+<div class="flex items-center gap-1 shrink-0">
+<button aria-label="减少并发数" class="m3-stepper-btn w-12 h-12 rounded-full flex items-center justify-center text-[18px] font-medium active:scale-95 transition-transform duration-150" id="concurrency-dec" type="button">
+<span class="material-symbols-outlined text-[20px]">remove</span>
+</button>
+<span class="w-8 text-center text-[14px] font-semibold m3-on-surface tabular-nums" id="concurrency-val">5</span>
+<button aria-label="增加并发数" class="m3-stepper-btn w-12 h-12 rounded-full flex items-center justify-center text-[18px] font-medium active:scale-95 transition-transform duration-150" id="concurrency-inc" type="button">
+<span class="material-symbols-outlined text-[20px]">add</span>
+</button>
+</div>
+</div>
+<button class="w-full min-h-[56px] px-4 py-2.5 flex items-center justify-between gap-3 text-left m3-row-hover active:scale-[0.99] transition-transform duration-150" type="button">
+<span class="text-[14px] m3-on-surface">预下载章数</span>
+<span class="flex items-center gap-1 text-[14px] m3-on-surface-variant shrink-0">
+<span>2 章</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+<button class="w-full min-h-[56px] px-4 py-2.5 flex items-center justify-between gap-3 text-left m3-row-hover active:scale-[0.99] transition-transform duration-150" type="button">
+<span class="text-[14px] m3-on-surface">段间停顿</span>
+<span class="flex items-center gap-1 text-[14px] m3-on-surface-variant shrink-0">
+<span>400 ms</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+<button class="w-full min-h-[56px] px-4 py-2.5 flex items-center justify-between gap-3 text-left m3-row-hover active:scale-[0.99] transition-transform duration-150" type="button">
+<span class="text-[14px] m3-on-surface">缓存管理与清理</span>
+<span class="flex items-center gap-1 text-[14px] m3-on-surface-variant shrink-0">
+<span>42.8 MB · 7 天清理</span>
+<span class="material-symbols-outlined text-[20px]">chevron_right</span>
+</span>
+</button>
+<div>
+<button aria-expanded="false" class="w-full min-h-[64px] px-4 py-2.5 flex items-center justify-between gap-3 text-left m3-row-hover active:scale-[0.99] transition-transform duration-150" id="playback-expand-btn" type="button">
+<div>
+<div class="text-[14px] m3-on-surface">常规播放行为</div>
+<div class="text-[12px] m3-on-surface-variant mt-0.5">全屏朗读 · 朗读标题 · 显示胶囊 · 音频与锁屏控制</div>
+</div>
+<span class="material-symbols-outlined text-[22px] m3-on-surface-variant transition-transform duration-200 shrink-0" id="playback-expand-icon">expand_more</span>
+</button>
+<div class="hidden border-t m3-divider divide-y m3-divider" id="playback-expand-panel">
+<div class="min-h-[52px] px-4 py-2 flex items-center justify-between gap-4">
+<span class="text-[14px] m3-on-surface-variant">全屏朗读</span>
+<button aria-checked="true" aria-label="全屏朗读" class="m3-switch" role="switch" type="button">
+<span class="m3-switch-thumb"></span>
+</button>
+</div>
+<div class="min-h-[52px] px-4 py-2 flex items-center justify-between gap-4">
+<span class="text-[14px] m3-on-surface-variant">朗读标题</span>
+<button aria-checked="true" aria-label="朗读标题" class="m3-switch" role="switch" type="button">
+<span class="m3-switch-thumb"></span>
+</button>
+</div>
+<div class="min-h-[52px] px-4 py-2 flex items-center justify-between gap-4">
+<span class="text-[14px] m3-on-surface-variant">显示悬浮胶囊</span>
+<button aria-checked="true" aria-label="显示悬浮胶囊" class="m3-switch" role="switch" type="button">
+<span class="m3-switch-thumb"></span>
+</button>
+</div>
+</div>
+</div>
+</div>
+</section>
+</main>
+<script>
+    // API Key 显示/隐藏
+    const apiKeyInput = document.getElementById('api-key');
+    const toggleApiKeyBtn = document.getElementById('toggle-api-key');
+    toggleApiKeyBtn.addEventListener('click', () => {
+      const isPassword = apiKeyInput.type === 'password';
+      apiKeyInput.type = isPassword ? 'text' : 'password';
+      toggleApiKeyBtn.querySelector('span').textContent = isPassword ? 'visibility' : 'visibility_off';
+    });
+
+    // 模型选择 2x2 网格
+    document.querySelectorAll('#model-grid .m3-option-tile').forEach(tile => {
+      tile.addEventListener('click', () => {
+        document.querySelectorAll('#model-grid .m3-option-tile').forEach(t => t.classList.remove('is-selected'));
+        tile.classList.add('is-selected');
+      });
+    });
+
+    // 朗读切分方式选择
+    document.querySelectorAll('#segment-grid .m3-option-tile').forEach(tile => {
+      tile.addEventListener('click', () => {
+        document.querySelectorAll('#segment-grid .m3-option-tile').forEach(t => t.classList.remove('is-selected'));
+        tile.classList.add('is-selected');
+      });
+    });
+
+    // M3 开关交互
+    document.querySelectorAll('.m3-switch').forEach(sw => {
+      sw.addEventListener('click', () => {
+        const checked = sw.getAttribute('aria-checked') === 'true';
+        sw.setAttribute('aria-checked', String(!checked));
+      });
+    });
+
+    // TTS 并发数步进器 (1 - 16)
+    const concurrencyVal = document.getElementById('concurrency-val');
+    let concurrency = 5;
+    document.getElementById('concurrency-dec').addEventListener('click', () => {
+      if (concurrency > 1) {
+        concurrency--;
+        concurrencyVal.textContent = concurrency;
+      }
+    });
+    document.getElementById('concurrency-inc').addEventListener('click', () => {
+      if (concurrency < 16) {
+        concurrency++;
+        concurrencyVal.textContent = concurrency;
+      }
+    });
+
+    // 常规播放行为展开/收起
+    const expandBtn = document.getElementById('playback-expand-btn');
+    const expandPanel = document.getElementById('playback-expand-panel');
+    const expandIcon = document.getElementById('playback-expand-icon');
+    expandBtn.addEventListener('click', () => {
+      const expanded = expandBtn.getAttribute('aria-expanded') === 'true';
+      expandBtn.setAttribute('aria-expanded', String(!expanded));
+      expandPanel.classList.toggle('hidden', expanded);
+      expandIcon.style.transform = expanded ? 'rotate(0deg)' : 'rotate(180deg)';
+    });
+
+    // 连接测试按钮反馈
+    const testBtn = document.getElementById('test-connection-btn');
+    testBtn.addEventListener('click', () => {
+      const span = testBtn.querySelector('span');
+      span.textContent = '连接成功 · 延迟 128 ms';
+      setTimeout(() => {
+        span.textContent = '连接测试';
+      }, 2000);
+    });
+  </script>
+</body></html>

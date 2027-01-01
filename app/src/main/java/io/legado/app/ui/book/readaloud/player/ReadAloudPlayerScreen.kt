@@ -103,8 +103,10 @@ import io.legado.app.domain.model.settings.ReadAloudTimerMode
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.ui.book.readaloud.ReadAloudTimerConfig
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerIntent
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerSheet
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerUiState
 import io.legado.app.ui.book.readaloud.ReadAloudTimerSheet
-import io.legado.app.ui.book.readaloud.ReadAloudVoiceSheet
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.hazeStyle.HazeLegado
 import io.legado.app.ui.util.rememberBlurBackdrop
@@ -148,6 +150,8 @@ fun ReadAloudPlayerScreenContent(
     onOpenVoiceCasting: () -> Unit = {},
     onPreCacheChapter: (Boolean) -> Unit = {},
     onCancelPreCache: () -> Unit = {},
+    voicePickerState: UnifiedVoicePickerUiState = UnifiedVoicePickerUiState(),
+    onVoicePickerIntent: (UnifiedVoicePickerIntent) -> Unit = {},
 ) {
     val horizontalPagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     TrackPlayerMorphCoverPage(horizontalPagerState)
@@ -503,11 +507,16 @@ fun ReadAloudPlayerScreenContent(
         onDismissRequest = { onIntent(ReadAloudPlayerIntent.DismissSheet) },
         onIntent = onIntent,
     )
-    ReadAloudVoiceSheet(
-        show = state.activeSheet == ReadAloudPlayerSheet.Voice,
-        voices = state.voices,
-        onDismissRequest = { onIntent(ReadAloudPlayerIntent.DismissSheet) },
-        onSelectVoice = { onIntent(ReadAloudPlayerIntent.SelectVoice(it)) },
+    UnifiedVoicePickerSheet(
+        state = voicePickerState,
+        title = stringResource(R.string.voice_picker_title_book),
+        onIntent = { intent ->
+            if (intent == UnifiedVoicePickerIntent.Dismiss) {
+                onIntent(ReadAloudPlayerIntent.DismissSheet)
+            } else {
+                onVoicePickerIntent(intent)
+            }
+        },
     )
     ReadAloudTimerSheet(
         show = state.activeSheet == ReadAloudPlayerSheet.Timer,

@@ -194,7 +194,7 @@ fun CastRoleEditorPanel(
         if (onBrowseFishVoice != null) {
             FishAudioFilledButton(
                 onClick = onBrowseFishVoice,
-                text = stringResource(R.string.fish_tts_casting_entry),
+                text = stringResource(R.string.cast_voice_picker_entry),
                 icon = Icons.Default.GraphicEq,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -293,7 +293,7 @@ fun CastNarratorEditorPanel(
         if (onBrowseFishVoice != null) {
             FishAudioFilledButton(
                 onClick = onBrowseFishVoice,
-                text = stringResource(R.string.fish_tts_casting_entry),
+                text = stringResource(R.string.cast_voice_picker_entry),
                 icon = Icons.Default.GraphicEq,
                 modifier = Modifier.fillMaxWidth(),
             )

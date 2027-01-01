@@ -871,9 +871,7 @@ private fun ReadBookMenuSurface(
                                 onOpenMainMenu = {
                                     onIntent(ReadBookIntent.ReadMenuBack)
                                 },
-                                onShowReadAloudConfig = {
-                                    onIntent(ReadBookIntent.ShowReadAloudConfig)
-                                },
+                                onShowReadAloudConfig = { requestReadAloudConfigSheet(onIntent) },
                                 onShowTimerSettings = { readAloudTimerSheetOpen = true },
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )

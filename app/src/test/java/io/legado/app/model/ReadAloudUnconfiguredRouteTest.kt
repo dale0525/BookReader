@@ -17,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -128,6 +129,10 @@ class ReadAloudUnconfiguredRouteTest {
         assertEquals(ReadAloudVoice.ENGINE_CLOUD, route.defaultEngineType)
         assertEquals("fish-enabled", route.defaultEngineId)
         assertEquals("speaker-a", route.defaultSpeakerId)
+        assertNull(
+            "existing route must reach playback service and play local cache first",
+            resolveReadAloudPlaybackIssue(route),
+        )
     }
 
     @Test

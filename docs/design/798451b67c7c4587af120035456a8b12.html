@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>本书朗读设置 - Legado M3</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Serif+SC:wght@400;600&amp;family=Public+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#4C662B",
+            "background-light": "#f7f7f6",
+            "background-dark": "#191d15",
+          },
+          fontFamily: {
+            "display": ["Public Sans"]
+          },
+          borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
+        },
+      },
+    }
+  </script>
+<style>
+    :root {
+      --md-surface: #F9FAEF;
+      --md-surface-container-low: #F3F4E9;
+      --md-surface-container: #EEEFE3;
+      --md-surface-container-high: #E8E9DE;
+      --md-on-surface: #1A1C16;
+      --md-on-surface-variant: #44483D;
+      --md-outline-variant: #C5C8BA;
+      --md-primary: #4C662B;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #CDEDA3;
+      --md-on-primary-container: #354E16;
+      --md-scrim: rgba(0, 0, 0, 0.45);
+    }
+
+    body {
+      font-family: "Inter", "Public Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: var(--md-on-surface);
+      background-color: var(--md-surface);
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .novel-serif {
+      font-family: "Noto Serif SC", "Songti SC", serif;
+    }
+
+    .m3-surface {
+      background-color: var(--md-surface);
+    }
+
+    .m3-surface-container-low {
+      background-color: var(--md-surface-container-low);
+    }
+
+    .m3-on-surface {
+      color: var(--md-on-surface);
+    }
+
+    .m3-on-surface-variant {
+      color: var(--md-on-surface-variant);
+    }
+
+    .m3-outline-variant {
+      border-color: var(--md-outline-variant);
+    }
+
+    .m3-scrim {
+      background-color: var(--md-scrim);
+    }
+
+    .m3-ripple {
+      transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1), transform 120ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    .m3-ripple:hover {
+      background-color: var(--md-surface-container);
+    }
+
+    .m3-ripple:active {
+      background-color: var(--md-surface-container-high);
+      transform: scale(0.99);
+    }
+
+    .m3-card-interactive {
+      transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1), transform 120ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    .m3-card-interactive:hover {
+      background-color: var(--md-surface-container);
+    }
+
+    .m3-card-interactive:active {
+      background-color: var(--md-surface-container-high);
+      transform: scale(0.985);
+    }
+
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      user-select: none;
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="min-h-screen flex justify-center bg-background-light">
+<!-- Mobile Viewport Container -->
+<div class="relative w-full max-w-[430px] min-h-screen m3-surface overflow-hidden flex flex-col justify-end shadow-2xl">
+<!-- Underlying Novel Reader Page (Partially visible at top) -->
+<div aria-hidden="true" class="absolute inset-0 m3-surface px-6 pt-12 pb-8 select-none pointer-events-none">
+<div class="flex items-center justify-between text-xs m3-on-surface-variant mb-6">
+<span>《青云问剑录》</span>
+<span>142 / 680</span>
+</div>
+<h2 class="novel-serif text-xl font-semibold m3-on-surface mb-5 tracking-wide">
+        第一百四十二章 剑气如霜
+      </h2>
+<div class="novel-serif text-[17px] leading-[1.85] m3-on-surface space-y-4 opacity-90">
+<p>
+          山风卷起松涛，石阶上的青苔被夜露浸得发亮。沈清河负手立于悬崖边，衣袂猎猎作响，目光却始终落在远处那道若隐若现的剑意之上。
+        </p>
+<p>
+          “这一剑，你等了三年。”身后传来轻缓的脚步声，白衣青年缓步走近，腰间古剑微微震颤，似在回应主人的心境。
+        </p>
+<p>
+          “不是等这一剑，是等一个能接下这一剑的人。”沈清河缓缓转身，指尖一缕霜白剑气凝而不散。
+        </p>
+</div>
+</div>
+<!-- Semi-transparent Dark Scrim -->
+<div class="absolute inset-0 m3-scrim"></div>
+<!-- ModalBottomSheet -->
+<section aria-labelledby="sheet-title" aria-modal="true" class="relative z-10 w-full m3-surface rounded-t-xl pt-3 pb-6 flex flex-col" role="dialog" style="border-top-left-radius: 24px; border-top-right-radius: 24px;">
+<!-- Drag Handle -->
+<div class="w-full flex justify-center pb-2">
+<div class="w-8 h-1 rounded-full opacity-40" style="background-color: var(--md-on-surface-variant);"></div>
+</div>
+<!-- Header Row -->
+<header class="flex items-center justify-between pl-6 pr-3 pb-3">
+<div class="flex flex-col">
+<h1 class="text-[21px] leading-7 font-bold m3-on-surface tracking-tight" id="sheet-title">
+            本书朗读设置
+          </h1>
+<p class="text-[13px] leading-[18px] m3-on-surface-variant mt-0.5">
+            《青云问剑录》
+          </p>
+</div>
+<button aria-label="关闭" class="w-12 h-12 rounded-full flex items-center justify-center m3-on-surface-variant m3-ripple" type="button">
+<span class="material-symbols-outlined text-[24px]">close</span>
+</button>
+</header>
+<!-- Group 1: 本书专属 -->
+<div class="mt-1">
+<h2 class="px-6 py-1.5 text-[13px] font-semibold text-primary tracking-wide">
+          本书专属
+        </h2>
+<div class="flex flex-col">
+<!-- Item 1 -->
+<button class="w-full min-h-[52px] px-6 py-2.5 flex items-center justify-between m3-ripple text-left" type="button">
+<div class="flex items-center gap-3.5 min-w-0">
+<span class="material-symbols-outlined text-[22px] m3-on-surface-variant shrink-0">record_voice_over</span>
+<span class="text-[15px] font-medium m3-on-surface truncate">本书旁白音色</span>
+</div>
+<div class="flex items-center gap-1 shrink-0 ml-3">
+<span class="text-[13px] m3-on-surface-variant">跟随全局 · 青松</span>
+<span class="material-symbols-outlined text-[20px] m3-on-surface-variant">chevron_right</span>
+</div>
+</button>
+<!-- Item 2 -->
+<button class="w-full min-h-[52px] px-6 py-2.5 flex items-center justify-between m3-ripple text-left" type="button">
+<div class="flex items-center gap-3.5 min-w-0">
+<span class="material-symbols-outlined text-[22px] m3-on-surface-variant shrink-0">groups</span>
+<span class="text-[15px] font-medium m3-on-surface truncate">本书角色配音表</span>
+</div>
+<div class="flex items-center gap-1 shrink-0 ml-3">
+<span class="text-[13px] m3-on-surface-variant">已配 8 位角色</span>
+<span class="material-symbols-outlined text-[20px] m3-on-surface-variant">chevron_right</span>
+</div>
+</button>
+<!-- Item 3 -->
+<button class="w-full min-h-[52px] px-6 py-2.5 flex items-center justify-between m3-ripple text-left" type="button">
+<div class="flex items-center gap-3.5 min-w-0">
+<span class="material-symbols-outlined text-[22px] m3-on-surface-variant shrink-0">rate_review</span>
+<span class="text-[15px] font-medium m3-on-surface truncate">本章台词预览与纠错</span>
+</div>
+<div class="flex items-center gap-1 shrink-0 ml-3">
+<span class="text-[13px] m3-on-surface-variant">第 142 章 · 14 块</span>
+<span class="material-symbols-outlined text-[20px] m3-on-surface-variant">chevron_right</span>
+</div>
+</button>
+</div>
+</div>
+<!-- Group 2: 当下缓存与播放 -->
+<div class="mt-3">
+<h2 class="px-6 py-1.5 text-[13px] font-semibold text-primary tracking-wide">
+          当下缓存与播放
+        </h2>
+<!-- Compact Chapter Pre-cache Card (Single-layer, no nested cards) -->
+<div class="mx-4 mt-1 mb-2.5 p-4 rounded-lg m3-surface-container-low">
+<!-- Top Status Row -->
+<div class="flex items-center justify-between mb-2">
+<span class="text-[14px] font-medium m3-on-surface">本章预缓存</span>
+<span class="text-[13px] font-medium text-primary" id="cache-status-text">已缓存 12/14 块</span>
+</div>
+<!-- Linear Progress Bar -->
+<div class="w-full h-1.5 rounded-full overflow-hidden mb-3.5" style="background-color: var(--md-outline-variant); opacity: 0.75;">
+<div class="h-full bg-primary rounded-full transition-all duration-500" id="cache-progress-bar" style="width: 85.7%;"></div>
+</div>
+<!-- Action Row -->
+<div class="flex items-center justify-between gap-3">
+<button class="h-12 px-5 rounded-full bg-primary text-white text-[14px] font-medium flex items-center justify-center shrink-0 active:scale-95 transition-transform" id="cache-btn" type="button">
+              缓存本章
+            </button>
+<label class="min-h-[48px] flex items-center gap-2.5 px-2 rounded-lg cursor-pointer select-none m3-on-surface">
+<input checked="" class="w-[18px] h-[18px] rounded text-primary focus:ring-primary border-2" id="next-chapter-checkbox" style="border-color: var(--md-on-surface-variant);" type="checkbox"/>
+<span class="text-[13px] font-medium m3-on-surface">顺带缓存下一章</span>
+</label>
+</div>
+</div>
+<!-- Quick Dual Controls Row -->
+<div class="mx-4 grid grid-cols-2 gap-2.5 mb-2">
+<!-- Left Card: Speed -->
+<button class="min-h-[52px] px-3.5 py-2.5 m3-surface-container-low m3-card-interactive flex items-center justify-between text-left" id="speed-card" style="border-radius: 14px;" type="button">
+<div class="flex items-center gap-2.5">
+<span class="material-symbols-outlined text-[20px] m3-on-surface-variant">speed</span>
+<span class="text-[14px] font-medium m3-on-surface">倍速</span>
+</div>
+<span class="text-[14px] font-semibold text-primary" id="speed-value">1.2x</span>
+</button>
+<!-- Right Card: Timer -->
+<button class="min-h-[52px] px-3.5 py-2.5 m3-surface-container-low m3-card-interactive flex items-center justify-between text-left" id="timer-card" style="border-radius: 14px;" type="button">
+<div class="flex items-center gap-2.5">
+<span class="material-symbols-outlined text-[20px] m3-on-surface-variant">timer</span>
+<span class="text-[14px] font-medium m3-on-surface">定时关闭</span>
+</div>
+<span class="text-[13px] font-medium m3-on-surface-variant" id="timer-value">未开启</span>
+</button>
+</div>
+<!-- Fullscreen Switch Row -->
+<button class="w-full min-h-[52px] px-6 py-2.5 flex items-center justify-between m3-ripple text-left" type="button">
+<div class="flex items-center gap-3.5 min-w-0">
+<span class="material-symbols-outlined text-[22px] m3-on-surface-variant shrink-0">open_in_full</span>
+<span class="text-[15px] font-medium m3-on-surface truncate">切换为全屏听书界面</span>
+</div>
+<div class="flex items-center gap-1 shrink-0 ml-3">
+<span class="material-symbols-outlined text-[20px] m3-on-surface-variant">chevron_right</span>
+</div>
+</button>
+</div>
+<!-- Bottom Area: 1dp Divider + Global Settings -->
+<div class="mt-2 pt-2 border-t m3-outline-variant">
+<button class="w-full min-h-[52px] px-6 py-2.5 flex items-center justify-between m3-ripple text-left" type="button">
+<div class="flex items-center gap-3.5 min-w-0">
+<span class="material-symbols-outlined text-[22px] m3-on-surface-variant shrink-0">tune</span>
+<div class="flex flex-col min-w-0">
+<span class="text-[15px] font-medium m3-on-surface truncate">全局朗读设置</span>
+<span class="text-[12px] m3-on-surface-variant truncate mt-0.5">网关、音色库、并发与 AI 模型</span>
+</div>
+</div>
+<span class="material-symbols-outlined text-[20px] m3-on-surface-variant shrink-0 ml-3">chevron_right</span>
+</button>
+</div>
+</section>
+</div>
+<script>
+    (function () {
+      const cacheBtn = document.getElementById('cache-btn');
+      const cacheStatusText = document.getElementById('cache-status-text');
+      const cacheProgressBar = document.getElementById('cache-progress-bar');
+
+      cacheBtn.addEventListener('click', function () {
+        cacheBtn.textContent = '缓存中...';
+        cacheBtn.disabled = true;
+        cacheBtn.classList.add('opacity-80');
+        setTimeout(function () {
+          cacheProgressBar.style.width = '100%';
+          cacheStatusText.textContent = '已缓存 14/14 块';
+          cacheBtn.textContent = '已缓存本章';
+          cacheBtn.classList.remove('opacity-80');
+        }, 450);
+      });
+
+      const speeds = ['1.0x', '1.2x', '1.5x', '1.8x', '2.0x'];
+      let speedIdx = 1;
+      const speedCard = document.getElementById('speed-card');
+      const speedValue = document.getElementById('speed-value');
+
+      speedCard.addEventListener('click', function () {
+        speedIdx = (speedIdx + 1) % speeds.length;
+        speedValue.textContent = speeds[speedIdx];
+      });
+
+      const timers = ['未开启', '15 分钟', '30 分钟', '本章结束'];
+      let timerIdx = 0;
+      const timerCard = document.getElementById('timer-card');
+      const timerValue = document.getElementById('timer-value');
+
+      timerCard.addEventListener('click', function () {
+        timerIdx = (timerIdx + 1) % timers.length;
+        timerValue.textContent = timers[timerIdx];
+        if (timerIdx === 0) {
+          timerValue.classList.remove('text-primary', 'font-semibold');
+          timerValue.classList.add('m3-on-surface-variant', 'font-medium');
+        } else {
+          timerValue.classList.remove('m3-on-surface-variant', 'font-medium');
+          timerValue.classList.add('text-primary', 'font-semibold');
+        }
+      });
+    })();
+  </script>
+</body></html>

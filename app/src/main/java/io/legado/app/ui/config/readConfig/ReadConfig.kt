@@ -82,7 +82,7 @@ object ReadConfig {
     val maxLengthWithNoToc get() = read.maxLengthWithNoToc
     val selectVibrator get() = read.selectVibrator
 
-    val speechRatePlay get() = if (aloud.ttsFollowSys) 5 else aloud.ttsSpeechRate
+    val speechRatePlay get() = aloud.ttsSpeechRate
     val ttsEngine get() = aloud.ttsEngine
     val ttsFollowSys get() = aloud.ttsFollowSys
     val ttsSpeechRate get() = aloud.ttsSpeechRate

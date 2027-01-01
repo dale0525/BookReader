@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>统一音色选择器 - Legado M3</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+SC:wght@400;500;600;700&amp;family=Public+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#4C662B",
+            "background-light": "#f7f7f6",
+            "background-dark": "#191d15",
+          },
+          fontFamily: {
+            "display": ["Public Sans"]
+          },
+          borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
+        },
+      },
+    }
+  </script>
+<style>
+    :root {
+      --md-surface: #F9FAEF;
+      --md-on-surface: #1A1C16;
+      --md-on-surface-variant: #44483D;
+      --md-surface-container-lowest: #FFFFFF;
+      --md-surface-container-low: #F3F4E9;
+      --md-surface-container: #EEEFE3;
+      --md-surface-container-high: #E8E9DE;
+      --md-surface-container-highest: #E2E3D8;
+      --md-primary: #4C662B;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #CDEDA3;
+      --md-on-primary-container: #354E16;
+      --md-secondary-container: #DCE7C8;
+      --md-on-secondary-container: #1A1C16;
+      --md-outline: #75796C;
+      --md-outline-variant: #C5C8BA;
+    }
+
+    body {
+      font-family: "Inter", "Noto Sans SC", "Public Sans", system-ui, -apple-system, sans-serif;
+      background-color: var(--md-surface);
+      color: var(--md-on-surface);
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      user-select: none;
+    }
+
+    .m3-surface { background-color: var(--md-surface); }
+    .m3-surface-low { background-color: var(--md-surface-container-low); }
+    .m3-surface-container { background-color: var(--md-surface-container); }
+    .m3-surface-high { background-color: var(--md-surface-container-high); }
+    .m3-on-surface { color: var(--md-on-surface); }
+    .m3-on-surface-variant { color: var(--md-on-surface-variant); }
+    .m3-primary-container {
+      background-color: var(--md-primary-container);
+      color: var(--md-on-primary-container);
+    }
+    .m3-secondary-container {
+      background-color: var(--md-secondary-container);
+      color: var(--md-on-secondary-container);
+    }
+    .m3-outline-variant { border-color: var(--md-outline-variant); }
+    .m3-outline { border-color: var(--md-outline); }
+
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+</head>
+<body class="relative min-h-screen overflow-hidden flex flex-col items-center justify-end">
+<!-- Background: Settings Page Silhouette -->
+<div aria-hidden="true" class="fixed inset-0 z-0 m3-surface flex flex-col pointer-events-none select-none">
+<header class="flex items-center justify-between w-full px-4 h-16 m3-surface-container">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined m3-on-surface">arrow_back</span>
+<span class="text-xl font-semibold m3-on-surface tracking-tight">设置</span>
+</div>
+</header>
+<div class="p-4 space-y-4">
+<div class="h-14 rounded-lg m3-surface-low px-4 flex items-center justify-between">
+<div class="w-28 h-4 rounded m3-surface-high"></div>
+<div class="w-12 h-6 rounded-full m3-surface-high"></div>
+</div>
+<div class="h-14 rounded-lg m3-surface-low px-4 flex items-center justify-between">
+<div class="w-36 h-4 rounded m3-surface-high"></div>
+<div class="w-20 h-4 rounded m3-surface-high"></div>
+</div>
+<div class="h-14 rounded-lg m3-surface-low px-4 flex items-center justify-between">
+<div class="w-32 h-4 rounded m3-surface-high"></div>
+<div class="w-16 h-4 rounded m3-surface-high"></div>
+</div>
+<div class="h-14 rounded-lg m3-surface-low px-4 flex items-center justify-between">
+<div class="w-40 h-4 rounded m3-surface-high"></div>
+<div class="w-10 h-6 rounded-full m3-surface-high"></div>
+</div>
+</div>
+</div>
+<!-- Dimmed Translucent Scrim -->
+<div class="fixed inset-0 z-10" style="background-color: rgba(0, 0, 0, 0.45);"></div>
+<!-- ModalBottomSheet (85% height, rounded-t-[24px], #F9FAEF) -->
+<section aria-labelledby="sheet-title" aria-modal="true" class="relative z-20 w-full max-w-2xl h-[751px] m3-surface rounded-t-xl flex flex-col overflow-hidden shadow-2xl" role="dialog" style="border-top-left-radius: 24px; border-top-right-radius: 24px;">
+<!-- Top Fixed Header Area -->
+<div class="pt-3 pb-2 shrink-0 pl-6 pr-3">
+<!-- Drag Handle -->
+<div class="flex justify-center pb-3">
+<div class="w-8 h-1 rounded-full opacity-40" style="background-color: var(--md-outline);"></div>
+</div>
+<!-- Title Row -->
+<div class="flex items-center justify-between min-h-[48px] mb-2">
+<h1 class="text-[21px] leading-7 font-bold m3-on-surface tracking-tight" id="sheet-title">
+          选择本书旁白音色
+        </h1>
+<button aria-label="关闭" class="w-12 h-12 -mr-2 rounded-full flex items-center justify-center m3-on-surface-variant hover:bg-black/5 active:scale-95 transition-all duration-150 min-w-[48px] min-h-[48px] shrink-0" type="button">
+<span class="material-symbols-outlined">close</span>
+</button>
+</div>
+<!-- Pinned Single-Book Quick Option -->
+<button class="w-full min-h-[48px] px-3.5 py-2.5 rounded-lg m3-primary-container flex items-center justify-between gap-3 mb-3 active:scale-[0.99] transition-transform duration-150 text-left" id="quick-default-btn" type="button">
+<div class="flex items-center gap-2.5 min-w-0">
+<span class="material-symbols-outlined shrink-0" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+<span class="text-sm font-semibold truncate">跟随全局默认旁白（青松）</span>
+</div>
+<span class="shrink-0 text-xs font-medium px-2.5 py-1 rounded-full bg-white/60">
+          当前生效
+        </span>
+</button>
+<!-- MD3 SegmentedButton (2 equal-width segments, 48px height) -->
+<div class="grid grid-cols-2 rounded-full border m3-outline overflow-hidden mb-3 h-auto" role="tablist">
+<button aria-selected="false" class="seg-btn h-full flex items-center justify-center gap-1.5 text-sm font-medium m3-on-surface hover:bg-black/5 transition-colors border-r m3-outline min-h-[48px] h-12" data-tab="mine" role="tab" type="button">
+<span>我的音色 (6)</span>
+</button>
+<button aria-selected="true" class="seg-btn h-full flex items-center justify-center gap-1.5 text-sm font-semibold m3-secondary-container transition-colors min-h-[48px] h-12" data-tab="online" role="tab" type="button">
+<span class="material-symbols-outlined text-[18px]">check</span>
+<span>在线音色（Fish）</span>
+</button>
+</div>
+<!-- Search & 32-char ID Action Row -->
+<div class="flex items-center gap-2 mb-3">
+<div class="flex-1 h-12 rounded-full m3-surface-container flex items-center px-3.5 gap-2.5 focus-within:ring-2 focus-within:ring-primary/40">
+<span class="material-symbols-outlined m3-on-surface-variant text-[20px] shrink-0">search</span>
+<input class="w-full bg-transparent border-0 p-0 text-sm m3-on-surface placeholder:opacity-70 focus:ring-0" id="voice-search" placeholder="搜索 Fish 音色名称或特征…" type="search"/>
+</div>
+<button class="h-12 px-3.5 rounded-full border m3-outline-variant text-sm font-medium m3-on-surface flex items-center justify-center shrink-0 hover:bg-black/5 active:scale-95 transition-all" type="button">
+          32 位 ID
+        </button>
+</div>
+<!-- Horizontal Filter Chips -->
+<div aria-label="音色筛选" class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1" role="group">
+<button class="filter-chip h-12 px-3.5 rounded-lg m3-secondary-container text-sm font-medium flex items-center gap-1.5 shrink-0 transition-colors" data-chip="hot" type="button">
+<span class="material-symbols-outlined text-[18px]">check</span>
+<span>中文热门</span>
+</button>
+<button class="filter-chip h-12 px-3.5 rounded-lg border m3-outline-variant text-sm font-medium m3-on-surface-variant flex items-center gap-1.5 shrink-0 hover:bg-black/5 transition-colors" data-chip="role" type="button">
+<span>角色音</span>
+</button>
+<button class="filter-chip h-12 px-3.5 rounded-lg border m3-outline-variant text-sm font-medium m3-on-surface-variant flex items-center gap-1.5 shrink-0 hover:bg-black/5 transition-colors" data-chip="narration" type="button">
+<span>旁白</span>
+</button>
+<button class="filter-chip h-12 px-3.5 rounded-lg border m3-outline-variant text-sm font-medium m3-on-surface-variant flex items-center gap-1.5 shrink-0 hover:bg-black/5 transition-colors" data-chip="male" type="button">
+<span>男声</span>
+</button>
+<button class="filter-chip h-12 px-3.5 rounded-lg border m3-outline-variant text-sm font-medium m3-on-surface-variant flex items-center gap-1.5 shrink-0 hover:bg-black/5 transition-colors" data-chip="female" type="button">
+<span>女声</span>
+</button>
+</div>
+</div>
+<!-- Thin Divider -->
+<div class="h-px w-full border-b m3-outline-variant opacity-60 shrink-0"></div>
+<!-- Scrollable Voice List (Single-layer clean items, no card-in-card) -->
+<div class="flex-1 overflow-y-auto px-4 divide-y m3-outline-variant/40" id="voice-list">
+<!-- Item 1: 青松 (Selected & Playing) -->
+<div class="voice-item py-3 flex items-center justify-between gap-3 min-h-[72px]" data-voice="青松">
+<div class="min-w-0 flex-1">
+<div class="text-base font-semibold m3-on-surface truncate">青松</div>
+<div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">旁白</span>
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">沉稳</span>
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">男声</span>
+</div>
+</div>
+<div class="flex items-center gap-1.5 shrink-0">
+<button aria-label="试听 青松" class="preview-btn w-12 h-12 rounded-full flex items-center justify-center text-primary hover:bg-black/5 active:scale-95 transition-all" data-preview="青松" type="button">
+<span class="material-symbols-outlined">graphic_eq</span>
+</button>
+<div class="status-slot min-w-[76px] h-12 flex items-center justify-end"><span class="text-xs font-medium text-[#44483D] px-2">全局默认</span></div>
+</div>
+</div>
+<!-- Item 2: 温润书生 -->
+<div class="voice-item py-3 flex items-center justify-between gap-3 min-h-[72px]" data-voice="温润书生">
+<div class="min-w-0 flex-1">
+<div class="text-base font-semibold m3-on-surface truncate">温润书生</div>
+<div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">旁白</span>
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">清朗</span>
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">男声</span>
+</div>
+</div>
+<div class="flex items-center gap-1.5 shrink-0">
+<button aria-label="试听 温润书生" class="preview-btn w-12 h-12 rounded-full flex items-center justify-center m3-on-surface-variant hover:bg-black/5 active:scale-95 transition-all" data-preview="温润书生" type="button">
+<span class="material-symbols-outlined">play_arrow</span>
+</button>
+<div class="status-slot min-w-[76px] h-12 flex items-center justify-end">
+<button class="select-btn h-12 px-5 rounded-full bg-primary text-white text-sm font-medium hover:opacity-95 active:scale-95 transition-all" type="button">
+              选用
+            </button>
+</div>
+</div>
+</div>
+<!-- Item 3: 苏晚晴 -->
+<div class="voice-item py-3 flex items-center justify-between gap-3 min-h-[72px]" data-voice="苏晚晴">
+<div class="min-w-0 flex-1">
+<div class="text-base font-semibold m3-on-surface truncate">苏晚晴</div>
+<div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">角色音</span>
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">清冷</span>
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">女声</span>
+</div>
+</div>
+<div class="flex items-center gap-1.5 shrink-0">
+<button aria-label="试听 苏晚晴" class="preview-btn w-12 h-12 rounded-full flex items-center justify-center m3-on-surface-variant hover:bg-black/5 active:scale-95 transition-all" data-preview="苏晚晴" type="button">
+<span class="material-symbols-outlined">play_arrow</span>
+</button>
+<div class="status-slot min-w-[76px] h-12 flex items-center justify-end">
+<button class="select-btn h-12 px-5 rounded-full bg-primary text-white text-sm font-medium hover:opacity-95 active:scale-95 transition-all" type="button">
+              选用
+            </button>
+</div>
+</div>
+</div>
+<!-- Item 4: 玄墨老道 (No sample, disabled mute icon) -->
+<div class="voice-item py-3 flex items-center justify-between gap-3 min-h-[72px]" data-voice="玄墨老道">
+<div class="min-w-0 flex-1">
+<div class="text-base font-semibold m3-on-surface truncate">玄墨老道</div>
+<div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">角色音</span>
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">沧桑</span>
+<span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">男声</span>
+</div>
+</div>
+<div class="flex items-center gap-1.5 shrink-0">
+<button aria-label="无试听样本" class="w-12 h-12 rounded-full flex items-center justify-center opacity-35 m3-on-surface-variant cursor-not-allowed" disabled="" type="button">
+<span class="material-symbols-outlined">volume_off</span>
+</button>
+<div class="status-slot min-w-[76px] h-12 flex items-center justify-end">
+<button class="select-btn h-12 px-5 rounded-full bg-primary text-white text-sm font-medium hover:opacity-95 active:scale-95 transition-all" type="button">
+              选用
+            </button>
+</div>
+</div>
+</div>
+<div class="voice-item py-3 flex items-center justify-between gap-3 min-h-[72px]" data-voice="清风道长"><div class="min-w-0 flex-1"><div class="text-base font-semibold m3-on-surface truncate">清风道长</div><div class="flex flex-wrap items-center gap-1.5 mt-1.5"><span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">旁白</span><span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">温和</span><span class="text-[11px] font-medium px-2 py-0.5 rounded-lg m3-surface-container m3-on-surface-variant">男声</span></div></div><div class="flex items-center gap-1.5 shrink-0"><button aria-label="试听 清风道长" class="preview-btn w-12 h-12 rounded-full flex items-center justify-center m3-on-surface-variant hover:bg-black/5 active:scale-95 transition-all" data-preview="清风道长" type="button"><span class="material-symbols-outlined">play_arrow</span></button><div class="status-slot min-w-[76px] h-12 flex items-center justify-end"><button class="select-btn h-12 px-5 rounded-full bg-primary text-white text-sm font-medium hover:opacity-95 active:scale-95 transition-all" type="button">选用</button></div></div></div></div>
+</section>
+<script>
+    (function () {
+      const segButtons = document.querySelectorAll('.seg-btn');
+      segButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          segButtons.forEach((b) => {
+            b.setAttribute('aria-selected', 'false');
+            b.classList.remove('m3-secondary-container', 'font-semibold');
+            b.classList.add('m3-on-surface', 'font-medium');
+            const icon = b.querySelector('.material-symbols-outlined');
+            if (icon) icon.remove();
+          });
+          btn.setAttribute('aria-selected', 'true');
+          btn.classList.add('m3-secondary-container', 'font-semibold');
+          btn.classList.remove('m3-on-surface', 'font-medium');
+          const check = document.createElement('span');
+          check.className = 'material-symbols-outlined text-[18px]';
+          check.textContent = 'check';
+          btn.prepend(check);
+        });
+      });
+
+      const filterChips = document.querySelectorAll('.filter-chip');
+      filterChips.forEach((chip) => {
+        chip.addEventListener('click', () => {
+          filterChips.forEach((c) => {
+            c.classList.remove('m3-secondary-container');
+            c.classList.add('border', 'm3-outline-variant', 'm3-on-surface-variant');
+            const icon = c.querySelector('.material-symbols-outlined');
+            if (icon) icon.remove();
+          });
+          chip.classList.add('m3-secondary-container');
+          chip.classList.remove('border', 'm3-outline-variant', 'm3-on-surface-variant');
+          const check = document.createElement('span');
+          check.className = 'material-symbols-outlined text-[18px]';
+          check.textContent = 'check';
+          chip.prepend(check);
+        });
+      });
+
+      const previewButtons = document.querySelectorAll('.preview-btn');
+      previewButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const icon = btn.querySelector('.material-symbols-outlined');
+          const isPlaying = icon.textContent.trim() === 'graphic_eq';
+          previewButtons.forEach((other) => {
+            const otherIcon = other.querySelector('.material-symbols-outlined');
+            otherIcon.textContent = 'play_arrow';
+            other.classList.remove('text-primary');
+            other.classList.add('m3-on-surface-variant');
+          });
+          if (!isPlaying) {
+            icon.textContent = 'graphic_eq';
+            btn.classList.add('text-primary');
+            btn.classList.remove('m3-on-surface-variant');
+          }
+        });
+      });
+
+      const voiceList = document.getElementById('voice-list');
+      voiceList.addEventListener('click', (e) => {
+        const selectBtn = e.target.closest('.select-btn');
+        if (!selectBtn) return;
+
+        document.querySelectorAll('.voice-item .status-slot').forEach((slot) => {
+          slot.innerHTML = '<button type="button" class="select-btn h-12 px-5 rounded-full bg-primary text-white text-sm font-medium hover:opacity-95 active:scale-95 transition-all">选用</button>';
+        });
+
+        const currentSlot = selectBtn.closest('.status-slot');
+        currentSlot.innerHTML = '<span class="inline-flex items-center gap-1 text-sm font-semibold text-primary px-2"><span class="material-symbols-outlined text-[18px]" style="font-variation-settings: \'FILL\' 1;">check_circle</span><span>已选用</span></span>';
+      });
+    })();
+  </script>
+</body></html>

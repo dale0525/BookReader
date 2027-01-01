@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.uuid.Uuid
+import io.legado.app.help.readaloud.playback.isReadAloudGatewayConfigured
 
 class CloudTtsViewModel(
     private val application: Application,
@@ -103,6 +104,9 @@ class CloudTtsViewModel(
                 voice.engineId in fishEngineIds
         }
         val excludedCount = voiceGateway.countExcludedVoices()
+        val configuredEngineIds = engines
+            .filter(::isReadAloudGatewayConfigured)
+            .mapTo(mutableSetOf()) { it.id }
         val fishEngineId = engines.firstOrNull {
             it.provider == CloudTtsProviderType.FishAudio
         }?.id
@@ -139,6 +143,8 @@ class CloudTtsViewModel(
                         },
                         deletable = isRemovable(voice),
                         editable = voice.managedBy == ReadAloudVoice.MANAGED_BY_USER,
+                        engineId = voice.engineId,
+                        engineConfigured = voice.engineId in configuredEngineIds,
                     )
                 }.toImmutableList(),
                 availableEngines = engineOptions(),

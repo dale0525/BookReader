@@ -47,7 +47,6 @@ import io.legado.app.ui.widget.components.SectionTitle
 import io.legado.app.ui.widget.components.card.CompactCardCornerRadius
 import io.legado.app.ui.widget.components.card.NormalCard
 import io.legado.app.ui.widget.components.icon.AppIcon
-import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.settingItem.SliderSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
@@ -540,39 +539,6 @@ internal fun TtsConcurrencySettingItem(
                 style = LegadoTheme.typography.labelSmall,
                 color = LegadoTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
-            )
-        }
-    }
-}
-
-@Composable
-fun ReadAloudNumberConfigSheet(
-    show: Boolean,
-    title: String,
-    description: String,
-    value: Int,
-    defaultValue: Int,
-    valueRange: ClosedFloatingPointRange<Float>,
-    onValueChange: (Int) -> Unit,
-    onDismissRequest: () -> Unit,
-) {
-    AppModalBottomSheet(
-        show = show,
-        onDismissRequest = onDismissRequest,
-        title = title,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp)
-        ) {
-            SliderSettingItem(
-                title = title,
-                description = description,
-                value = value.toFloat(),
-                defaultValue = defaultValue.toFloat(),
-                valueRange = valueRange,
-                onValueChange = { onValueChange(it.toInt()) },
             )
         }
     }

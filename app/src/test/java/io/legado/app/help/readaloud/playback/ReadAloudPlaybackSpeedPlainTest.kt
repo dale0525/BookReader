@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.playback
 
+import io.legado.app.domain.model.settings.ReadAloudSettings
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -12,6 +13,14 @@ class ReadAloudPlaybackSpeedPlainTest {
 
         assertEquals(1.75f, parameters.speed, 0.0001f)
         assertEquals(1f, parameters.pitch, 0.0001f)
+    }
+
+    @Test
+    fun `legacy follow system true does not lock local speed at 1x`() {
+        val legacy = ReadAloudSettings(ttsFollowSys = true, ttsSpeechRate = 25)
+
+        assertEquals(3.0f, readAloudPlaybackSpeed(legacy), 0.0001f)
+        assertEquals(30, preCacheSynthesisSpeechRate(legacy))
     }
 
     @Test

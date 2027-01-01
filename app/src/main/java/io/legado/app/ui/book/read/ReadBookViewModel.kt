@@ -642,8 +642,28 @@ class ReadBookViewModel(
         replaceRuleDelegate.start()
     }
 
+    /**
+     * 跨入口「切到经典朗读控制」待办的唯一消费入口。
+     * 必须同时是顶层阅读页且当前已加载书籍匹配待办 bookUrl，未匹配时保留待办等待另一事件。
+     */
+    fun consumePendingClassicReadAloudControls(isTopReader: Boolean) {
+        if (ReadAloudControlsRequestBus.consumePendingForReader(
+                isTopReader = isTopReader,
+                loadedBookUrl = ReadBook.book?.bookUrl,
+            )
+        ) {
+            onIntent(ReadBookIntent.OpenClassicReadAloudControls)
+        }
+    }
+
+    /** 退出当前阅读页时取消属于它的待办，防止下次进入其他书时误弹经典控制页。 */
+    fun onReaderRouteDisposed(routeBookUrl: String?) {
+        ReadAloudControlsRequestBus.cancelPendingForReader(routeBookUrl)
+    }
+
     /** Starts non-renderer features only after navigation/shared-bounds animation is idle. */
-    fun onReaderEntranceSettled() {
+    fun onReaderEntranceSettled(isTopReader: Boolean) {
+        consumePendingClassicReadAloudControls(isTopReader)
         if (deferredReaderFeaturesStarted) return
         deferredReaderFeaturesStarted = true
         buttonConfigDelegate.refresh()
@@ -1387,6 +1407,8 @@ class ReadBookViewModel(
             is ReadBookIntent.ClearTtsCache -> readAloudDelegate.clearTtsCache()
             is ReadBookIntent.OpenTtsEnginesAndVoices ->
                 readAloudDelegate.openTtsEnginesAndVoices(intent.initialTab)
+            ReadBookIntent.OpenGlobalReadAloudSettings ->
+                readAloudDelegate.openGlobalReadAloudSettings()
             ReadBookIntent.OpenTtsCache -> readAloudDelegate.openTtsCache()
             ReadBookIntent.OpenBookVoiceCasting -> readAloudDelegate.openBookVoiceCasting()
             ReadBookIntent.OpenChapterSpeechPreview ->

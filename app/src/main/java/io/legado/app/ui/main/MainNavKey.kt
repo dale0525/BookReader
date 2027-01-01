@@ -242,6 +242,8 @@ data class MainRouteCloudTtsEngines(
     val bookUrl: String? = null,
     /** 初始页签：CloudTtsTab.ordinal；null = 保持页面默认。 */
     val initialTab: Int? = null,
+    /** 全局设置「我的音色库」入口：纯音色库模式，隐藏 Engines 页签与网关配置。 */
+    val voicesOnly: Boolean = false,
 ) : MainRoute
 
 @Serializable
@@ -320,9 +322,9 @@ data class MainRouteTxtTocRulePreview(
 @Serializable
 data object MainRouteAllBookmark : MainRoute
 
-/** 朗读设置 hub（设置 → 朗读设置）：变声器 / 引擎 / 识别 / 正则角色。 */
+/** 全局朗读设置（设置 → 朗读设置）：语音服务、音色与默认旁白、AI 多角色、播放与缓存。 */
 @Serializable
-data object MainRouteMultiRoleRule : MainRoute
+data object MainRouteGlobalReadAloudSettings : MainRoute
 
 @Serializable
 data object MainRouteAbout : MainRoute

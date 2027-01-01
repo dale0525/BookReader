@@ -116,6 +116,13 @@ private fun resolveGlobalDefaultVoice(
 }
 
 @Stable
+data class SpeechPreviewMergeGroupUi(
+    val id: String,
+    val segmentIds: ImmutableList<String>,
+    val text: String,
+)
+
+@Stable
 data class SpeechPreviewCharacterUi(
     val id: String,
     val name: String,
@@ -155,6 +162,7 @@ data class ChapterSpeechPreviewUiState(
     val initialSegmentId: String? = null,
     val initialParagraphIndex: Int? = null,
     val preCache: ChapterPreCacheState = ChapterPreCacheState(),
+    val mergeGroups: ImmutableList<SpeechPreviewMergeGroupUi> = persistentListOf(),
 ) {
     val countAll: Int get() = segments.size
     val countAiInferred: Int get() = segments.count { it.source == SpeechResolutionSource.Ai }

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -44,6 +45,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -97,6 +99,7 @@ import io.legado.app.ui.book.read.ReadAloudControlsRequestBus
 import io.legado.app.ui.book.read.ReadBookInputHandler
 import io.legado.app.ui.book.read.ReadBookRouteHost
 import io.legado.app.ui.book.read.page.entities.PageDirection
+import io.legado.app.ui.book.readaloud.ReadAloudConfigurationGuidanceHost
 import io.legado.app.ui.book.readaloud.ReadAloudPlayerMorphHost
 import io.legado.app.ui.book.readaloud.ReadAloudPlayerOverlayBus
 import io.legado.app.ui.book.readaloud.ReadAloudShellHost
@@ -1026,6 +1029,7 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
                             ) {
                                 ReadAloudControlsRequestBus.request()
                             } else {
+                                ReadAloudControlsRequestBus.requestPending(bookUrl)
                                 MainNavigator.navigateToRoute(
                                     backStack,
                                     MainRouteReadBook(bookUrl = bookUrl.ifBlank { null }),
@@ -1080,6 +1084,13 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
                                 navRouteTracker,
                             )
                         },
+                        onOpenGlobalReadAloudSettings = {
+                            MainNavigator.navigateToRoute(
+                                backStack,
+                                MainRouteGlobalReadAloudSettings,
+                                navRouteTracker,
+                            )
+                        },
                     )
                     if (playerSource == PlaybackCapsuleSource.AudioBook &&
                         (audioPlayerVisible || morphPresent)
@@ -1096,6 +1107,20 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
                             )
                         }
                     }
+                    // 朗读起播/合成遇到网关未配置或密钥失效时，在任意入口上方给一条可执行的引导。
+                    ReadAloudConfigurationGuidanceHost(
+                        onOpenGatewaySettings = {
+                            if (readAloudPlayerVisible) readAloudPlayerVisible = false
+                            MainNavigator.navigateToRoute(
+                                backStack = backStack,
+                                route = MainRouteGlobalReadAloudSettings,
+                                tracker = navRouteTracker,
+                            )
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding(),
+                    )
                 }
                 // 关闭预见性返回时由宿主在导航层之前接管返回：手势不跟手预览，
                 // 松手后走普通出栈，popTransitionSpec 的返回动画照常播放。

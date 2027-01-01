@@ -94,6 +94,7 @@ import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.help.readaloud.playback.CloudTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.DynamicConcurrencyLimiter
 import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
+import io.legado.app.help.readaloud.playback.FishAudioErrorKind
 import io.legado.app.help.readaloud.playback.FishAudioException
 import io.legado.app.help.readaloud.playback.PlaybackSpeedLimits
 import io.legado.app.help.readaloud.playback.plainPlaybackParameters
@@ -107,8 +108,11 @@ import io.legado.app.help.readaloud.playback.commitSpeakPartFile
 import io.legado.app.help.readaloud.playback.createUniqueSpeakPartFile
 import io.legado.app.help.readaloud.playback.preCacheSpeakFileName
 import io.legado.app.help.readaloud.playback.preCacheSynthesisSpeechRate
+import io.legado.app.help.readaloud.playback.readAloudPlaybackSpeed
 import io.legado.app.help.readaloud.playback.shouldSkipCloudSpeech
 import io.legado.app.model.ReadAloud
+import io.legado.app.model.ReadAloudConfigurationIssue
+import io.legado.app.model.resolveReadAloudSynthesisIssue
 import io.legado.app.model.ReadBook
 import io.legado.app.service.readaloud.ReadAloudBookSession
 import io.legado.app.ui.config.readConfig.ReadConfig
@@ -249,15 +253,12 @@ class HttpReadAloudService : BaseReadAloudService(),
     private val readAloudSettingsGateway = GlobalContext.get().get<ReadAloudSettingsGateway>()
     private var readAloudSettings: ReadAloudSettings = readAloudSettingsGateway.currentSettings
 
-    private val speechRatePlay: Int
-        get() = if (readAloudSettings.ttsFollowSys) 5 else readAloudSettings.ttsSpeechRate
-
     /**
      * 全局语速倍率, 由设置里的朗读语速换算而来, 在播放端 (ExoPlayer) 变速,
      * 对所有来源的音频 (http/系统/云端合成) 统一生效。
      */
     private val globalPlaybackSpeed: Float
-        get() = ((speechRatePlay + 5) / 10f).coerceIn(0.5f, PlaybackSpeedLimits.EXOPLAYER_MAX)
+        get() = readAloudPlaybackSpeed(readAloudSettings)
 
     /** 全局任务上限；实际配额在共用合成器中约束。 */
     private fun synthesisConcurrency(): Int = readAloudSettings.ttsConcurrency
@@ -324,6 +325,15 @@ class HttpReadAloudService : BaseReadAloudService(),
     private var lastPreCacheNotifyMs = 0L
     private var playIndexJob: Job? = null
     private var playbackGeneration = 0L
+    /** 本章合成任务所属代际；STATE_ENDED 据此判断原生产任务是否仍在同代运行。 */
+    @Volatile
+    private var downloadTaskGeneration = -1L
+    /** 预读因后续句配置/合成失败提前停止时的代际；STATE_ENDED 据此决定是否接管下一句。 */
+    @Volatile
+    private var preReadStoppedGeneration = -1L
+    /** STATE_ENDED 发生时原生产任务仍在运行；由该任务收尾时决定是否接管下一句。 */
+    @Volatile
+    private var queueEndedWhileProducing = false
     private var synthesisNeedsRestart = false
     private var paragraphIntervalJob: Coroutine<*>? = null
     private var paragraphResumeJob: Coroutine<*>? = null
@@ -442,6 +452,7 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 这一格的音频正由 [downloadAndPlayAudios] 那条还在跑的循环写进缓存，这里等它出现即可。
      */
     private fun playNextParagraph() {
+        queueEndedWhileProducing = false
         pageChanged = false
         if (!requestFocus()) return
         if (contentList.isEmpty()) return
@@ -1052,9 +1063,14 @@ class HttpReadAloudService : BaseReadAloudService(),
         preDownloadJob?.cancel()
         val bookUrl = bookSession.book?.bookUrl
         val generation = playbackGeneration
+        downloadTaskGeneration = generation
+        preReadStoppedGeneration = -1L
+        queueEndedWhileProducing = false
         downloadTask = execute {
+            var stoppedEarly = false
             downloadTaskActiveLock.withLock {
                 ensureActive()
+                run preReadLoop@{
                 contentList.forEachIndexed { index, _ ->
                     ensureActive()
                     if (index < nowSpeak) return@forEachIndexed
@@ -1088,6 +1104,17 @@ class HttpReadAloudService : BaseReadAloudService(),
                             val cloudEngine = requireNotNull(cloudSnapshot.engine) {
                                 "云端 TTS 引擎配置快照缺失"
                             }
+                            // 有本地已下载/缓存音频时前面已经命中，走到这里才真正需要联网合成。
+                            resolveReadAloudSynthesisIssue(cloudEngine)?.let { issue ->
+                                if (index == nowSpeak) {
+                                    ReadAloud.reportConfigurationIssue(issue)
+                                    throw NoStackTraceException("网关或 API Key 不可用，无法合成当前句")
+                                }
+                                // 后续预读句缺配置：保留已排队/在播的本地音频，停止向后预读，
+                                // 等实际播放切到这一句时再按当前句暂停并上报引导。
+                                stoppedEarly = true
+                                return@preReadLoop
+                            }
                             val synthesized = synthesizeSpeakFile(fileName) { output ->
                                 cloudTtsAudioSynthesizer.synthesize(
                                     engine = cloudEngine,
@@ -1105,6 +1132,12 @@ class HttpReadAloudService : BaseReadAloudService(),
                             }
                         }.onFailure {
                             if (it is CancellationException) throw it
+                            if (index != nowSpeak) {
+                                // 后续预读句失败同样不能打断已排队/在播的本地音频，
+                                // 停止向后预读，等播放切到这一句时再重试/暂停并上报。
+                                stoppedEarly = true
+                                return@preReadLoop
+                            }
                             withContext(Main) { failSynthesis(generation, it) }
                             return@execute
                         }
@@ -1118,6 +1151,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                         .setUri(Uri.fromFile(speakFileForPlay(fileName))).setTag(synthesis.position).build()
                     launch(Main) {
                         if (generation != playbackGeneration) return@launch
+                        queueEndedWhileProducing = false
                         if (readAloudSettings.ttsParagraphInterval > 0) {
                             if (index == nowSpeak && exoPlayer.mediaItemCount == 0 && !paragraphGapPending) {
                                 exoPlayer.setMediaItem(mediaItem)
@@ -1139,14 +1173,35 @@ class HttpReadAloudService : BaseReadAloudService(),
                         }
                     }
                 }
-                ensureActive()
-                launch(Main) {
-                    launchPreDownload()
                 }
+                if (stoppedEarly) {
+                    preReadStoppedGeneration = generation
+                } else {
+                    ensureActive()
+                    launch(Main) {
+                        launchPreDownload()
+                    }
+                }
+            }
+            if (stoppedEarly) {
+                withContext(Main) { resumeNextCueIfQueueEndedWhileProducing(generation) }
             }
         }.onError {
             if (it !is CancellationException) failSynthesis(generation, it)
         }
+    }
+
+    /**
+     * 对称交错：预读提前停止时播放器已处于 STATE_ENDED（由 [onPlaybackStateChanged] 标记），
+     * 在主线程单次接管下一句；缺配置会在 [playNextParagraph] 触发 [play] 时按当前句暂停并上报。
+     */
+    private fun resumeNextCueIfQueueEndedWhileProducing(generation: Long) {
+        if (generation != playbackGeneration || pause) return
+        if (!queueEndedWhileProducing) return
+        if (nowSpeak !in contentList.indices) return
+        preReadStoppedGeneration = -1L
+        queueEndedWhileProducing = false
+        playNextParagraph()
     }
 
     /**
@@ -1421,6 +1476,12 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun failSynthesis(generation: Long, error: Throwable, retryOffset: Int? = null) {
         if (generation != playbackGeneration || !isRun) return
+        if (error is FishAudioException &&
+            (error.kind == FishAudioErrorKind.InvalidApiKey ||
+                error.kind == FishAudioErrorKind.PermissionDenied)
+        ) {
+            ReadAloud.reportConfigurationIssue(ReadAloudConfigurationIssue.ApiKeyInvalid)
+        }
         // 调用方在主线程同步提交失败，再清掉已排队的音频。继续时从保留位置重建整章剩余队列。
         AppLog.put("朗读音频失败，已暂停；继续朗读将重试当前句", error, true)
         pauseReadAloud()
@@ -1952,9 +2013,25 @@ class HttpReadAloudService : BaseReadAloudService(),
                         }
                     }
                 } else {
+                    val isLastParagraph = nowSpeak >= contentList.lastIndex
                     updateNextPos(naturalCompletion = true)
                     exoPlayer.stop()
                     exoPlayer.clearMediaItems()
+                    if (!pause && !isLastParagraph) {
+                        // 已写入同代预读停止标志即代表生产者绝不会再入队，优先直接单次接管；
+                        // 否则仅在生产任务仍同代活跃时挂起等待其收尾，避免重复入队与提前跨章。
+                        if (preReadStoppedGeneration == playbackGeneration) {
+                            preReadStoppedGeneration = -1L
+                            queueEndedWhileProducing = false
+                            playNextParagraph()
+                        } else {
+                            val producerActive = downloadTask?.isActive == true &&
+                                downloadTaskGeneration == playbackGeneration
+                            if (producerActive) {
+                                queueEndedWhileProducing = true
+                            }
+                        }
+                    }
                 }
             }
         }

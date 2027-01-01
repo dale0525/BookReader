@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
@@ -21,12 +22,28 @@ import io.legado.app.R
 import io.legado.app.core.ui.player.PlayerMorphAppearance
 import io.legado.app.core.ui.player.PlayerMorphHost
 import io.legado.app.help.IntentHelp
-import io.legado.app.ui.book.read.sheet.ReadAloudConfigContent
 import io.legado.app.model.ReadAloud
 import io.legado.app.ui.book.read.sheet.ReadAloudNumberConfigSheet
 import io.legado.app.ui.book.read.sheet.asReadBookUiState
-import io.legado.app.ui.book.read.sheet.rememberReadAloudAiReadiness
 import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsTab
+import io.legado.app.ui.book.readaloud.cloudtts.FishAudioVoiceBrowserIntent
+import io.legado.app.ui.book.readaloud.cloudtts.FishAudioVoiceBrowserMode
+import io.legado.app.ui.book.readaloud.cloudtts.rememberFishAudioVoiceBrowserController
+import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerIntent
+import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerSheet
+import io.legado.app.ui.book.readaloud.sheet.BookReadAloudSheetHost
+import io.legado.app.ui.book.readaloud.sheet.BookReadAloudSheetIntent
+import io.legado.app.ui.book.readaloud.sheet.BookReadAloudSheetUiState
+import io.legado.app.ui.book.readaloud.sheet.rememberBookCastCount
+import io.legado.app.ui.book.readaloud.rememberSavedVoicePreviewController
+import io.legado.app.ui.book.readaloud.rememberUnifiedVoicePickerData
+import io.legado.app.ui.book.readaloud.toUnifiedVoiceOption
+import io.legado.app.ui.book.readaloud.toUnifiedOnlineVoicesUi
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerIntent
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerTab
+import io.legado.app.ui.book.readaloud.UnifiedVoicePickerUiState
+import io.legado.app.help.readaloud.playback.FishAudioVoiceSearch
+import kotlinx.collections.immutable.toImmutableList
 import io.legado.app.ui.book.readaloud.morph.ReadAloudMorphState
 import io.legado.app.ui.book.readaloud.player.ReadAloudConfigOption
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerConfigHostAction
@@ -90,8 +107,10 @@ fun ReadAloudPlayerMorphHost(
         initialParagraphIndex: Int?,
     ) -> Unit = { _, _, _, _ -> },
     onOpenAiSettings: () -> Unit = {},
+    onOpenGlobalReadAloudSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val navRouteTracker: MainNavRouteTracker = koinInject()
     val navBackStack by navRouteTracker.backStack.collectAsStateWithLifecycle()
@@ -131,6 +150,7 @@ fun ReadAloudPlayerMorphHost(
     val currentOpenBookVoiceCasting by rememberUpdatedState(onOpenBookVoiceCasting)
     val currentOpenChapterSpeechPreview by rememberUpdatedState(onOpenChapterSpeechPreview)
     val currentOpenAiSettings by rememberUpdatedState(onOpenAiSettings)
+    val currentOpenGlobalReadAloudSettings by rememberUpdatedState(onOpenGlobalReadAloudSettings)
 
     suspend fun collapsePlayer() {
         configVisible = false
@@ -262,9 +282,67 @@ fun ReadAloudPlayerMorphHost(
 
                 ReadAloudPlayerEffect.TtsCacheCleared ->
                     context.toastOnUi(R.string.clear_cache_success)
+
+                is ReadAloudPlayerEffect.ShowError -> {
+                    if (playerViewModel.claimShowErrorEffect(effect)) {
+                        context.toastOnUi(resources.getString(effect.messageRes))
+                    }
+                }
             }
         }
     }
+    val playerVoicePickerData = rememberUnifiedVoicePickerData(
+        bookUrl = playerState.bookUrl,
+        bookTtsEngine = playerState.activeEngine,
+    )
+    val playerVoicePreviewController = rememberSavedVoicePreviewController()
+    val playerVoiceBrowserScope = rememberCoroutineScope()
+    val playerVoiceBrowserController = rememberFishAudioVoiceBrowserController(
+        scope = playerVoiceBrowserScope,
+        searchVoices = FishAudioVoiceSearch.search,
+    )
+    val playerVoiceBrowserState by playerVoiceBrowserController.state
+        .collectAsStateWithLifecycle()
+    val playerVoiceSheetVisible = expanded && playerState.activeSheet == ReadAloudPlayerSheet.Voice
+    LaunchedEffect(playerVoiceSheetVisible, playerVoicePickerData.fishEngine?.id) {
+        val engine = playerVoicePickerData.fishEngine
+        if (playerVoiceSheetVisible && engine != null) {
+            playerVoiceBrowserController.open(
+                engine = engine,
+                mode = FishAudioVoiceBrowserMode.SelectAndLock,
+                addedVoiceIds = playerVoicePickerData.savedVoices
+                    .mapTo(mutableSetOf()) { it.speakerId },
+            )
+        } else {
+            playerVoiceBrowserController.dismiss()
+            playerVoicePreviewController.stop()
+        }
+    }
+    val playerVoiceSelectedSavedId = if (playerVoicePickerData.followsGlobal) {
+        null
+    } else {
+        playerVoicePickerData.selectedVoiceId
+    }
+    val playerVoicePickerState = UnifiedVoicePickerUiState(
+        visible = playerVoiceSheetVisible,
+        showFollowGlobal = true,
+        followGlobal = playerVoicePickerData.followsGlobal,
+        globalDefaultVoiceName = playerVoicePickerData.globalDefaultVoiceName,
+        savedVoices = playerVoicePickerData.savedVoices.map { voice ->
+            voice.toUnifiedVoiceOption(
+                selectedVoiceId = playerVoiceSelectedSavedId,
+                globalDefaultVoiceId = playerVoicePickerData.globalDefaultVoiceId,
+                engineConfigured = voice.engineId in playerVoicePickerData.configuredEngineIds,
+            )
+        }.toImmutableList(),
+        online = playerVoiceBrowserState.toUnifiedOnlineVoicesUi(),
+        savedPreviewVoiceId = playerVoicePreviewController.voiceId,
+        savedPreviewPlaying = playerVoicePreviewController.playing,
+        gatewayConfigured = playerVoicePickerData.fishEngine != null,
+        globalDefaultSpeakerId = playerVoicePickerData.globalDefaultSpeakerId,
+    )
+    val playerCastCount = rememberBookCastCount(playerState.bookUrl)
+
     PlayerMorphHost(
         appearance = PlayerMorphAppearance(
             playerState.bookName, playerState.author, playerState.coverPath,
@@ -303,25 +381,157 @@ fun ReadAloudPlayerMorphHost(
                 )
             },
             onCancelPreCache = { ReadAloud.cancelPreCacheChapter(context) },
-        )
-    }
-    AppModalBottomSheet(
-        show = expanded && configVisible,
-        onDismissRequest = { configVisible = false },
-        title = stringResource(R.string.aloud_config),
-    ) {
-        ReadAloudConfigContent(
-            state = settingsState.asReadBookUiState(),
-            playerState = playerState,
-            onIntent = { intent ->
-                playerViewModel.applyReadBookConfigIntent(intent, ::handleHostAction)
+            voicePickerState = playerVoicePickerState,
+            onVoicePickerIntent = { intent ->
+                when (intent) {
+                    UnifiedVoicePickerIntent.Dismiss ->
+                        playerViewModel.onIntent(ReadAloudPlayerIntent.DismissSheet)
+                    UnifiedVoicePickerIntent.FollowGlobalSelected -> {
+                        playerViewModel.selectBookNarratorVoice(playerState.bookUrl, null)
+                        playerViewModel.onIntent(ReadAloudPlayerIntent.DismissSheet)
+                    }
+                    is UnifiedVoicePickerIntent.SelectSavedVoice -> {
+                        playerViewModel.selectBookNarratorVoice(
+                            playerState.bookUrl,
+                            intent.voiceId,
+                        )
+                        playerViewModel.onIntent(ReadAloudPlayerIntent.DismissSheet)
+                    }
+                    is UnifiedVoicePickerIntent.SelectOnlineVoice -> {
+                        val engineId = playerVoicePickerData.fishEngine?.id
+                        if (!engineId.isNullOrBlank()) {
+                            playerViewModel.selectBookNarratorFishVoice(
+                                playerState.bookUrl,
+                                engineId,
+                                intent.item.descriptor,
+                            )
+                            playerViewModel.onIntent(ReadAloudPlayerIntent.DismissSheet)
+                        } else {
+                            playerViewModel.onIntent(ReadAloudPlayerIntent.DismissSheet)
+                            navigateFromPlayer { currentOpenGlobalReadAloudSettings() }
+                        }
+                    }
+                    is UnifiedVoicePickerIntent.ToggleSavedPreview -> {
+                        val option = playerVoicePickerData.savedVoices
+                            .firstOrNull { it.id == intent.voiceId }
+                        if (option != null) {
+                            playerVoicePreviewController.toggle(
+                                option.toUnifiedVoiceOption(
+                                    selectedVoiceId = playerVoiceSelectedSavedId,
+                                    globalDefaultVoiceId = playerVoicePickerData.globalDefaultVoiceId,
+                                    engineConfigured = option.engineId in playerVoicePickerData.configuredEngineIds,
+                                )
+                            )
+                        }
+                    }
+                    is UnifiedVoicePickerIntent.QueryChanged ->
+                        playerVoiceBrowserController.onIntent(
+                            FishAudioVoiceBrowserIntent.QueryChanged(intent.query)
+                        )
+                    is UnifiedVoicePickerIntent.SelectFilter ->
+                        playerVoiceBrowserController.onIntent(
+                            FishAudioVoiceBrowserIntent.SelectFilter(intent.filter)
+                        )
+                    UnifiedVoicePickerIntent.Retry ->
+                        playerVoiceBrowserController.onIntent(FishAudioVoiceBrowserIntent.Retry)
+                    UnifiedVoicePickerIntent.LoadMore ->
+                        playerVoiceBrowserController.onIntent(FishAudioVoiceBrowserIntent.LoadMore)
+                    is UnifiedVoicePickerIntent.ToggleOnlinePreview ->
+                        playerVoiceBrowserController.onIntent(
+                            FishAudioVoiceBrowserIntent.TogglePreview(intent.voiceId)
+                        )
+                    is UnifiedVoicePickerIntent.SelectTab -> {
+                        if (intent.tab == UnifiedVoicePickerTab.Mine) {
+                            playerVoiceBrowserController.stopPreview()
+                        } else {
+                            playerVoicePreviewController.stop()
+                        }
+                    }
+                    UnifiedVoicePickerIntent.OpenGatewaySettings -> {
+                        playerViewModel.onIntent(ReadAloudPlayerIntent.DismissSheet)
+                        navigateFromPlayer { currentOpenGlobalReadAloudSettings() }
+                    }
+                }
             },
-            onPlayerIntent = playerViewModel::onIntent,
-            selectedTab = configTab,
-            onTabSelected = { configTab = it },
-            aiReadiness = rememberReadAloudAiReadiness(playerState.bookUrl),
         )
     }
+    BookReadAloudSheetHost(
+        state = BookReadAloudSheetUiState(
+            visible = expanded && configVisible,
+            bookName = playerState.bookName,
+            chapterIndex = playerState.chapterIndex,
+            castCount = playerCastCount,
+            preCache = screenState.preCache,
+            speed = playerState.speed,
+            timerMode = playerState.timerMode,
+            timerMinutes = playerState.timerMinutes,
+            timerChapters = playerState.timerChapters,
+            finishCurrentChapterAfterTimer = playerState.finishCurrentChapterAfterTimer,
+            isFullscreenHost = true,
+        ),
+        bookUrl = playerState.bookUrl,
+        bookTtsEngine = playerState.activeEngine,
+        onIntent = { intent ->
+            when (intent) {
+                BookReadAloudSheetIntent.Dismiss -> configVisible = false
+                BookReadAloudSheetIntent.OpenNarratorPicker -> Unit
+                BookReadAloudSheetIntent.OpenVoiceCasting -> navigateFromPlayer {
+                    currentOpenBookVoiceCasting(playerViewModel.uiState.value.bookUrl)
+                }
+                BookReadAloudSheetIntent.OpenSpeechPreview -> openSpeechPreviewFromState()
+                is BookReadAloudSheetIntent.PreCacheChapter -> {
+                    if (playerState.bookUrl.isNotBlank() && playerState.chapterIndex >= 0) {
+                        ReadAloud.preCacheChapter(
+                            context,
+                            playerState.bookUrl,
+                            playerState.chapterIndex,
+                            intent.includeNextChapter,
+                        )
+                    }
+                }
+                BookReadAloudSheetIntent.CancelPreCache ->
+                    ReadAloud.cancelPreCacheChapter(context)
+                is BookReadAloudSheetIntent.SetSpeed ->
+                    playerViewModel.onIntent(ReadAloudPlayerIntent.SetSpeed(intent.value))
+                is BookReadAloudSheetIntent.SetTimerMode ->
+                    playerViewModel.onIntent(ReadAloudPlayerIntent.SetTimerMode(intent.value))
+                is BookReadAloudSheetIntent.SetTimerMinutes ->
+                    playerViewModel.onIntent(ReadAloudPlayerIntent.SetTimer(intent.value))
+                is BookReadAloudSheetIntent.SetTimerChapters ->
+                    playerViewModel.onIntent(ReadAloudPlayerIntent.SetTimerChapters(intent.value))
+                is BookReadAloudSheetIntent.SetFinishCurrentChapterAfterTimer ->
+                    playerViewModel.onIntent(
+                        ReadAloudPlayerIntent.SetFinishCurrentChapterAfterTimer(intent.value)
+                    )
+                BookReadAloudSheetIntent.OpenFullscreenPlayer -> {
+                    configVisible = false
+                }
+                BookReadAloudSheetIntent.SwitchToClassicPanel -> {
+                    configVisible = false
+                    playerViewModel.onIntent(ReadAloudPlayerIntent.SwitchToClassic)
+                }
+                BookReadAloudSheetIntent.OpenGlobalSettings -> navigateFromPlayer {
+                    currentOpenGlobalReadAloudSettings()
+                }
+            }
+        },
+        onSelectFollowGlobal = {
+            playerViewModel.selectBookNarratorVoice(playerState.bookUrl, null)
+        },
+        onSelectSavedVoice = { voiceId ->
+            playerViewModel.selectBookNarratorVoice(playerState.bookUrl, voiceId)
+        },
+        onSelectOnlineVoice = { engineId, descriptor ->
+            playerViewModel.selectBookNarratorFishVoice(
+                playerState.bookUrl,
+                engineId,
+                descriptor,
+            )
+        },
+        onOpenGlobalSettings = {
+            navigateFromPlayer { currentOpenGlobalReadAloudSettings() }
+        },
+    )
 
     val dismissNumberConfig = {
         activeNumberConfig = null

@@ -41,6 +41,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +70,9 @@ import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.ui.theme.LegadoTheme
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.button.series.MediumTonalButton
 import io.legado.app.ui.widget.components.progressIndicator.AppCircularProgressIndicator
@@ -317,18 +321,24 @@ fun ChapterSpeechPreviewScreen(
                     else -> {
                         val listState = rememberLazyListState()
                         var initialScrollDone by remember { mutableStateOf(false) }
+                        val displayGroups = remember(visibleSegments, state.mergeGroups) {
+                            buildDisplayGroups(visibleSegments, state.mergeGroups)
+                        }
                         LaunchedEffect(state.segments, state.filter, initialScrollDone) {
                             if (initialScrollDone || state.segments.isEmpty()) {
                                 return@LaunchedEffect
                             }
                             val visible = state.filteredSegments()
-                            val byId = state.initialSegmentId?.let { id ->
-                                visible.indexOfFirst { it.id == id }
+                            val targetId = state.initialSegmentId?.takeIf { id ->
+                                visible.any { it.id == id }
+                            } ?: state.initialParagraphIndex?.let { paragraph ->
+                                visible.firstOrNull { it.paragraphIndex == paragraph }?.id
+                            }
+                            val target = targetId?.let { id ->
+                                displayGroups.indexOfFirst { group ->
+                                    group.segments.any { it.id == id }
+                                }
                             } ?: -1
-                            val byParagraph = state.initialParagraphIndex?.let { paragraph ->
-                                visible.indexOfFirst { it.paragraphIndex == paragraph }
-                            } ?: -1
-                            val target = if (byId >= 0) byId else byParagraph
                             if (target >= 0) {
                                 listState.scrollToItem(target)
                             }
@@ -345,25 +355,40 @@ fun ChapterSpeechPreviewScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(visibleSegments, key = { it.id }) { segment ->
-                                val isPlaying = state.playingSegmentId == segment.id
-                                val isLoadingVoice = state.loadingSegmentId == segment.id
-                                SpeechPreviewSegmentCard(
-                                    item = segment,
-                                    isPlaying = isPlaying,
-                                    isLoadingVoice = isLoadingVoice,
-                                    enableSpeechEmotion = state.enableSpeechEmotion,
-                                    onClick = {
-                                        onIntent(
-                                            ChapterSpeechPreviewIntent.OpenSegmentEditor(segment.id)
+                            items(displayGroups, key = { it.key }) { group ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    val mergeGroup = group.mergeGroup
+                                    if (mergeGroup != null && mergeGroup.segmentIds.size > 1) {
+                                        SpeechPreviewMergeGroupHeader(mergeGroup)
+                                    }
+                                    group.segments.forEach { segment ->
+                                        val isPlaying = state.playingSegmentId == segment.id
+                                        val isLoadingVoice = state.loadingSegmentId == segment.id
+                                        SpeechPreviewSegmentCard(
+                                            item = segment,
+                                            isPlaying = isPlaying,
+                                            isLoadingVoice = isLoadingVoice,
+                                            enableSpeechEmotion = state.enableSpeechEmotion,
+                                            onClick = {
+                                                onIntent(
+                                                    ChapterSpeechPreviewIntent.OpenSegmentEditor(
+                                                        segment.id
+                                                    )
+                                                )
+                                            },
+                                            onAuditionClick = {
+                                                onIntent(
+                                                    ChapterSpeechPreviewIntent.ToggleAudition(
+                                                        segment.id
+                                                    )
+                                                )
+                                            },
                                         )
-                                    },
-                                    onAuditionClick = {
-                                        onIntent(
-                                            ChapterSpeechPreviewIntent.ToggleAudition(segment.id)
-                                        )
-                                    },
-                                )
+                                    }
+                                }
                             }
                         }
                     }
@@ -774,6 +799,86 @@ private fun SpeechPreviewMessageState(message: String) {
             style = LegadoTheme.typography.bodyMedium,
             color = LegadoTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Immutable
+private data class SpeechPreviewDisplayGroup(
+    val key: String,
+    val mergeGroup: SpeechPreviewMergeGroupUi?,
+    val segments: ImmutableList<SpeechPreviewSegmentUi>,
+)
+
+private fun buildDisplayGroups(
+    visibleSegments: List<SpeechPreviewSegmentUi>,
+    mergeGroups: List<SpeechPreviewMergeGroupUi>,
+): List<SpeechPreviewDisplayGroup> {
+    if (mergeGroups.isEmpty()) {
+        return visibleSegments.map { segment ->
+            SpeechPreviewDisplayGroup(
+                key = segment.id,
+                mergeGroup = null,
+                segments = persistentListOf(segment),
+            )
+        }
+    }
+    val visibleById = visibleSegments.associateBy { it.id }
+    val consumed = HashSet<String>()
+    val result = ArrayList<SpeechPreviewDisplayGroup>(mergeGroups.size + visibleSegments.size)
+    for (group in mergeGroups) {
+        val members = group.segmentIds.mapNotNull(visibleById::get)
+        if (members.isEmpty()) continue
+        consumed += members.map { it.id }
+        result += SpeechPreviewDisplayGroup(
+            key = group.id,
+            mergeGroup = group,
+            segments = members.toImmutableList(),
+        )
+    }
+    visibleSegments.filter { it.id !in consumed }.forEach { segment ->
+        result += SpeechPreviewDisplayGroup(
+            key = segment.id,
+            mergeGroup = null,
+            segments = persistentListOf(segment),
+        )
+    }
+    return result
+}
+
+@Composable
+private fun SpeechPreviewMergeGroupHeader(group: SpeechPreviewMergeGroupUi) {
+    val colors = LegadoTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = colors.primaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(
+                    R.string.speech_preview_merge_group_header,
+                    group.segmentIds.size,
+                ),
+                style = LegadoTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = colors.onPrimaryContainer,
+            )
+            Text(
+                text = group.text,
+                modifier = Modifier.weight(1f),
+                style = LegadoTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

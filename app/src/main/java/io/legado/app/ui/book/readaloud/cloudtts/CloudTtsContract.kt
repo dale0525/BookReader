@@ -302,6 +302,8 @@ data class CloudTtsEngineItemUi(
     val summary: String,
     val deletable: Boolean,
     val editable: Boolean,
+    val engineId: String = "",
+    val engineConfigured: Boolean = true,
 )
 @Stable data class TtsEngineOptionUi(
     val engineType: String,

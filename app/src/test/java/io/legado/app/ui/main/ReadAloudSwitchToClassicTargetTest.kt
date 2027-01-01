@@ -1,6 +1,7 @@
 package io.legado.app.ui.main
 
 import androidx.navigation3.runtime.NavKey
+import io.legado.app.ui.book.read.ReadAloudControlsRequestBus
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +36,76 @@ class ReadAloudSwitchToClassicTargetTest {
         val backStack: List<NavKey> = emptyList()
 
         assertFalse(isReaderOnTop(backStack))
+    }
+
+    @Test
+    fun `pending classic request waits for target book then consumes once`() {
+        ReadAloudControlsRequestBus.requestPending("book://a")
+        // 入场先到：旧书或尚未加载(null)都不能误耗待办。
+        assertFalse(
+            ReadAloudControlsRequestBus.consumePendingForReader(
+                isTopReader = true,
+                loadedBookUrl = null,
+            )
+        )
+        assertFalse(
+            ReadAloudControlsRequestBus.consumePendingForReader(
+                isTopReader = true,
+                loadedBookUrl = "book://b",
+            )
+        )
+        // 目标书加载完成后命中并只消费一次。
+        assertTrue(
+            ReadAloudControlsRequestBus.consumePendingForReader(
+                isTopReader = true,
+                loadedBookUrl = "book://a",
+            )
+        )
+        assertFalse(
+            ReadAloudControlsRequestBus.consumePendingForReader(
+                isTopReader = true,
+                loadedBookUrl = "book://a",
+            )
+        )
+    }
+
+    @Test
+    fun `pending classic request is retained for non top reader and consumed when reader becomes top`() {
+        ReadAloudControlsRequestBus.requestPending("book://a")
+        assertFalse(
+            ReadAloudControlsRequestBus.consumePendingForReader(
+                isTopReader = false,
+                loadedBookUrl = "book://a",
+            )
+        )
+        assertTrue(
+            ReadAloudControlsRequestBus.consumePendingForReader(
+                isTopReader = true,
+                loadedBookUrl = "book://a",
+            )
+        )
+    }
+
+    @Test
+    fun `exiting target reader cancels pending and stale route disposal does not cancel new target`() {
+        ReadAloudControlsRequestBus.requestPending("book://a")
+        // 切书时旧路由 A 的 onDispose 不应取消新目标 B 的待办。
+        ReadAloudControlsRequestBus.cancelPendingForReader("book://old")
+        assertTrue(
+            ReadAloudControlsRequestBus.consumePendingForReader(
+                isTopReader = true,
+                loadedBookUrl = "book://a",
+            )
+        )
+
+        ReadAloudControlsRequestBus.requestPending("book://b")
+        ReadAloudControlsRequestBus.cancelPendingForReader("book://b")
+        assertFalse(
+            ReadAloudControlsRequestBus.consumePendingForReader(
+                isTopReader = true,
+                loadedBookUrl = "book://b",
+            )
+        )
     }
 
     @Test

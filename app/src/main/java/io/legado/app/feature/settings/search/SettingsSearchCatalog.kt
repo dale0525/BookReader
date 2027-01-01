@@ -169,7 +169,7 @@ object SettingsSearchCatalog {
         SettingsSearchItem("manga.download_cache_config", SettingsSearchPage.Manga, R.string.download_cache_config, groupIndex = 4, groupTitleRes = R.string.manga_config_cache),
         SettingsSearchItem("manga.manga_translation_automatic_global", SettingsSearchPage.Manga, R.string.manga_translation_automatic_global, groupIndex = 5, groupTitleRes = R.string.manga_translation_title, descriptionRes = R.string.manga_config_translation_hint),
         SettingsSearchItem("manga.ai_config", SettingsSearchPage.Manga, R.string.ai_config, groupIndex = 5, groupTitleRes = R.string.manga_translation_title),
-        SettingsSearchItem("aloud.read_aloud_engines_and_voices", SettingsSearchPage.ReadAloud, R.string.read_aloud_engines_and_voices, groupIndex = 0, descriptionRes = R.string.cast_tts_engines_summary),
+        SettingsSearchItem("aloud.global_read_aloud_settings", SettingsSearchPage.ReadAloud, R.string.aloud_config, groupIndex = 0, descriptionRes = R.string.multi_role_rule_summary),
         SettingsSearchItem("cover.only_wifi", SettingsSearchPage.Cover, R.string.only_wifi, groupIndex = 0, descriptionRes = R.string.only_wifi_summary),
         SettingsSearchItem("cover.cover_rule", SettingsSearchPage.Cover, R.string.cover_rule, groupIndex = 0, descriptionRes = R.string.cover_rule_summary),
         SettingsSearchItem("cover.use_default_cover", SettingsSearchPage.Cover, R.string.use_default_cover, groupIndex = 0, descriptionRes = R.string.use_default_cover_s),

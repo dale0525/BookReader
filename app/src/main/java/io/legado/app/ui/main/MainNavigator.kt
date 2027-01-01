@@ -368,7 +368,7 @@ object MainNavigator {
             MainRouteHighlightTagRule,
             MainRouteDictRule,
             MainRouteAllBookmark,
-            MainRouteMultiRoleRule,
+            MainRouteGlobalReadAloudSettings,
             MainRouteReadRecord -> {
                 if (currentRoute == MainRouteHome) {
                     backStack.add(route)

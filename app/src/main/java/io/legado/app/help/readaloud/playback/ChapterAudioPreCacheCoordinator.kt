@@ -115,7 +115,14 @@ internal fun preCacheSpeakFileName(
     MD5Utils.md5Encode16(speakFileKeyMaterial(sourceKey, speechRate, content))
 
 internal fun preCacheSynthesisSpeechRate(settings: ReadAloudSettings): Int =
-    (if (settings.ttsFollowSys) 5 else settings.ttsSpeechRate) + 5
+    settings.ttsSpeechRate + 5
+
+/**
+ * 朗读播放倍率统一由本地语速设置换算；R3 已移除「跟随系统」开关，
+ * 旧设置里残留的 `ttsFollowSys=true` 不得再把倍速锁回 1×。
+ */
+internal fun readAloudPlaybackSpeed(settings: ReadAloudSettings): Float =
+    ((settings.ttsSpeechRate + 5) / 10f).coerceIn(0.5f, PlaybackSpeedLimits.EXOPLAYER_MAX)
 
 /**
  * 即听即焚模式下预缓存音频的豁免集合。

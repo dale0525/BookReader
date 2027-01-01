@@ -2,9 +2,11 @@ package io.legado.app.ui.book.readaloud.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.ReadAloudBgMode
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.ReadAloudContentSplitSetting
 import io.legado.app.domain.model.readaloud.ReadAloudSplitSymbol
 import io.legado.app.domain.model.settings.ReadAloudSettings
@@ -77,6 +79,18 @@ class ReadAloudPlayerViewModel(
     private val _effects = MutableSharedFlow<ReadAloudPlayerEffect>(extraBufferCapacity = 8)
     val effects = _effects.asSharedFlow()
 
+    private val consumedShowErrorIds = ArrayDeque<Long>()
+
+    /** 多个宿主同时订阅时，同一条错误提示只由最先消费的宿主展示一次。 */
+    @Synchronized
+    fun claimShowErrorEffect(effect: ReadAloudPlayerEffect.ShowError): Boolean {
+        if (effect.id == 0L) return true
+        if (effect.id in consumedShowErrorIds) return false
+        consumedShowErrorIds.addLast(effect.id)
+        if (consumedShowErrorIds.size > 32) consumedShowErrorIds.removeFirst()
+        return true
+    }
+
     fun onIntent(intent: ReadAloudPlayerIntent) {
         when (intent) {
             ReadAloudPlayerIntent.Refresh -> coordinator.refresh()
@@ -111,7 +125,9 @@ class ReadAloudPlayerViewModel(
                     coordinator.setFinishCurrentChapterAfterTimer(intent.value)
                 }
             is ReadAloudPlayerIntent.SelectVoice -> viewModelScope.launch {
-                coordinator.selectVoice(intent.voiceId)
+                coordinator.selectVoice(intent.voiceId).onFailure {
+                    effect(ReadAloudPlayerEffect.ShowError(R.string.read_aloud_voice_select_failed))
+                }
             }
             is ReadAloudPlayerIntent.OpenSheet -> activeSheet.value = intent.sheet
             ReadAloudPlayerIntent.DismissSheet -> activeSheet.value = null
@@ -119,6 +135,45 @@ class ReadAloudPlayerViewModel(
                 chapterPosition = intent.chapterPosition,
                 chapterLength = uiState.value.chapterLength,
             )
+        }
+    }
+
+    /** 统一音色选择器：全局默认旁白。 */
+    fun selectGlobalDefaultVoice(voiceId: String) {
+        viewModelScope.launch {
+            coordinator.selectGlobalDefaultVoice(voiceId).onFailure {
+                effect(ReadAloudPlayerEffect.ShowError(R.string.read_aloud_voice_select_failed))
+            }
+        }
+    }
+
+    fun selectGlobalDefaultFishVoice(engineId: String, descriptor: CloudTtsVoiceDescriptor) {
+        viewModelScope.launch {
+            coordinator.persistAndSelectGlobalFishVoice(engineId, descriptor).onFailure {
+                effect(ReadAloudPlayerEffect.ShowError(R.string.read_aloud_voice_select_failed))
+            }
+        }
+    }
+
+    /** 统一音色选择器：单书旁白；null = 跟随全局。 */
+    fun selectBookNarratorVoice(bookUrl: String, voiceId: String?) {
+        viewModelScope.launch {
+            coordinator.selectBookNarratorVoice(bookUrl, voiceId).onFailure {
+                effect(ReadAloudPlayerEffect.ShowError(R.string.read_aloud_voice_select_failed))
+            }
+        }
+    }
+
+    fun selectBookNarratorFishVoice(
+        bookUrl: String,
+        engineId: String,
+        descriptor: CloudTtsVoiceDescriptor,
+    ) {
+        viewModelScope.launch {
+            coordinator.persistAndSelectBookNarratorFishVoice(bookUrl, engineId, descriptor)
+                .onFailure {
+                    effect(ReadAloudPlayerEffect.ShowError(R.string.read_aloud_voice_select_failed))
+                }
         }
     }
 
@@ -307,12 +362,20 @@ class ReadAloudPlayerViewModel(
             currentSegmentId = source.currentSegmentId,
             currentParagraphIndex = source.currentParagraphIndex,
             enableSpeechEmotion = source.enableSpeechEmotion,
+            activeEngine = source.activeEngine,
             activeSheet = sheet,
         )
     }
 
+    private var nextEffectId = 0L
+
     private fun effect(value: ReadAloudPlayerEffect) {
-        _effects.tryEmit(value)
+        val payload = if (value is ReadAloudPlayerEffect.ShowError && value.id == 0L) {
+            value.copy(id = ++nextEffectId)
+        } else {
+            value
+        }
+        _effects.tryEmit(payload)
     }
 
     private fun readBgMode(): Int {

@@ -106,6 +106,7 @@ val LocalSliderDragState = staticCompositionLocalOf<SliderDragState?> { null }
 fun TinySettingItem(
     title: String,
     description: String? = null,
+    descriptionMaxLines: Int = 1,
     imageVector: ImageVector? = null,
     modifier: Modifier = Modifier,
     color: Color? = LegadoTheme.colorScheme.surfaceContainerLow,
@@ -160,7 +161,7 @@ fun TinySettingItem(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .heightIn(min = 56.dp)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -187,8 +188,12 @@ fun TinySettingItem(
                             text = it,
                             style = LegadoTheme.typography.labelSmall,
                             color = LegadoTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = descriptionMaxLines,
+                            overflow = if (descriptionMaxLines == 1) {
+                                TextOverflow.Ellipsis
+                            } else {
+                                TextOverflow.Clip
+                            }
                         )
                     }
                 }
@@ -308,6 +313,7 @@ fun TinySliderSettingItem(
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int = 0,
     description: String? = null,
+    descriptionMaxLines: Int = 1,
     imageVector: ImageVector? = null,
     modifier: Modifier = Modifier,
     color: Color? = LegadoTheme.colorScheme.surfaceContainerLow,
@@ -333,6 +339,7 @@ fun TinySliderSettingItem(
     TinySettingItem(
         title = title,
         description = description,
+        descriptionMaxLines = descriptionMaxLines,
         imageVector = imageVector,
         modifier = modifier,
         color = color,

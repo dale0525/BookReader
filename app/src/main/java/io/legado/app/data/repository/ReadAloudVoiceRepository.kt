@@ -8,10 +8,8 @@ import io.legado.app.data.entities.ReadAloudVoiceEntity
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
 
 class ReadAloudVoiceRepository(
     private val dao: ReadAloudVoiceDao,
@@ -25,25 +23,22 @@ class ReadAloudVoiceRepository(
     override fun observeVoices(): Flow<List<ReadAloudVoice>> =
         dao.observeVoices().map { voices -> voices.map(ReadAloudVoiceEntity::toDomain) }
 
-    override suspend fun getVoices(): List<ReadAloudVoice> = withContext(Dispatchers.IO) {
+    // 不使用 withContext(Dispatchers.IO)：这些 suspend DAO 方法会直接在 Room 事务上下文里执行，
+    // 否则在 withTransaction 内切换线程会触发 Room 的 assertNotSuspendingTransaction 回滚。
+    override suspend fun getVoices(): List<ReadAloudVoice> =
         dao.getVoices().map(ReadAloudVoiceEntity::toDomain)
-    }
 
-    override suspend fun getEnabledVoices(): List<ReadAloudVoice> = withContext(Dispatchers.IO) {
+    override suspend fun getEnabledVoices(): List<ReadAloudVoice> =
         dao.getEnabledVoices().map(ReadAloudVoiceEntity::toDomain)
-    }
 
-    override suspend fun getVoice(id: String): ReadAloudVoice? = withContext(Dispatchers.IO) {
+    override suspend fun getVoice(id: String): ReadAloudVoice? =
         dao.getVoice(id)?.toDomain()
-    }
 
-    override suspend fun upsertVoice(voice: ReadAloudVoice) = withContext(Dispatchers.IO) {
+    override suspend fun upsertVoice(voice: ReadAloudVoice) =
         dao.upsertVoice(voice.toEntity())
-    }
 
-    override suspend fun deleteVoice(voice: ReadAloudVoice) = withContext(Dispatchers.IO) {
+    override suspend fun deleteVoice(voice: ReadAloudVoice) =
         dao.deleteVoice(voice.toEntity())
-    }
 
     override fun observeBindings(bookUrl: String): Flow<List<BookVoiceBinding>> =
         dao.observeBindings(bookUrl).map { bindings ->
@@ -51,25 +46,19 @@ class ReadAloudVoiceRepository(
         }
 
     override suspend fun getBindings(bookUrl: String): List<BookVoiceBinding> =
-        withContext(Dispatchers.IO) {
-            dao.getBindings(bookUrl).map(BookVoiceBindingEntity::toDomain)
-        }
+        dao.getBindings(bookUrl).map(BookVoiceBindingEntity::toDomain)
 
     override suspend fun getBinding(
         bookUrl: String,
         subjectType: String,
         subjectId: String,
-    ): BookVoiceBinding? = withContext(Dispatchers.IO) {
-        dao.getBinding(bookUrl, subjectType, subjectId)?.toDomain()
-    }
+    ): BookVoiceBinding? = dao.getBinding(bookUrl, subjectType, subjectId)?.toDomain()
 
-    override suspend fun upsertBinding(binding: BookVoiceBinding) = withContext(Dispatchers.IO) {
+    override suspend fun upsertBinding(binding: BookVoiceBinding) =
         dao.upsertBinding(binding.toEntity())
-    }
 
-    override suspend fun deleteBinding(binding: BookVoiceBinding) = withContext(Dispatchers.IO) {
+    override suspend fun deleteBinding(binding: BookVoiceBinding) =
         dao.deleteBinding(binding.toEntity())
-    }
 }
 
 internal fun ReadAloudVoiceEntity.toDomain() = ReadAloudVoice(

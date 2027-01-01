@@ -86,6 +86,12 @@ internal enum class ReadMenuLongPressMenu {
  *
  * 顶栏、浮动图标行、底栏三处共用同一份定义，只有自定义图标路径由各自的配置提供。
  */
+/** 阅读菜单里的朗读入口（长按朗读按钮、经典面板设置按钮）统一收起菜单并打开 S2 朗读配置弹层。 */
+internal fun requestReadAloudConfigSheet(onIntent: (ReadBookIntent) -> Unit) {
+    onIntent(ReadBookIntent.HideMenu)
+    onIntent(ReadBookIntent.ShowReadAloudConfig)
+}
+
 internal data class ReadMenuActionDef(
     val id: String,
     val icon: ImageVector,
@@ -381,9 +387,7 @@ internal fun buildReadMenuActionDefs(
         def(
             "read_aloud",
             isActive = state.isReadAloudRunning,
-            onLongClick = {
-                onIntent(ReadBookIntent.OpenReadMenuRoute(ReadBookMenuRoute.ReadAloud))
-            },
+            onLongClick = { requestReadAloudConfigSheet(onIntent) },
         ) {
             if (state.isReadAloudRunning) {
                 onIntent(ReadBookIntent.ReadAloudAction)

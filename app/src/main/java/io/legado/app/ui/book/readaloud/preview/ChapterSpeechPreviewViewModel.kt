@@ -27,6 +27,7 @@ import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechRoleType
+import io.legado.app.domain.model.readaloud.mergeSmartSpeechUnits
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.usecase.PrepareChapterSpeechPlanUseCase
@@ -65,6 +66,7 @@ private data class LoadedChapter(
     val paragraphs: List<CanonicalSpeechParagraph>,
     val policy: ContentSplitPolicy,
     val settings: ReadAloudSettings,
+    val chapterText: String = "",
 )
 
 private data class SegmentRangeKey(
@@ -76,12 +78,28 @@ private data class SegmentRangeKey(
 private data class PreparedChapter(
     val loaded: LoadedChapter,
     val segments: List<SpeechPreviewSegmentUi>,
+    val mergeGroups: ImmutableList<SpeechPreviewMergeGroupUi>,
     val characters: ImmutableList<SpeechPreviewCharacterUi>,
     val bindings: Map<Pair<String, String>, BookVoiceBinding>,
     val voices: Map<String, ReadAloudVoice>,
     val degrade: ReadAloudDegradeState?,
     val aiResolverVersion: String?,
 )
+
+internal fun buildPreviewMergeGroupsForMode(
+    mode: ReadAloudContentSplitMode,
+    plan: List<SpeechPlanItem>,
+    chapterText: String?,
+): ImmutableList<SpeechPreviewMergeGroupUi> {
+    if (mode != ReadAloudContentSplitMode.SmartMerge) return persistentListOf()
+    return mergeSmartSpeechUnits(items = plan, chapterText = chapterText).map { item ->
+        SpeechPreviewMergeGroupUi(
+            id = item.segment.id,
+            segmentIds = item.sourceSegmentIds.toImmutableList(),
+            text = CastMarkers.strip(item.segment.text),
+        )
+    }.toImmutableList()
+}
 
 class ChapterSpeechPreviewViewModel(
     private val bookUrl: String,
@@ -611,6 +629,7 @@ class ChapterSpeechPreviewViewModel(
             paragraphs = paragraphs,
             policy = policy,
             settings = settings,
+            chapterText = source.semanticContent,
         )
     }
 
@@ -648,10 +667,17 @@ class ChapterSpeechPreviewViewModel(
         // 不能用投影后的 neutral 当原始值盖掉已有情绪。
         val rawEmotions = loadRawEmotions(loaded, aiResolverVersion)
         val segments = plan.map { item -> mapPlanItem(item, voices, bindings, rawEmotions) }
+        // 预览分组与播放计划共用同一套智能合并口径；按句切分模式不合并，保持逐句视图。
+        val mergeGroups = buildPreviewMergeGroupsForMode(
+            mode = loaded.policy.mode,
+            plan = plan,
+            chapterText = loaded.chapterText,
+        )
         val characters = buildCharacters(profiles, segments, bindings, voices)
         PreparedChapter(
             loaded = loaded,
             segments = segments,
+            mergeGroups = mergeGroups,
             characters = characters,
             bindings = bindings,
             voices = voices,
@@ -696,6 +722,7 @@ class ChapterSpeechPreviewViewModel(
                 chapterTitle = prepared.loaded.displayTitle,
                 enableSpeechEmotion = prepared.loaded.settings.enableSpeechEmotion,
                 segments = prepared.segments.toImmutableList(),
+                mergeGroups = prepared.mergeGroups,
                 characters = prepared.characters,
                 editing = null,
                 degrade = prepared.degrade?.let { SpeechPreviewDegradeUi(it.aiReason) },
@@ -768,6 +795,52 @@ class ChapterSpeechPreviewViewModel(
             }
     }
 
+    private fun buildPreviewMergeGroups(
+        segments: List<SpeechPreviewSegmentUi>,
+        mode: ReadAloudContentSplitMode,
+        chapterText: String?,
+        voices: Map<String, ReadAloudVoice>,
+    ): ImmutableList<SpeechPreviewMergeGroupUi> {
+        if (mode != ReadAloudContentSplitMode.SmartMerge) return persistentListOf()
+        val plan = segments.map { segment ->
+            val voice = segment.voiceId.takeIf { it.isNotBlank() }?.let { id ->
+                voices[id] ?: ReadAloudVoice(
+                    id = id,
+                    engineType = ReadAloudVoice.ENGINE_CLOUD,
+                    engineId = "",
+                    speakerId = "",
+                    displayName = segment.voiceName,
+                )
+            }
+            SpeechPlanItem(
+                segment = ChapterSpeechSegment(
+                    id = segment.id,
+                    analysisId = "preview",
+                    bookUrl = bookUrl,
+                    chapterIndex = chapterIndex,
+                    paragraphIndex = segment.paragraphIndex,
+                    start = segment.start,
+                    end = segment.end,
+                    chapterPosition = segment.chapterPosition,
+                    text = segment.text,
+                    roleType = segment.roleType,
+                    characterId = segment.characterId,
+                    characterName = segment.characterName,
+                    emotion = segment.emotion,
+                    source = segment.source,
+                    userLocked = segment.userLocked,
+                ),
+                voice = voice,
+                fallbackVoices = emptyList(),
+            )
+        }
+        return buildPreviewMergeGroupsForMode(
+            mode = mode,
+            plan = plan,
+            chapterText = chapterText,
+        )
+    }
+
     private suspend fun refreshSegmentsFromCache(loaded: LoadedChapter) = withContext(Dispatchers.IO) {
         val contentHash = SpeechIdentity.chapterContentHash(loaded.paragraphs)
         val ruleVersion = ruleResolverVersion(loaded.policy)
@@ -802,6 +875,12 @@ class ChapterSpeechPreviewViewModel(
         val voices = activeVoices
         val bindings = activeBindings
         val segments = mergedSegments.map { mapSegment(it, voices, bindings) }
+        val mergeGroups = buildPreviewMergeGroups(
+            segments = segments,
+            mode = loaded.policy.mode,
+            chapterText = loaded.chapterText,
+            voices = voices,
+        )
         val characters = mergeCharacters(
             current = _uiState.value.characters,
             segments = segments,
@@ -811,6 +890,7 @@ class ChapterSpeechPreviewViewModel(
         _uiState.update {
             it.copy(
                 segments = segments.toImmutableList(),
+                mergeGroups = mergeGroups,
                 characters = characters,
             )
         }

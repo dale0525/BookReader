@@ -63,6 +63,8 @@ data class ReadAloudPlayerUiState(
     val currentParagraphIndex: Int = -1,
     /** 全局「情绪语气演绎」开关；关闭时隐藏情绪微标签。 */
     val enableSpeechEmotion: Boolean = true,
+    /** 当前朗读声源配置（与 `ReadAloud.ttsEngine` / 书籍覆盖同口径）。 */
+    val activeEngine: String? = null,
     /** 当前章整章预设缓存状态（只读投影）。 */
     val preCache: ChapterPreCacheState = ChapterPreCacheState(),
     /** 当前生效的 Fish 模型是否为慢速免费模型。 */
@@ -134,4 +136,5 @@ sealed interface ReadAloudPlayerIntent {
 sealed interface ReadAloudPlayerEffect {
     data object ReturnToClassic : ReadAloudPlayerEffect
     data object TtsCacheCleared : ReadAloudPlayerEffect
+    data class ShowError(val messageRes: Int, val id: Long = 0L) : ReadAloudPlayerEffect
 }

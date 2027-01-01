@@ -16,12 +16,15 @@ import io.legado.app.domain.model.AiTaskType
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
+import io.legado.app.domain.model.readaloud.FishAudioConnectionRecord
 import io.legado.app.domain.model.readaloud.FishAudioConnectionState
 import io.legado.app.domain.model.readaloud.FishAudioConnectionStatusHolder
 import io.legado.app.domain.model.readaloud.matches
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.settings.ReadAloudSettings
-import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
+import io.legado.app.help.readaloud.playback.isReadAloudGatewayConfigured
+import io.legado.app.help.readaloud.playback.resolveEffectiveReadAloudEngine
+import io.legado.app.help.readaloud.playback.resolveReadAloudEngineSelection
 import io.legado.app.ui.book.readaloud.player.isReadAloudVoiceSelected
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -42,12 +45,8 @@ data class ReadAloudAiReadiness(
     val aiModelName: String = "",
 ) {
     companion object {
-        fun isFishReady(engine: CloudTtsEngine?): Boolean = engine != null &&
-            engine.enabled &&
-            engine.apiKey.isNotBlank() &&
-            engine.baseUrl.isNotBlank() &&
-            engine.model.isNotBlank() &&
-            runCatching { FishAudioCloudTtsProvider.fishBaseUrl(engine.baseUrl) }.isSuccess
+        fun isFishReady(engine: CloudTtsEngine?): Boolean =
+            isReadAloudGatewayConfigured(engine)
     }
 }
 
@@ -58,7 +57,10 @@ data class ReadAloudAiReadiness(
  * 面板本身只消费数据，不在渲染期查询或写入任何存储。
  */
 @Composable
-fun rememberReadAloudAiReadiness(bookUrl: String): ReadAloudAiReadiness {
+fun rememberReadAloudAiReadiness(
+    bookUrl: String,
+    bookTtsEngine: String? = null,
+): ReadAloudAiReadiness {
     val cloudTtsEngineGateway: CloudTtsEngineGateway = koinInject()
     val voiceGateway: ReadAloudVoiceGateway = koinInject()
     val readAloudSettingsGateway: ReadAloudSettingsGateway = koinInject()
@@ -68,52 +70,94 @@ fun rememberReadAloudAiReadiness(bookUrl: String): ReadAloudAiReadiness {
         key1 = bookUrl,
         key2 = cloudTtsEngineGateway,
         key3 = voiceGateway,
+        key4 = bookTtsEngine,
     ) {
-        val fishFlow = cloudTtsEngineGateway.observeAllReadOnly().map { engines ->
-            engines.firstOrNull { it.provider == CloudTtsProviderType.FishAudio }
-        }
-        val narratorFlow = combine(
+        val enginesFlow = cloudTtsEngineGateway.observeAllReadOnly()
+        val voiceFlow = combine(
             voiceGateway.observeVoices(),
             voiceGateway.observeBindings(bookUrl),
             readAloudSettingsGateway.settings,
-        ) { voices, bindings, settings ->
-            resolveNarratorVoiceName(voices, bindings, settings)
-        }
+        ) { voices, bindings, settings -> Triple(voices, bindings, settings) }
         val aiFlow = combine(
             aiProfileGateway.observePresets(),
             aiProfileGateway.observeModels(),
             aiProfileGateway.observeProviders(),
-        ) { presets, models, providers ->
-            resolveAiAnalysisModelName(presets, models, providers)
-        }
+        ) { presets, models, providers -> Triple(presets, models, providers) }
         combine(
-            fishFlow,
-            narratorFlow,
+            enginesFlow,
+            voiceFlow,
             aiFlow,
             FishAudioConnectionStatusHolder.status,
-        ) { fishEngine, narratorVoice, aiModelName, connectionRecord ->
-            val fishReady = ReadAloudAiReadiness.isFishReady(fishEngine)
-            val fishKeyInvalid = fishEngine != null &&
-                connectionRecord != null &&
-                connectionRecord.state == FishAudioConnectionState.AuthError &&
-                connectionRecord.matches(fishEngine)
-            ReadAloudAiReadiness(
-                fishReady = fishReady,
-                fishKeyInvalid = fishKeyInvalid,
-                fishModelName = if (fishReady) fishEngine?.model.orEmpty() else "",
-                narratorVoiceName = narratorVoice,
-                aiConfigured = aiModelName != null,
-                aiModelName = aiModelName.orEmpty(),
+        ) { engines, (voices, bindings, settings), (presets, models, providers), record ->
+            resolveReadAloudAiReadiness(
+                engines = engines,
+                connectionRecord = record,
+                voices = voices,
+                bindings = bindings,
+                settings = settings,
+                bookTtsEngine = bookTtsEngine,
+                presets = presets,
+                models = models,
+                providers = providers,
             )
         }.collect { value = it }
     }
     return readiness
 }
 
+/**
+ * 只读准备度解析：优先采用单书 `Book.config.ttsEngine` 覆盖，再回落到全局 `settings.ttsEngine`。
+ * 任何输入都只参与计算，不读写存储、不自动选择音色。
+ */
+fun resolveReadAloudAiReadiness(
+    engines: List<CloudTtsEngine>,
+    connectionRecord: FishAudioConnectionRecord?,
+    voices: List<ReadAloudVoice>,
+    bindings: List<BookVoiceBinding>,
+    settings: ReadAloudSettings,
+    bookTtsEngine: String? = null,
+    presets: List<AiTaskPreset> = emptyList(),
+    models: List<AiModelProfile> = emptyList(),
+    providers: List<AiProviderProfile> = emptyList(),
+): ReadAloudAiReadiness {
+    val effectiveEngine = resolveEffectiveReadAloudEngine(
+        engines = engines,
+        settingsTtsEngine = settings.ttsEngine,
+        bookTtsEngine = bookTtsEngine,
+    )
+    val fishReady = ReadAloudAiReadiness.isFishReady(effectiveEngine)
+    val fishKeyInvalid = effectiveEngine != null &&
+        connectionRecord != null &&
+        connectionRecord.state == FishAudioConnectionState.AuthError &&
+        connectionRecord.matches(effectiveEngine)
+    val aiModelName = resolveAiAnalysisModelName(presets, models, providers)
+    return ReadAloudAiReadiness(
+        fishReady = fishReady,
+        fishKeyInvalid = fishKeyInvalid,
+        fishModelName = if (fishReady) effectiveEngine?.model.orEmpty() else "",
+        narratorVoiceName = resolveNarratorVoiceName(
+            voices = voices,
+            bindings = bindings,
+            settings = settings,
+            bookTtsEngine = bookTtsEngine,
+            validEngineIds = engines
+                .filter {
+                    it.enabled &&
+                        it.provider == CloudTtsProviderType.FishAudio
+                }
+                .mapTo(mutableSetOf()) { it.id },
+        ),
+        aiConfigured = aiModelName != null,
+        aiModelName = aiModelName.orEmpty(),
+    )
+}
+
 private fun resolveNarratorVoiceName(
     voices: List<ReadAloudVoice>,
     bindings: List<BookVoiceBinding>,
     settings: ReadAloudSettings,
+    bookTtsEngine: String?,
+    validEngineIds: Set<String>,
 ): String {
     val narratorBinding = bindings.firstOrNull {
         it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR &&
@@ -123,8 +167,12 @@ private fun resolveNarratorVoiceName(
         val boundVoice = voices.firstOrNull { it.id == narratorBinding.voiceId }
         if (boundVoice != null) return boundVoice.displayName
     }
+    val effectiveEngine = bookTtsEngine?.takeIf { it.isNotBlank() } ?: settings.ttsEngine
+    val selection = resolveReadAloudEngineSelection(settings.ttsEngine, bookTtsEngine)
+        ?: return ""
+    if (selection.engineId !in validEngineIds) return ""
     val globalVoice = voices.firstOrNull {
-        isReadAloudVoiceSelected(it, narratorVoiceId = null, currentEngine = settings.ttsEngine)
+        isReadAloudVoiceSelected(it, narratorVoiceId = null, currentEngine = effectiveEngine)
     }
     return globalVoice?.displayName.orEmpty()
 }
