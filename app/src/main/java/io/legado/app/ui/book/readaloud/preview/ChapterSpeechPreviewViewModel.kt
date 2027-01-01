@@ -136,6 +136,16 @@ class ChapterSpeechPreviewViewModel(
                 _uiState.update { it.copy(enableSpeechEmotion = settings.enableSpeechEmotion) }
             }
         }
+        viewModelScope.launch {
+            ReadAloud.preCacheState.collect { state ->
+                _uiState.update {
+                    it.copy(preCache = state.stateFor(bookUrl, chapterIndex))
+                }
+            }
+        }
+        viewModelScope.launch {
+            ReadAloud.probeChapterCache(application, bookUrl, chapterIndex)
+        }
     }
 
     fun onIntent(intent: ChapterSpeechPreviewIntent) {
@@ -159,6 +169,15 @@ class ChapterSpeechPreviewViewModel(
             is ChapterSpeechPreviewIntent.CreateCharacter -> createCharacter(intent.name)
             ChapterSpeechPreviewIntent.SaveSegmentEdit -> onSaveSegmentEdit()
             is ChapterSpeechPreviewIntent.ToggleAudition -> onToggleAudition(intent.segmentId)
+            is ChapterSpeechPreviewIntent.PreCacheChapter ->
+                ReadAloud.preCacheChapter(
+                    application,
+                    bookUrl,
+                    chapterIndex,
+                    intent.includeNextChapter,
+                )
+            ChapterSpeechPreviewIntent.CancelPreCacheChapter ->
+                ReadAloud.cancelPreCacheChapter(application)
         }
     }
 

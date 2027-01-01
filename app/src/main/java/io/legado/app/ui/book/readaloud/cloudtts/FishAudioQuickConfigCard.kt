@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +44,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
@@ -74,6 +74,15 @@ internal fun FishAudioQuickConfigCard(
     val amberText = if (isDark) Color(0xFFF4C46A) else Color(0xFF6B4E00)
     val shape = RoundedCornerShape(16.dp)
     var showKey by remember { mutableStateOf(false) }
+    val isCustomModel = fish.model !in CloudTtsFishAudio.MODELS
+    var customModelText by remember { mutableStateOf(if (isCustomModel) fish.model else "") }
+    LaunchedEffect(fish.model) {
+        if (fish.model !in CloudTtsFishAudio.MODELS) {
+            customModelText = fish.model
+        } else if (!fish.customModelExpanded) {
+            customModelText = ""
+        }
+    }
 
     Column(
         modifier = modifier
@@ -108,6 +117,34 @@ internal fun FishAudioQuickConfigCard(
                 )
             }
             FishAudioStatusBadge(fish.status)
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            AppTextField(
+                value = fish.baseUrl,
+                onValueChange = { onIntent(CloudTtsIntent.UpdateFishAudioBaseUrl(it)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("fish_base_url_field"),
+                label = stringResource(R.string.fish_tts_base_url_label),
+                placeholderText = CloudTtsFishAudio.GATEWAY_BASE_URL_PLACEHOLDER,
+                placeholder = {
+                    AppText(
+                        text = CloudTtsFishAudio.GATEWAY_BASE_URL_PLACEHOLDER,
+                        style = LegadoTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                },
+                singleLine = true,
+            )
+            AppText(
+                text = stringResource(R.string.fish_tts_base_url_hint),
+                modifier = Modifier.padding(horizontal = 4.dp),
+                style = LegadoTheme.typography.labelSmall,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = colors.onSurfaceVariant,
+            )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -183,6 +220,30 @@ internal fun FishAudioQuickConfigCard(
                         .testTag("fish_model_free"),
                 )
                 FishAudioModelOption(
+                    title = CloudTtsFishAudio.SECONDARY_FREE_MODEL,
+                    description = stringResource(R.string.fish_tts_model_secondary_desc),
+                    badge = stringResource(R.string.fish_tts_model_secondary_badge),
+                    selected = fish.model == CloudTtsFishAudio.SECONDARY_FREE_MODEL,
+                    onClick = {
+                        onIntent(
+                            CloudTtsIntent.SelectFishAudioModel(CloudTtsFishAudio.SECONDARY_FREE_MODEL)
+                        )
+                    },
+                    containerColor = modelContainer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("fish_model_secondary"),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FishAudioModelOption(
                     title = CloudTtsFishAudio.PAID_MODEL,
                     description = stringResource(R.string.fish_tts_model_paid_desc),
                     badge = null,
@@ -196,44 +257,90 @@ internal fun FishAudioQuickConfigCard(
                         .fillMaxHeight()
                         .testTag("fish_model_paid"),
                 )
+                FishAudioModelOption(
+                    title = stringResource(R.string.fish_tts_model_custom_title),
+                    description = stringResource(R.string.fish_tts_model_custom_desc),
+                    badge = null,
+                    selected = isCustomModel,
+                    onClick = {
+                        onIntent(CloudTtsIntent.SetFishAudioCustomModelExpanded(true))
+                    },
+                    containerColor = modelContainer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("fish_model_custom"),
+                )
             }
-            val paidSelected = fish.model == CloudTtsFishAudio.PAID_MODEL
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("fish_billing_hint")
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (paidSelected) amberBg else Color.Transparent)
-                    .then(
-                        if (paidSelected) {
-                            Modifier.border(1.dp, amberBorder, RoundedCornerShape(12.dp))
-                        } else {
-                            Modifier
+            if (fish.customModelExpanded || isCustomModel) {
+                AppTextField(
+                    value = customModelText,
+                    onValueChange = { raw ->
+                        customModelText = raw
+                        if (raw.isNotBlank()) {
+                            onIntent(CloudTtsIntent.SelectFishAudioModel(raw))
                         }
-                    )
-                    .padding(
-                        horizontal = if (paidSelected) 10.dp else 2.dp,
-                        vertical = if (paidSelected) 8.dp else 0.dp,
-                    ),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                if (paidSelected) {
-                    AppIcon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = amberText,
-                        modifier = Modifier.size(16.dp),
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fish_custom_model_field"),
+                    label = stringResource(R.string.fish_tts_model_custom_field_label),
+                    placeholderText = CloudTtsFishAudio.FREE_MODEL,
+                    singleLine = true,
+                )
+                if (customModelText.isBlank()) {
+                    AppText(
+                        text = stringResource(R.string.fish_tts_model_custom_empty_hint),
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        style = LegadoTheme.typography.labelSmall,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = colors.error,
                     )
                 }
-                AppText(
-                    text = stringResource(R.string.fish_tts_billing_hint),
-                    modifier = Modifier.weight(1f),
-                    style = LegadoTheme.typography.labelSmall,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = if (paidSelected) amberText else colors.onSurfaceVariant,
-                )
+            }
+            val paidSelected = fish.model == CloudTtsFishAudio.PAID_MODEL
+            // 免费模型（含 -free 后缀）不产生余额计费，付费提示条只在付费/自定义非免费模型下展示。
+            val showBillingHint = fish.model.isNotBlank() &&
+                !CloudTtsFishAudio.isSlowFreeModel(fish.model)
+            if (showBillingHint) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fish_billing_hint")
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (paidSelected) amberBg else Color.Transparent)
+                        .then(
+                            if (paidSelected) {
+                                Modifier.border(1.dp, amberBorder, RoundedCornerShape(12.dp))
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(
+                            horizontal = if (paidSelected) 10.dp else 2.dp,
+                            vertical = if (paidSelected) 8.dp else 0.dp,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    if (paidSelected) {
+                        AppIcon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = amberText,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    AppText(
+                        text = stringResource(R.string.fish_tts_billing_hint),
+                        modifier = Modifier.weight(1f),
+                        style = LegadoTheme.typography.labelSmall,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = if (paidSelected) amberText else colors.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -376,17 +483,40 @@ private fun FishAudioModelOption(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        AppText(
-            text = title,
-            style = LegadoTheme.typography.titleSmall,
-            fontSize = 14.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onSurface,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
+        val slashIndex = title.lastIndexOf('/')
+        if (slashIndex >= 0) {
+            // 模型名分两行展示：命名空间弱化、模型本体完整可读，窄屏也不截断省略。
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                AppText(
+                    text = title.substring(0, slashIndex + 1),
+                    style = LegadoTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                AppText(
+                    text = title.substring(slashIndex + 1),
+                    style = LegadoTheme.typography.labelLarge,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                )
+            }
+        } else {
+            AppText(
+                text = title,
+                style = LegadoTheme.typography.titleSmall,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                maxLines = 2,
+            )
+        }
         if (badge != null) {
             Box(
                 modifier = Modifier

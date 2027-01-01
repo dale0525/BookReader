@@ -127,7 +127,13 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
     ),
     contentSelectSpeakMode = compatDsValue(ReadAloudKeys.ContentSelectSpeakMode, 0),
     audioPreDownloadNum = compatDsValue(ReadAloudKeys.AudioPreDownloadNum, 10),
-    ttsPreSynthesisConcurrency = compatDsValue(ReadAloudKeys.PreSynthesisConcurrency, 3),
+    ttsPreSynthesisConcurrency = compatDsValue(
+        ReadAloudKeys.PreSynthesisConcurrency,
+        ReadAloudSettings.TTS_CONCURRENCY_DEFAULT,
+    ).coerceIn(
+        ReadAloudSettings.TTS_CONCURRENCY_MIN,
+        ReadAloudSettings.TTS_CONCURRENCY_MAX,
+    ),
 )
 
 /**
@@ -190,7 +196,10 @@ internal fun ReadAloudSettings.toPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.defaultReadAloudInterface to defaultInterface,
     PreferKey.contentSelectSpeakMod to contentSelectSpeakMode,
     PreferKey.audioPreDownloadNum to audioPreDownloadNum,
-    PreferKey.ttsPreSynthesisConcurrency to ttsPreSynthesisConcurrency,
+    PreferKey.ttsPreSynthesisConcurrency to ttsPreSynthesisConcurrency.coerceIn(
+        ReadAloudSettings.TTS_CONCURRENCY_MIN,
+        ReadAloudSettings.TTS_CONCURRENCY_MAX,
+    ),
 )
 
 private object ReadAloudKeys {

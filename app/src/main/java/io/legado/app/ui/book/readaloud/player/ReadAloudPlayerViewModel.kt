@@ -13,6 +13,7 @@ import io.legado.app.domain.model.settings.ReadAloudTimerMode
 import io.legado.app.domain.model.settings.ReadSettings
 import io.legado.app.help.config.AppConfigStore
 import io.legado.app.help.config.compatDsInt
+import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.widget.components.player.PlayerChapterUi
 import kotlinx.collections.immutable.ImmutableList
@@ -195,8 +196,15 @@ class ReadAloudPlayerViewModel(
                 ReadAloudConfigOption.PreDownloadNum ->
                     readSettingsGateway.update { it.copy(preDownloadNum = intValue) }
 
-                ReadAloudConfigOption.PreSynthesisConcurrency -> readAloudSettingsGateway.update {
-                    it.copy(ttsPreSynthesisConcurrency = intValue.coerceIn(1, 8))
+                ReadAloudConfigOption.PreSynthesisConcurrency -> {
+                    val clamped = intValue.coerceIn(
+                        ReadAloudSettings.TTS_CONCURRENCY_MIN,
+                        ReadAloudSettings.TTS_CONCURRENCY_MAX,
+                    )
+                    readAloudSettingsGateway.update {
+                        it.copy(ttsPreSynthesisConcurrency = clamped)
+                    }
+                    FishAudioCloudTtsProvider.updateConcurrency(clamped)
                 }
 
                 ReadAloudConfigOption.ParagraphInterval -> readAloudSettingsGateway.update {
@@ -343,7 +351,7 @@ private fun toReadAloudSettingsUiState(
     readAloudContentSplitMode = aloud.contentSplitMode,
     readAloudContentSplitSymbols = aloud.contentSplitSymbols,
     preDownloadNum = read.preDownloadNum,
-    preSynthesisConcurrency = aloud.ttsPreSynthesisConcurrency,
+    preSynthesisConcurrency = aloud.ttsConcurrency,
     readAloudParagraphInterval = aloud.ttsParagraphInterval,
     audioCacheCleanTime = aloud.audioCacheCleanTime,
 )

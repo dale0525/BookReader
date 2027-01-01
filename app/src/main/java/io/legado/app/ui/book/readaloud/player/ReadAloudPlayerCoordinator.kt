@@ -7,10 +7,14 @@ import io.legado.app.R
 import io.legado.app.constant.EventBus
 import io.legado.app.data.repository.BookRepository
 import io.legado.app.data.repository.HttpTtsRepository
+import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
+import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
 import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
@@ -21,6 +25,7 @@ import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
 import io.legado.app.domain.usecase.SyncReadAloudVoicesUseCase
 import io.legado.app.feature.reader.core.readaloud.ReaderReadAloudChapter
+import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadAloudSessionStore
@@ -41,6 +46,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -52,6 +58,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+/**
+ * 章节预缓存只读桥接：Coordinator 订阅预缓存流与当前 Fish 模型后写这里，
+ * 听书页宿主将其投影到 [ReadAloudPlayerUiState]，避免在页面内直连业务流。
+ */
+internal object ReadAloudPlayerPreCacheBridge {
+    val preCache = MutableStateFlow(ChapterPreCacheState())
+    val slowFreeFishModel = MutableStateFlow(false)
+
+    fun update(preCacheState: ChapterPreCacheState, slowFree: Boolean) {
+        preCache.value = preCacheState
+        slowFreeFishModel.value = slowFree
+    }
+}
+
 /** Compatibility boundary between the Compose player and the legacy reader/service state. */
 class ReadAloudPlayerCoordinator(
     private val application: Application,
@@ -61,6 +81,7 @@ class ReadAloudPlayerCoordinator(
     private val voiceGateway: ReadAloudVoiceGateway,
     private val httpTtsRepository: HttpTtsRepository,
     private val syncReadAloudVoicesUseCase: SyncReadAloudVoicesUseCase,
+    private val cloudTtsEngineGateway: CloudTtsEngineGateway,
 ) {
     private val refreshRequests = MutableSharedFlow<Unit>(replay = 1)
     private val bookChanges = callbackFlow {
@@ -145,7 +166,7 @@ class ReadAloudPlayerCoordinator(
         }
     }
 
-    val state: Flow<ReadAloudPlayerSourceState> = combine(
+    private val baseState: Flow<ReadAloudPlayerSourceState> = combine(
         sessionStore.state,
         bookWithChapters,
         readAloudSettingsGateway.settings,
@@ -193,7 +214,20 @@ class ReadAloudPlayerCoordinator(
             currentSegmentId = playback.segmentId,
             currentParagraphIndex = playback.paragraphIndex,
             enableSpeechEmotion = settings.enableSpeechEmotion,
+            activeEngine = currentEngine,
         )
+    }
+
+    val state: Flow<ReadAloudPlayerSourceState> = combine(
+        baseState,
+        ReadAloud.preCacheState,
+        cloudTtsEngineGateway.observeAll(),
+    ) { source, preCacheState, engines ->
+        val preCache = preCacheState.stateFor(source.bookUrl, source.chapterIndex)
+        val fishModel = activeFishAudioModel(source.activeEngine, engines)
+        val slowFree = CloudTtsFishAudio.isSlowFreeModel(fishModel)
+        ReadAloudPlayerPreCacheBridge.update(preCache, slowFree)
+        source.copy(preCache = preCache, isSlowFreeFishModel = slowFree)
     }
 
     fun snapshot(): ReadAloudPlayerSourceState {
@@ -242,6 +276,10 @@ class ReadAloudPlayerCoordinator(
             currentSegmentId = playback.segmentId,
             currentParagraphIndex = playback.paragraphIndex,
             enableSpeechEmotion = readAloudSettingsGateway.currentSettings.enableSpeechEmotion,
+            activeEngine = (ReadAloud.bookSession.book ?: ReadBook.book)?.getTtsEngine()
+                ?: readAloudSettingsGateway.currentSettings.ttsEngine,
+            preCache = ReadAloud.preCacheState.value.stateFor(book.bookUrl, book.chapterIndex),
+            isSlowFreeFishModel = ReadAloudPlayerPreCacheBridge.slowFreeFishModel.value,
         )
     }
 
@@ -592,6 +630,10 @@ data class ReadAloudPlayerSourceState(
     val currentSegmentId: String = "",
     val currentParagraphIndex: Int = -1,
     val enableSpeechEmotion: Boolean = true,
+    /** 当前朗读声源配置（与 `ReadAloud.ttsEngine` / 书籍覆盖同口径）。 */
+    val activeEngine: String? = null,
+    val preCache: ChapterPreCacheState = ChapterPreCacheState(),
+    val isSlowFreeFishModel: Boolean = false,
 )
 
 /** 语速调节范围，与经典朗读控制（ReadAloudScreen 的 valueRange = 0f..80f）保持一致。 */
@@ -640,4 +682,22 @@ internal fun isReadAloudVoiceSelected(
                 voice.engineId
 
     else -> false
+}
+
+/**
+ * 当前朗读声源实际使用的 Fish 模型；声源不是 Fish Audio 云端引擎时不返回模型。
+ *
+ * 以前取引擎表里首个 Fish 引擎，用户在系统 TTS / HTTP 源 / 其他云引擎时也会被误弹
+ * 「Fish 慢速免费模型」提示条，或建了多个 Fish 引擎时按错误那个的模型判断。
+ */
+internal fun activeFishAudioModel(
+    activeEngine: String?,
+    engines: List<CloudTtsEngine>,
+): String {
+    val selection = GSON.fromJsonObject<ReadAloudEngineSelection>(activeEngine).getOrNull()
+        ?.takeIf { it.engineType == ReadAloudVoice.ENGINE_CLOUD }
+        ?: return ""
+    val engine = engines.firstOrNull { it.id == selection.engineId } ?: return ""
+    if (engine.provider != CloudTtsProviderType.FishAudio) return ""
+    return engine.model.trim()
 }

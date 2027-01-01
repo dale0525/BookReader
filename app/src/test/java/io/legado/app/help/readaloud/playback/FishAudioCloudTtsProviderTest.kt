@@ -1,9 +1,11 @@
 package io.legado.app.help.readaloud.playback
 
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
@@ -11,6 +13,7 @@ import io.legado.app.utils.GSON
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -22,19 +25,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.ResponseBody
-import okio.Buffer
-import okio.BufferedSource
-import okio.Source
-import okio.Timeout
-import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -61,24 +58,25 @@ class FishAudioCloudTtsProviderTest {
     private lateinit var httpClient: OkHttpClient
     private lateinit var provider: FishAudioCloudTtsProvider
 
+    private val mp3Bytes = byteArrayOf(
+        'I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(),
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x64,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+    )
+
     @Volatile
-    private var responder: (HttpExchange) -> Unit = { exchange ->
-        respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3))
-    }
+    private var responder: (HttpExchange) -> Unit = {}
+
+    private val port: Int get() = server.address.port
+    private val localBaseUrl: String get() = "http://127.0.0.1:$port"
 
     @Before
     fun setUp() {
         captured.clear()
-        httpClient = OkHttpClient.Builder()
-            .connectTimeout(2, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(15, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
-        provider = FishAudioCloudTtsProvider(httpClient)
-        responder = { exchange -> respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3)) }
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.executor = executor
+        responder = { exchange -> respondSse(exchange, mp3Bytes) }
         server.createContext("/") { exchange ->
             val body = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
             val snapshot = Captured(
@@ -94,17 +92,29 @@ class FishAudioCloudTtsProviderTest {
                 .onFailure { runCatching { exchange.close() } }
         }
         server.start()
+        httpClient = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+        FishAudioCloudTtsProvider.updateConcurrency(FishAudioCloudTtsProvider.DEFAULT_CONCURRENCY)
+        provider = FishAudioCloudTtsProvider(
+            httpClient = httpClient,
+            publicModelBaseUrl = localBaseUrl,
+        )
     }
 
     @After
     fun tearDown() {
+        FishAudioCloudTtsProvider.updateConcurrency(FishAudioCloudTtsProvider.DEFAULT_CONCURRENCY)
         runCatching { server.stop(0) }
         executor.shutdownNow()
     }
 
     private fun engine(
-        model: String = "s3-pro-free",
-        baseUrl: String = "http://127.0.0.1:${server.address.port}",
+        model: String = CloudTtsFishAudio.FREE_MODEL,
+        baseUrl: String = localBaseUrl,
         apiKey: String = "secret-key",
     ) = CloudTtsEngine(
         id = "fish-1",
@@ -146,69 +156,328 @@ class FishAudioCloudTtsProviderTest {
         exchange.responseBody.use { it.write(body) }
     }
 
+    private fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    private fun deltaFrame(base64Data: String): String =
+        """{"choices":[{"delta":{"audio":{"data":"$base64Data"}}}]}"""
+
+    private fun messageFrame(base64Data: String): String =
+        """{"choices":[{"message":{"audio":{"data":"$base64Data"}}}]}"""
+
+    private fun sseBody(bytes: ByteArray): ByteArray = buildString {
+        append("data: ").append(deltaFrame(base64(bytes))).append("\n\n")
+        append("data: [DONE]\n\n")
+    }.toByteArray(Charsets.UTF_8)
+
+    private fun respondSse(exchange: HttpExchange, bytes: ByteArray, status: Int = 200) {
+        respond(exchange, status, "text/event-stream; charset=utf-8", sseBody(bytes))
+    }
+
+    private fun respondSseChunks(exchange: HttpExchange, frames: List<String>) {
+        exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
+        exchange.sendResponseHeaders(200, 0)
+        exchange.responseBody.use { out ->
+            frames.forEach { frame ->
+                out.write(frame.toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+        }
+    }
+
     private fun json(value: String) = value.toByteArray(Charsets.UTF_8)
 
     private fun synthesizeSync(request: CloudTtsSynthesisRequest, engine: CloudTtsEngine = engine()) =
         runBlocking { provider.synthesizeAsync(engine, request) }
 
-    @Test
-    fun `sends locked model header exact tts path and never sends prosody speed or volume`() {
-        val audio = synthesizeSync(request(speed = 2f, volume = 1.5f))
+    private fun JsonObject.contentText(): String =
+        getAsJsonArray("messages")[0].asJsonObject.get("content").asString
 
-        assertArrayEquals(byteArrayOf(1, 2, 3), audio.bytes)
+    @Test
+    fun `sends openai chat completions request with sse accept and no model header`() {
+        val audio = synthesizeSync(request(speed = 2f, volume = 1.5f), engine(baseUrl = localBaseUrl + "/v1/"))
+
+        assertArrayEquals(mp3Bytes, audio.bytes)
         val sent = captured.poll()!!
         assertEquals("POST", sent.method)
-        assertEquals("/v1/tts", sent.uri)
-        assertEquals("s3-pro-free", sent.headers["model"])
+        assertEquals("/v1/chat/completions", sent.uri)
+        assertNull("must not send model http header", sent.headers["model"])
         assertEquals("Bearer secret-key", sent.headers["authorization"])
+        assertTrue(sent.headers["content-type"]!!.contains("application/json"))
+        assertTrue(sent.headers["accept"]!!.contains("text/event-stream"))
+        assertTrue(sent.headers["accept"]!!.contains("application/json"))
 
         val body = JsonParser.parseString(sent.body).asJsonObject
-        assertEquals("你好", body.get("text").asString)
-        assertEquals("reference-1", body.get("reference_id").asString)
-        assertEquals("mp3", body.get("format").asString)
-        assertEquals(128, body.get("mp3_bitrate").asInt)
-        assertEquals("balanced", body.get("latency").asString)
-        assertEquals("zh", body.get("language").asString)
-        assertTrue(body.get("normalize").asBoolean)
+        assertEquals(CloudTtsFishAudio.FREE_MODEL, body.get("model").asString)
+        val messages = body.getAsJsonArray("messages")
+        assertEquals(1, messages.size())
+        assertEquals("user", messages[0].asJsonObject.get("role").asString)
+        assertEquals("你好", messages[0].asJsonObject.get("content").asString)
+        assertEquals(listOf("text", "audio"), body.getAsJsonArray("modalities").map { it.asString })
+        val audioObject = body.getAsJsonObject("audio")
+        assertEquals("mp3", audioObject.get("format").asString)
+        assertEquals("reference-1", audioObject.get("voice").asString)
+        assertTrue(body.get("stream").asBoolean)
         assertFalse(body.has("prosody"))
         assertFalse(body.has("speed"))
         assertFalse(body.has("volume"))
+        assertFalse(body.toString().contains("prosody"))
     }
 
     @Test
-    fun `accepts only whitelisted paid model when explicitly selected`() {
-        synthesizeSync(request(), engine(model = "s3-pro"))
-        assertEquals("s3-pro", captured.poll()!!.headers["model"])
+    fun `omits audio voice when voice id is blank and trims model`() {
+        synthesizeSync(request(voiceId = "   "), engine(model = "  custom/model  "))
+        val body = JsonParser.parseString(captured.poll()!!.body).asJsonObject
+        assertEquals("custom/model", body.get("model").asString)
+        val audioObject = body.getAsJsonObject("audio")
+        assertFalse(audioObject.has("voice"))
+        assertEquals("mp3", audioObject.get("format").asString)
     }
 
     @Test
-    fun `rejects blank or unknown model with zero network requests`() {
-        for (model in listOf("", "   ", "s3-pro-fre", "S3-PRO-FREE", "s3", "gpt-4o", "other")) {
-            captured.clear()
-            val error = runCatching { synthesizeSync(request(), engine(model = model)) }.exceptionOrNull()
-            assertTrue("model=$model should be rejected", error is FishAudioException)
+    fun `streams sse chunks split mid base64 boundary into identical mp3 bytes`() {
+        val encoded = base64(mp3Bytes)
+        val fragments = encoded.chunked(5)
+        val frames = buildList {
+            add(": keepalive\n\n")
+            fragments.forEach { add("data: ${deltaFrame(it)}\n\n") }
+            add("data: [DONE]\n\n")
+        }
+        responder = { exchange -> respondSseChunks(exchange, frames) }
+
+        val audio = synthesizeSync(request())
+        assertArrayEquals(mp3Bytes, audio.bytes)
+    }
+
+    @Test
+    fun `decodes non streaming application json audio response`() {
+        responder = { exchange ->
+            val payload = """{"choices":[{"message":{"audio":{"data":"${base64(mp3Bytes)}"}}}]}"""
+            respond(exchange, 200, "application/json", json(payload))
+        }
+        val audio = synthesizeSync(request())
+        assertArrayEquals(mp3Bytes, audio.bytes)
+    }
+
+    @Test
+    fun `rejects non mp3 format without sending request`() {
+        captured.clear()
+        for (format in listOf("wav", "opus", "pcm", "WAV")) {
+            val error = runCatching { synthesizeSync(request(format = format)) }.exceptionOrNull()
+            assertTrue("format=$format must be rejected", error is FishAudioException)
             assertEquals(FishAudioErrorKind.BadRequest, (error as FishAudioException).kind)
-            assertTrue("model=$model must not issue requests", captured.isEmpty())
+        }
+        assertTrue("non-mp3 format must not issue requests", captured.isEmpty())
+
+        val audio = synthesizeSync(request(format = "MP3"))
+        assertArrayEquals(mp3Bytes, audio.bytes)
+        val body = JsonParser.parseString(captured.poll()!!.body).asJsonObject
+        assertEquals("mp3", body.getAsJsonObject("audio").get("format").asString)
+    }
+
+    @Test
+    fun `rejects truncated sse without done or finish reason and accepts stop finish reason`() {
+        responder = { exchange ->
+            val body = "data: ${deltaFrame(base64(mp3Bytes))}\n\n"
+            respond(exchange, 200, "text/event-stream", json(body))
+        }
+        var error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+        assertEquals(FishAudioErrorKind.ServiceUnavailable, error.kind)
+
+        responder = { exchange ->
+            val body = "data: ${deltaFrame(base64(mp3Bytes))}\n\n" +
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":null}]}\n\n"
+            respond(exchange, 200, "text/event-stream", json(body))
+        }
+        error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+        assertEquals(FishAudioErrorKind.ServiceUnavailable, error.kind)
+
+        responder = { exchange ->
+            val body = "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"" +
+                base64(mp3Bytes) +
+                "\"}},\"finish_reason\":\"stop\"}]}\n\n"
+            respond(exchange, 200, "text/event-stream", json(body))
+        }
+        val audio = synthesizeSync(request())
+        assertArrayEquals(mp3Bytes, audio.bytes)
+    }
+
+    @Test
+    fun `strictly validates mp3 id3 and mpeg frame headers and rejects arbitrary bytes`() {
+        assertTrue(isValidMp3Audio(mp3Bytes))
+        assertTrue(isValidMp3Audio(byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x64)))
+        assertTrue(
+            isValidMp3Audio(
+                byteArrayOf(
+                    'I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(),
+                    0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,
+                    0x00, 0x00, 0x00, 0x00, 0x00,
+                    0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x64,
+                ),
+            ),
+        )
+        assertFalse(isValidMp3Audio("not an mp3".toByteArray()))
+        assertFalse(isValidMp3Audio(byteArrayOf(0x7B, 0x22, 0x61, 0x22)))
+
+        // ID3 synchsafe size byte has high bit set.
+        assertFalse(
+            isValidMp3Audio(
+                byteArrayOf(
+                    'I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(),
+                    0x04, 0x00, 0x00, 0x80.toByte(), 0x00, 0x00, 0x00,
+                    0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x64,
+                ),
+            ),
+        )
+        // ID3 tag without any following MPEG frame.
+        assertFalse(
+            isValidMp3Audio(
+                byteArrayOf(
+                    'I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(),
+                    0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x01, 0x02, 0x03, 0x04,
+                ),
+            ),
+        )
+        // Reserved version, reserved layer, invalid bitrate and sample-rate indexes.
+        assertFalse(isValidMp3Audio(byteArrayOf(0xFF.toByte(), 0xEB.toByte(), 0x90.toByte(), 0x64)))
+        assertFalse(isValidMp3Audio(byteArrayOf(0xFF.toByte(), 0xF9.toByte(), 0x90.toByte(), 0x64)))
+        // MP3 只能是 Layer III（0b01）：Layer I / Layer II 假帧头一律拒绝。
+        assertFalse(isValidMp3Audio(byteArrayOf(0xFF.toByte(), 0xFC.toByte(), 0x90.toByte(), 0x64)))
+        assertFalse(isValidMp3Audio(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x90.toByte(), 0x64)))
+        assertFalse(isValidMp3Audio(byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x04, 0x64)))
+        assertFalse(isValidMp3Audio(byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0xF0.toByte(), 0x64)))
+        assertFalse(isValidMp3Audio(byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x9C.toByte(), 0x64)))
+
+        responder = { exchange ->
+            val body = "data: ${deltaFrame(base64("abcd".toByteArray()))}\n\ndata: [DONE]\n\n"
+            respond(exchange, 200, "text/event-stream", json(body))
+        }
+        val error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+        assertEquals(FishAudioErrorKind.BadRequest, error.kind)
+    }
+
+    @Test
+    fun `rejects sse error frame empty stream invalid base64 and non audio payload`() {
+        responder = { exchange ->
+            val body = "data: " +
+                """{"error":{"code":"invalid_api_key","message":"secret-key"}}""" +
+                "\n\ndata: [DONE]\n\n"
+            respond(exchange, 200, "text/event-stream", json(body))
+        }
+        var error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+        assertEquals(FishAudioErrorKind.InvalidApiKey, error.kind)
+        assertFalse(error.message.contains("secret-key"))
+
+        responder = { exchange ->
+            respond(exchange, 200, "text/event-stream", json("data: [DONE]\n\n"))
+        }
+        error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+        assertEquals(FishAudioErrorKind.BadRequest, error.kind)
+
+        responder = { exchange ->
+            val body = "data: ${deltaFrame("!!!!")}\n\ndata: [DONE]\n\n"
+            respond(exchange, 200, "text/event-stream", json(body))
+        }
+        error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+        assertEquals(FishAudioErrorKind.BadRequest, error.kind)
+
+        val jsonText = "{\"error\":\"not audio\"}".toByteArray(Charsets.UTF_8)
+        responder = { exchange ->
+            val body = "data: ${deltaFrame(base64(jsonText))}\n\ndata: [DONE]\n\n"
+            respond(exchange, 200, "text/event-stream", json(body))
+        }
+        error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+        assertEquals(FishAudioErrorKind.BadRequest, error.kind)
+
+        responder = { exchange ->
+            respond(
+                exchange, 200, "application/json",
+                json("""{"error":{"code":"rate_limit","message":"secret-key"}}"""),
+            )
+        }
+        error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+        assertEquals(FishAudioErrorKind.RateLimited, error.kind)
+        assertFalse(error.message.contains("secret-key"))
+    }
+
+    @Test
+    fun `accepts custom and preset models and rejects blank model without network`() {
+        for (model in listOf(
+            CloudTtsFishAudio.FREE_MODEL,
+            CloudTtsFishAudio.SECONDARY_FREE_MODEL,
+            CloudTtsFishAudio.PAID_MODEL,
+            "custom/my-voice-model",
+        )) {
+            captured.clear()
+            synthesizeSync(request(), engine(model = "  $model  "))
+            val sent = captured.poll()!!
+            val body = JsonParser.parseString(sent.body).asJsonObject
+            assertEquals(model, body.get("model").asString)
+        }
+
+        captured.clear()
+        for (blank in listOf("", "   ")) {
+            val error = runCatching { synthesizeSync(request(), engine(model = blank)) }.exceptionOrNull()
+            assertTrue("blank model must be rejected", error is FishAudioException || error is IllegalArgumentException)
+            if (error is FishAudioException) {
+                assertEquals(FishAudioErrorKind.BadRequest, error.kind)
+            }
+            assertTrue("blank model=$blank must not issue requests", captured.isEmpty())
         }
     }
 
     @Test
-    fun `inlines only whitelisted emotion tag and strips other bracket tags`() {
-        synthesizeSync(request(text = "[role]你好", style = "[happy]"))
-        assertEquals("[happy]你好", JsonParser.parseString(captured.poll()!!.body).asJsonObject.get("text").asString)
-
-        synthesizeSync(request(text = "你好", style = "custom-style"))
-        assertEquals("你好", JsonParser.parseString(captured.poll()!!.body).asJsonObject.get("text").asString)
+    fun `rejects blank or invalid gateway base url without falling back to api fish audio`() {
+        captured.clear()
+        for (blank in listOf("", "   ")) {
+            val error = runCatching { synthesizeSync(request(), engine(baseUrl = blank)) }.exceptionOrNull()
+            assertTrue("baseUrl=$blank must be rejected", error is FishAudioException)
+            assertEquals(FishAudioErrorKind.BadRequest, (error as FishAudioException).kind)
+            assertTrue(error.message.contains("网关地址"))
+            assertTrue(error.message.contains("Base URL"))
+            assertTrue("baseUrl=$blank must not issue requests", captured.isEmpty())
+        }
+        for (invalid in listOf(
+            "http://api.fish.audio",
+            "https://user:pass@api.fish.audio",
+            "https://user@api.fish.audio",
+            "https://api.fish.audio?x=1",
+            "https://api.fish.audio#frag",
+            "ftp://api.fish.audio",
+            "not a url",
+        )) {
+            val error = runCatching { synthesizeSync(request(), engine(baseUrl = invalid)) }.exceptionOrNull()
+            assertTrue("baseUrl=$invalid must be rejected", error is FishAudioException)
+            assertEquals(FishAudioErrorKind.BadRequest, (error as FishAudioException).kind)
+            assertTrue(captured.isEmpty())
+        }
     }
 
     @Test
-    fun `skips empty or punctuation only text after stripping tags without network`() {
+    fun `passes through non emotion brackets and injects only whitelisted emotion tag`() {
         assertNull(fishSpeakableTextOrNull("[happy] ，。！"))
         assertNull(fishSpeakableTextOrNull("……"))
         assertEquals("你好", fishSpeakableTextOrNull("[happy]你好"))
+        assertEquals("[注：回忆]他笑了", fishSpeakableTextOrNull("[注：回忆]他笑了"))
         assertTrue(shouldSkipCloudSpeech(CloudTtsProviderType.FishAudio, "[sad] ……"))
-        assertFalse(shouldSkipCloudSpeech(CloudTtsProviderType.FishAudio, "你好"))
+        assertFalse(shouldSkipCloudSpeech(CloudTtsProviderType.FishAudio, "[注：回忆]他笑了"))
         assertFalse(shouldSkipCloudSpeech(CloudTtsProviderType.Mimo, "……"))
+
+        synthesizeSync(request(text = "[注：回忆]他笑了", style = "[whispering]"))
+        var content = JsonParser.parseString(captured.poll()!!.body).asJsonObject.contentText()
+        assertEquals("[whispering][注：回忆]他笑了", content)
+
+        synthesizeSync(request(text = "[whispering]你好", style = "[whispering]"))
+        content = JsonParser.parseString(captured.poll()!!.body).asJsonObject.contentText()
+        assertEquals("[whispering]你好", content)
+
+        synthesizeSync(request(text = "你好", style = "custom-style"))
+        content = JsonParser.parseString(captured.poll()!!.body).asJsonObject.contentText()
+        assertEquals("你好", content)
+
+        synthesizeSync(request(text = "[role]你好", style = ""))
+        content = JsonParser.parseString(captured.poll()!!.body).asJsonObject.contentText()
+        assertEquals("[role]你好", content)
 
         captured.clear()
         val error = runCatching { synthesizeSync(request(text = "[happy] ，。")) }.exceptionOrNull()
@@ -232,29 +501,32 @@ class FishAudioCloudTtsProviderTest {
 
     @Test
     fun `enforces final utf8 byte limit including emotion tags and multibyte`() {
-        val okAscii = fishRequestBody(request(text = "a".repeat(65_536)))
-        assertEquals(65_536, okAscii.get("text").asString.toByteArray().size)
+        val model = CloudTtsFishAudio.FREE_MODEL
+        val okAscii = fishRequestBody(request(text = "a".repeat(65_536)), model)
+        assertEquals(65_536, okAscii.contentText().toByteArray().size)
 
-        assertThrowsFishBadRequest { fishRequestBody(request(text = "a".repeat(65_537))) }
+        assertThrowsFishBadRequest { fishRequestBody(request(text = "a".repeat(65_537)), model) }
         assertThrowsFishBadRequest {
-            fishRequestBody(request(text = "a".repeat(65_536), style = "[happy]"))
+            fishRequestBody(request(text = "a".repeat(65_536), style = "[happy]"), model)
         }
-        // 65536 - 7 = 65529 个 a + [happy] 恰好 65536 字节，允许。
-        val okTagged = fishRequestBody(request(text = "a".repeat(65_529), style = "[happy]"))
-        assertEquals(65_536, okTagged.get("text").asString.toByteArray().size)
+        val okTagged = fishRequestBody(request(text = "a".repeat(65_529), style = "[happy]"), model)
+        assertEquals(65_536, okTagged.contentText().toByteArray().size)
 
-        // 中文 3 字节：21845 字 = 65535 字节允许；21846 字 = 65538 字节拒绝。
-        fishRequestBody(request(text = "中".repeat(21_845)))
-        assertThrowsFishBadRequest { fishRequestBody(request(text = "中".repeat(21_846))) }
-        fishRequestBody(request(text = "中".repeat(21_843), style = "[happy]"))
+        fishRequestBody(request(text = "中".repeat(21_845)), model)
+        assertThrowsFishBadRequest { fishRequestBody(request(text = "中".repeat(21_846)), model) }
+        fishRequestBody(request(text = "中".repeat(21_843), style = "[happy]"), model)
         assertThrowsFishBadRequest {
-            fishRequestBody(request(text = "中".repeat(21_844), style = "[happy]"))
+            fishRequestBody(request(text = "中".repeat(21_844), style = "[happy]"), model)
         }
 
-        // 超限在本地直接拒绝，不发网络请求。
         captured.clear()
         assertThrowsFishBadRequest {
-            runBlocking { provider.synthesizeAsync(engine(), request(text = "a".repeat(65_536), style = "[happy]")) }
+            runBlocking {
+                provider.synthesizeAsync(
+                    engine(),
+                    request(text = "a".repeat(65_536), style = "[happy]"),
+                )
+            }
         }
         assertTrue(captured.isEmpty())
     }
@@ -267,7 +539,7 @@ class FishAudioCloudTtsProviderTest {
 
     @Test
     fun `error messages never echo proxy credentials or book text`() {
-        val secretKey = "sk-super-secret-key"
+        val secretKey = "sk-leaked-secret-key"
         val secretHeader = "SECRET_HEADER_VALUE"
         val bookText = "这是用户书本正文"
         responder = { exchange ->
@@ -310,7 +582,7 @@ class FishAudioCloudTtsProviderTest {
     }
 
     @Test
-    fun `classifies code and reason separately with documented priority`() {
+    fun `classifies gateway errors precisely without legacy wording`() {
         assertEquals(
             FishAudioErrorKind.InsufficientBalance,
             FishAudioError.classify(418, jsonCode = "weird_unknown", reason = "insufficient_balance").kind,
@@ -340,9 +612,20 @@ class FishAudioCloudTtsProviderTest {
         assertEquals(FishAudioErrorKind.InvalidApiKey, FishAudioError.classify(401).kind)
         assertEquals(FishAudioErrorKind.InsufficientBalance, FishAudioError.classify(402).kind)
         assertEquals(FishAudioErrorKind.PermissionDenied, FishAudioError.classify(403).kind)
+        assertEquals(FishAudioErrorKind.BadRequest, FishAudioError.classify(400).kind)
         assertEquals(FishAudioErrorKind.BadRequest, FishAudioError.classify(422).kind)
         assertEquals(FishAudioErrorKind.RateLimited, FishAudioError.classify(429).kind)
-        assertEquals(FishAudioErrorKind.ServiceUnavailable, FishAudioError.classify(503).kind)
+        for (status in listOf(502, 503, 504, 524)) {
+            val classified = FishAudioError.classify(status)
+            assertEquals(FishAudioErrorKind.ServiceUnavailable, classified.kind)
+            assertTrue(classified.message.contains(status.toString()))
+        }
+        val timeout524 = FishAudioError.classify(524)
+        assertTrue(timeout524.message.contains("Cloudflare"))
+        assertTrue(timeout524.message.contains("524"))
+        assertTrue(timeout524.message.contains("缓存本章"))
+        assertFalse(FishAudioError.classify(402).message.contains("s3-pro"))
+        assertFalse(FishAudioError.classify(429).message.contains("5 路"))
         assertEquals(
             FishAudioErrorKind.PermissionDenied,
             FishAudioError.classify(418, reason = "forbidden").kind,
@@ -363,28 +646,70 @@ class FishAudioCloudTtsProviderTest {
     }
 
     @Test
-    fun `retries retryable statuses at most twice then succeeds`() {
-        for (status in listOf(429, 500, 502, 503, 504)) {
+    fun `retries retryable statuses at most once and succeeds on second attempt`() {
+        for (status in listOf(429, 502, 503, 504, 524)) {
             captured.clear()
             val attempts = AtomicInteger(0)
             responder = { exchange ->
-                if (attempts.incrementAndGet() < 3) {
+                if (attempts.incrementAndGet() == 1) {
                     respond(
                         exchange, status, "application/json",
                         json("""{"code":"busy"}"""),
                         headers = mapOf("Retry-After" to "0"),
                     )
                 } else {
-                    respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3))
+                    respondSse(exchange, mp3Bytes)
                 }
             }
-            assertArrayEquals(byteArrayOf(1, 2, 3), synthesizeSync(request()).bytes)
-            assertEquals(3, captured.size)
+            val audio = synthesizeSync(request())
+            assertArrayEquals(mp3Bytes, audio.bytes)
+            assertEquals("status=$status should be tried twice", 2, captured.size)
         }
     }
 
     @Test
-    fun `persistent retryable status stops after two retries`() {
+    fun `non retryable statuses issue exactly one attempt and every retryable status stops at two`() {
+        val nonRetryable = listOf(
+            400 to FishAudioErrorKind.BadRequest,
+            401 to FishAudioErrorKind.InvalidApiKey,
+            402 to FishAudioErrorKind.InsufficientBalance,
+            403 to FishAudioErrorKind.PermissionDenied,
+        )
+        for ((status, expectedKind) in nonRetryable) {
+            captured.clear()
+            responder = { exchange ->
+                respond(
+                    exchange, status, "application/json",
+                    json("""{"code":"error"}"""),
+                    headers = mapOf("Retry-After" to "0"),
+                )
+            }
+            val error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+            assertEquals("status=$status", expectedKind, error.kind)
+            assertEquals("status=$status must issue exactly one attempt", 1, captured.size)
+        }
+
+        for (status in listOf(429, 502, 503, 504, 524)) {
+            captured.clear()
+            responder = { exchange ->
+                respond(
+                    exchange, status, "application/json",
+                    json("""{"code":"busy"}"""),
+                    headers = mapOf("Retry-After" to "0"),
+                )
+            }
+            val error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+            assertEquals(
+                "status=$status",
+                if (status == 429) FishAudioErrorKind.RateLimited else FishAudioErrorKind.ServiceUnavailable,
+                error.kind,
+            )
+            assertEquals("status=$status must stop after one retry", 2, captured.size)
+        }
+    }
+
+    @Test
+    fun `persistent retryable status stops after single retry and 500 is not retried`() {
         responder = { exchange ->
             respond(
                 exchange, 503, "application/json",
@@ -394,7 +719,19 @@ class FishAudioCloudTtsProviderTest {
         }
         val error = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
         assertEquals(FishAudioErrorKind.ServiceUnavailable, error.kind)
-        assertEquals(3, captured.size)
+        assertEquals(2, captured.size)
+
+        captured.clear()
+        responder = { exchange ->
+            respond(
+                exchange, 500, "application/json",
+                json("""{"code":"internal"}"""),
+                headers = mapOf("Retry-After" to "0"),
+            )
+        }
+        val error500 = runCatching { synthesizeSync(request()) }.exceptionOrNull() as FishAudioException
+        assertEquals(FishAudioErrorKind.ServiceUnavailable, error500.kind)
+        assertEquals("500 must not be retried", 1, captured.size)
     }
 
     @Test
@@ -444,7 +781,7 @@ class FishAudioCloudTtsProviderTest {
                     headers = mapOf("Retry-After" to "1"),
                 )
             } else {
-                respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3))
+                respondSse(exchange, mp3Bytes)
             }
         }
         val startedAt = System.currentTimeMillis()
@@ -466,7 +803,7 @@ class FishAudioCloudTtsProviderTest {
                     headers = mapOf("Retry-After" to pastDate),
                 )
             } else {
-                respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3))
+                respondSse(exchange, mp3Bytes)
             }
         }
         synthesizeSync(request())
@@ -474,7 +811,7 @@ class FishAudioCloudTtsProviderTest {
     }
 
     @Test
-    fun `retries transient io error at most twice then reports network failure`() {
+    fun `retries transient io error once then reports network failure`() {
         val attempts = AtomicInteger(0)
         val failingClient = OkHttpClient.Builder()
             .addInterceptor {
@@ -482,7 +819,10 @@ class FishAudioCloudTtsProviderTest {
                 throw IOException("network down")
             }
             .build()
-        val failingProvider = FishAudioCloudTtsProvider(failingClient)
+        val failingProvider = FishAudioCloudTtsProvider(
+            httpClient = failingClient,
+            publicModelBaseUrl = localBaseUrl,
+        )
         val error = runCatching {
             runBlocking {
                 failingProvider.synthesizeAsync(
@@ -492,73 +832,22 @@ class FishAudioCloudTtsProviderTest {
             }
         }.exceptionOrNull() as FishAudioException
         assertEquals(FishAudioErrorKind.Network, error.kind)
-        assertEquals(3, attempts.get())
-    }
-
-    private fun throwingBody(): ResponseBody = object : ResponseBody() {
-        override fun contentType() = "audio/mpeg".toMediaType()
-        override fun contentLength(): Long = 100L
-        override fun source(): BufferedSource = object : Source {
-            override fun read(sink: Buffer, byteCount: Long): Long =
-                throw IOException("response body truncated")
-
-            override fun timeout(): Timeout = Timeout.NONE
-            override fun close() = Unit
-        }.buffer()
-    }
-
-    private fun clientWithBodyFailure(failFirstN: Int): Pair<OkHttpClient, AtomicInteger> {
-        val attempts = AtomicInteger(0)
-        val client = OkHttpClient.Builder()
-            .connectTimeout(2, TimeUnit.SECONDS)
-            .readTimeout(2, TimeUnit.SECONDS)
-            .callTimeout(5, TimeUnit.SECONDS)
-            .addInterceptor { chain ->
-                val response = chain.proceed(chain.request())
-                if (attempts.incrementAndGet() <= failFirstN) {
-                    response.newBuilder().body(throwingBody()).build()
-                } else {
-                    response
-                }
-            }
-            .build()
-        return client to attempts
+        assertEquals(2, attempts.get())
     }
 
     @Test
-    fun `retries transient response body read failure and succeeds on third attempt`() {
-        captured.clear()
-        responder = { exchange -> respond(exchange, 200, "audio/mpeg", byteArrayOf(4, 5, 6)) }
-        val (client, attempts) = clientWithBodyFailure(failFirstN = 2)
-        val audio = runBlocking {
-            FishAudioCloudTtsProvider(client).synthesizeAsync(engine(), request())
-        }
-        assertArrayEquals(byteArrayOf(4, 5, 6), audio.bytes)
-        assertEquals(3, attempts.get())
-        assertEquals(3, captured.size)
-    }
-
-    @Test
-    fun `persistent response body read failure reports network after two retries`() {
-        captured.clear()
-        responder = { exchange -> respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3)) }
-        val (client, attempts) = clientWithBodyFailure(failFirstN = 10)
-        val error = runCatching {
-            runBlocking { FishAudioCloudTtsProvider(client).synthesizeAsync(engine(), request()) }
-        }.exceptionOrNull() as FishAudioException
-        assertEquals(FishAudioErrorKind.Network, error.kind)
-        assertEquals(3, attempts.get())
-        assertEquals(3, captured.size)
-    }
-
-    @Test
-    fun `cancelling coroutine cancels in-flight call`() = runBlocking {
+    fun `cancelling coroutine cancels in-flight streaming call and closes partial output`() = runBlocking {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         responder = { exchange ->
+            exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
+            exchange.sendResponseHeaders(200, 0)
+            val out = exchange.responseBody
+            out.write("data: ${deltaFrame(base64(mp3Bytes).take(4))}\n\n".toByteArray(Charsets.UTF_8))
+            out.flush()
             started.countDown()
             release.await(5, TimeUnit.SECONDS)
-            runCatching { respond(exchange, 200, "audio/mpeg", byteArrayOf(1)) }
+            runCatching { out.close() }
         }
         val activeCall = AtomicReference<Call?>()
         val canceledEvent = CountDownLatch(1)
@@ -576,7 +865,10 @@ class FishAudioCloudTtsProviderTest {
                 chain.proceed(chain.request())
             }
             .build()
-        val cancelProvider = FishAudioCloudTtsProvider(cancelClient)
+        val cancelProvider = FishAudioCloudTtsProvider(
+            httpClient = cancelClient,
+            publicModelBaseUrl = localBaseUrl,
+        )
         try {
             val job = async(Dispatchers.Default) {
                 cancelProvider.synthesizeAsync(engine(), request())
@@ -597,7 +889,101 @@ class FishAudioCloudTtsProviderTest {
     }
 
     @Test
-    fun `fetch voices uses model endpoint filters and parses pagination`() {
+    fun `defaults to five concurrent synthesis requests`() = runBlocking {
+        assertEquals(5, FishAudioCloudTtsProvider.currentConcurrency)
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val started = CountDownLatch(5)
+        val release = CountDownLatch(1)
+        responder = { exchange ->
+            val current = active.incrementAndGet()
+            maxActive.accumulateAndGet(current, ::maxOf)
+            started.countDown()
+            release.await(10, TimeUnit.SECONDS)
+            active.decrementAndGet()
+            respondSse(exchange, mp3Bytes)
+        }
+        val jobs = List(7) {
+            async(Dispatchers.Default) { provider.synthesizeAsync(engine(), request()) }
+        }
+        assertTrue(started.await(3, TimeUnit.SECONDS))
+        Thread.sleep(300)
+        assertEquals("only five requests may enter server concurrently", 5, captureCount())
+        release.countDown()
+        val audios = jobs.awaitAll()
+        assertEquals(7, audios.size)
+        audios.forEach { assertArrayEquals(mp3Bytes, it.bytes) }
+        assertEquals(5, maxActive.get())
+        assertEquals(7, captured.size)
+    }
+
+    @Test
+    fun `dynamic concurrency change caps peak at new limit`() = runBlocking {
+        FishAudioCloudTtsProvider.updateConcurrency(2)
+        assertEquals(2, FishAudioCloudTtsProvider.currentConcurrency)
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val started = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        responder = { exchange ->
+            val current = active.incrementAndGet()
+            maxActive.accumulateAndGet(current, ::maxOf)
+            started.countDown()
+            release.await(10, TimeUnit.SECONDS)
+            active.decrementAndGet()
+            respondSse(exchange, mp3Bytes)
+        }
+        val jobs = List(4) {
+            async(Dispatchers.Default) { provider.synthesizeAsync(engine(), request()) }
+        }
+        assertTrue(started.await(3, TimeUnit.SECONDS))
+        Thread.sleep(300)
+        assertEquals("only two requests may enter server concurrently", 2, captureCount())
+        release.countDown()
+        val audios = jobs.awaitAll()
+        assertEquals(4, audios.size)
+        audios.forEach { assertArrayEquals(mp3Bytes, it.bytes) }
+        assertEquals(2, maxActive.get())
+        assertEquals(4, captured.size)
+    }
+
+    @Test
+    fun `real fish audio http client reaches concurrency above five`() = runBlocking {
+        FishAudioCloudTtsProvider.updateConcurrency(8)
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val started = CountDownLatch(6)
+        val release = CountDownLatch(1)
+        responder = { exchange ->
+            val current = active.incrementAndGet()
+            maxActive.accumulateAndGet(current, ::maxOf)
+            started.countDown()
+            release.await(10, TimeUnit.SECONDS)
+            active.decrementAndGet()
+            respondSse(exchange, mp3Bytes)
+        }
+        val realProvider = FishAudioCloudTtsProvider(publicModelBaseUrl = localBaseUrl)
+        val jobs = List(8) {
+            async(Dispatchers.Default) { realProvider.synthesizeAsync(engine(), request()) }
+        }
+        val allStarted = try {
+            started.await(5, TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+        }
+        val audios = jobs.awaitAll()
+        assertTrue("at least six requests should reach server concurrently", allStarted)
+        assertEquals(8, audios.size)
+        val peak = maxActive.get()
+        assertTrue("peak concurrency $peak must be >= 6", peak >= 6)
+        assertTrue("peak concurrency $peak must be <= 8", peak <= 8)
+        assertEquals(8, captured.size)
+    }
+
+    private fun captureCount(): Int = captured.size
+
+    @Test
+    fun `fetch voices uses anonymous public model endpoint and never sends authorization or self`() {
         responder = { exchange ->
             respond(
                 exchange, 200, "application/json",
@@ -610,8 +996,20 @@ class FishAudioCloudTtsProviderTest {
                 ),
             )
         }
-        val voices = provider.fetchVoices(
-            engine(),
+        val secretKey = "sk-gateway-secret-key"
+        val isolatedProvider = FishAudioCloudTtsProvider(
+            httpClient = httpClient,
+            publicModelBaseUrl = localBaseUrl,
+        )
+        val voices = isolatedProvider.fetchVoices(
+            CloudTtsEngine(
+                id = "fish-1",
+                name = "Fish",
+                provider = CloudTtsProviderType.FishAudio,
+                baseUrl = "http://127.0.0.1:1",
+                apiKey = secretKey,
+                model = CloudTtsFishAudio.FREE_MODEL,
+            ),
             FishAudioVoiceQuery(
                 pageSize = 2,
                 pageNumber = 1,
@@ -634,7 +1032,9 @@ class FishAudioCloudTtsProviderTest {
 
         val sent = captured.poll()!!
         assertEquals("GET", sent.method)
-        assertEquals("Bearer secret-key", sent.headers["authorization"])
+        assertNull("public model query must never send authorization", sent.headers["authorization"])
+        assertNull(sent.headers["cookie"])
+        assertNull(sent.headers["x-api-key"])
         val url = "http://localhost${sent.uri}".toHttpUrl()
         assertEquals("/model", url.encodedPath)
         assertEquals("2", url.queryParameter("page_size"))
@@ -642,9 +1042,20 @@ class FishAudioCloudTtsProviderTest {
         assertEquals("温柔", url.queryParameter("title"))
         assertEquals("zh", url.queryParameter("language"))
         assertEquals("male", url.queryParameter("tag"))
-        assertEquals("true", url.queryParameter("self"))
+        assertNull("public model query must not send self=true", url.queryParameter("self"))
         assertEquals("score", url.queryParameter("sort_by"))
         assertTrue(captured.isEmpty())
+
+        val page = runBlocking {
+            isolatedProvider.fetchVoicePageAsync(
+                engine().copy(apiKey = "", baseUrl = "http://127.0.0.1:1"),
+                FishAudioVoiceQuery(pageSize = 2, pageNumber = 1, self = true),
+            )
+        }
+        assertEquals(1, page.voices.size)
+        val asyncSent = captured.poll()!!
+        assertNull(asyncSent.headers["authorization"])
+        assertNull("http://localhost${asyncSent.uri}".toHttpUrl().queryParameter("self"))
     }
 
     @Test
@@ -658,8 +1069,6 @@ class FishAudioCloudTtsProviderTest {
         }
         val voices = provider.fetchVoices(engine(), FishAudioVoiceQuery(pageSize = 100))
 
-        // 每页只有 1 条（短页），offset 仍按 (page-1)*page_size，故只请求 page 1..10（offset 0..900），
-        // 第 11 页 offset=1000 触发 max_offset=1000 停止。
         assertEquals(10, voices.size)
         assertEquals(10, captured.size)
         val pageNumbers = captured.map {
@@ -667,6 +1076,7 @@ class FishAudioCloudTtsProviderTest {
         }
         assertEquals((1..10).map(Int::toString), pageNumbers)
         assertEquals("/model", "http://localhost${captured.first().uri}".toHttpUrl().encodedPath)
+        captured.forEach { assertNull(it.headers["authorization"]) }
     }
 
     @Test
@@ -771,7 +1181,7 @@ class FishAudioCloudTtsProviderTest {
     }
 
     @Test
-    fun `negative retry after falls back to exponential backoff`() {
+    fun `negative retry after falls back to restrained backoff`() {
         captured.clear()
         val attempts = AtomicInteger(0)
         responder = { exchange ->
@@ -782,14 +1192,14 @@ class FishAudioCloudTtsProviderTest {
                     headers = mapOf("Retry-After" to "-1"),
                 )
             } else {
-                respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3))
+                respondSse(exchange, mp3Bytes)
             }
         }
         val startedAt = System.currentTimeMillis()
         synthesizeSync(request())
         val elapsed = System.currentTimeMillis() - startedAt
         assertEquals(2, captured.size)
-        assertTrue("negative Retry-After must not retry immediately, elapsed=$elapsed", elapsed >= 400L)
+        assertTrue("negative Retry-After must not retry immediately, elapsed=$elapsed", elapsed >= 800L)
     }
 
     @Test
@@ -808,33 +1218,40 @@ class FishAudioCloudTtsProviderTest {
                     headers = mapOf("Retry-After" to futureDate),
                 )
             } else {
-                respond(exchange, 200, "audio/mpeg", byteArrayOf(1, 2, 3))
+                respondSse(exchange, mp3Bytes)
             }
         }
         val startedAt = System.currentTimeMillis()
         val audio = synthesizeSync(request())
         val elapsed = System.currentTimeMillis() - startedAt
-        assertArrayEquals(byteArrayOf(1, 2, 3), audio.bytes)
+        assertArrayEquals(mp3Bytes, audio.bytes)
         assertEquals(2, captured.size)
-        // 若网络拦截器没把 503 的 Retry-After 日期传进来，会回退 500ms 指数退避而不是等到目标秒。
         assertTrue("expected HTTP-date wait >= 800ms, elapsed=$elapsed", elapsed >= 800L)
     }
 
     @Test
     fun `validates base url structure and normalizes v1 suffix`() {
-        assertEquals("https://api.fish.audio/", FishAudioCloudTtsProvider.fishBaseUrl("").toString())
+        assertEquals("https://gw.example.com/", FishAudioCloudTtsProvider.fishBaseUrl("https://gw.example.com").toString())
+        assertEquals("https://gw.example.com/", FishAudioCloudTtsProvider.fishBaseUrl("https://gw.example.com/").toString())
+        assertEquals("https://gw.example.com/", FishAudioCloudTtsProvider.fishBaseUrl("https://gw.example.com/v1").toString())
+        assertEquals("https://gw.example.com/", FishAudioCloudTtsProvider.fishBaseUrl("https://gw.example.com/v1/").toString())
         assertEquals(
-            "https://api.fish.audio/",
-            FishAudioCloudTtsProvider.fishBaseUrl("https://api.fish.audio/v1/v1/").toString(),
+            "https://gw.example.com/",
+            FishAudioCloudTtsProvider.fishBaseUrl("https://gw.example.com/v1/v1/").toString(),
         )
         assertEquals(
-            "https://api.fish.audio/v1/tts",
-            FishAudioCloudTtsProvider.fishTtsUrl("https://api.fish.audio/v1/v1/").toString(),
+            "https://gw.example.com/v1/chat/completions",
+            FishAudioCloudTtsProvider.fishChatCompletionsUrl("https://gw.example.com/v1/").toString(),
         )
         assertEquals(
             "/model",
             FishAudioCloudTtsProvider.fishModelUrl("https://api.fish.audio/v1/").encodedPath,
         )
+        val modelUrl = FishAudioCloudTtsProvider.fishModelUrl(
+            "https://api.fish.audio/v1/",
+            FishAudioVoiceQuery(self = true),
+        )
+        assertNull(modelUrl.queryParameter("self"))
         assertEquals(
             "http://127.0.0.1:8080/",
             FishAudioCloudTtsProvider.fishBaseUrl("http://127.0.0.1:8080").toString(),
@@ -843,6 +1260,8 @@ class FishAudioCloudTtsProviderTest {
         FishAudioCloudTtsProvider.fishBaseUrl("http://[::1]:8080")
 
         for (invalid in listOf(
+            "",
+            "   ",
             "http://api.fish.audio",
             "https://user:pass@api.fish.audio",
             "https://user@api.fish.audio",
@@ -853,14 +1272,46 @@ class FishAudioCloudTtsProviderTest {
         )) {
             val error = runCatching { FishAudioCloudTtsProvider.fishBaseUrl(invalid) }.exceptionOrNull()
             assertTrue("baseUrl=$invalid should be rejected", error is FishAudioException)
+            assertEquals(FishAudioErrorKind.BadRequest, (error as FishAudioException).kind)
         }
+        val error = runCatching { FishAudioCloudTtsProvider.requireFishGatewayBaseUrl("   ") }.exceptionOrNull()
+        assertTrue(error is FishAudioException)
+        assertEquals(FishAudioErrorKind.BadRequest, (error as FishAudioException).kind)
+        assertTrue(error.message.contains("网关地址"))
+        assertTrue(error.message.contains("Base URL"))
+    }
 
-        captured.clear()
+    @Test
+    fun `validates manual 32 hex voice ids and builds descriptors`() {
+        val id = "0123456789abcdef0123456789ABCDEF"
+        assertTrue(FishAudioCloudTtsProvider.isValidManualVoiceId(id))
+        assertTrue(FishAudioCloudTtsProvider.isValidManualVoiceId("  $id  "))
+        assertFalse(FishAudioCloudTtsProvider.isValidManualVoiceId(id.dropLast(1)))
+        assertFalse(FishAudioCloudTtsProvider.isValidManualVoiceId(id + "0"))
+        assertFalse(FishAudioCloudTtsProvider.isValidManualVoiceId("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"))
+        assertFalse(FishAudioCloudTtsProvider.isValidManualVoiceId(""))
+        assertEquals(id, FishAudioCloudTtsProvider.validateManualVoiceId("  $id  "))
+
+        val named = FishAudioCloudTtsProvider.buildManualVoiceDescriptor(" $id ", "我的音色")
+        assertEquals(id, named.id)
+        assertEquals("我的音色", named.displayName)
+        val unnamed = FishAudioCloudTtsProvider.buildManualVoiceDescriptor(id)
+        assertEquals(id, unnamed.id)
+        assertEquals(id, unnamed.displayName)
         val error = runCatching {
-            synthesizeSync(request(), engine(baseUrl = "http://api.fish.audio"))
+            FishAudioCloudTtsProvider.buildManualVoiceDescriptor("not-a-voice")
         }.exceptionOrNull()
         assertTrue(error is FishAudioException)
-        assertTrue(captured.isEmpty())
+        assertEquals(FishAudioErrorKind.BadRequest, (error as FishAudioException).kind)
+    }
+
+    @Test
+    fun `recognizes slow free models`() {
+        assertTrue(CloudTtsFishAudio.isSlowFreeModel(CloudTtsFishAudio.FREE_MODEL))
+        assertTrue(CloudTtsFishAudio.isSlowFreeModel(CloudTtsFishAudio.SECONDARY_FREE_MODEL))
+        assertTrue(CloudTtsFishAudio.isSlowFreeModel("custom/anything-FREE"))
+        assertFalse(CloudTtsFishAudio.isSlowFreeModel(CloudTtsFishAudio.PAID_MODEL))
+        assertFalse(CloudTtsFishAudio.isSlowFreeModel(""))
     }
 
     @Test

@@ -84,6 +84,32 @@ class ReadAloudSettingsMappingTest {
 
         assertEquals(AiReasoningLevel.OFF.storageValue, settings.speechAnalysisReasoningLevel)
     }
+
+    @Test
+    fun `TTS 并发数默认 5`() {
+        val settings = emptyMap<String, Any?>().toTestPreferences().toReadAloudSettings()
+
+        assertEquals(5, settings.ttsPreSynthesisConcurrency)
+        assertEquals(5, settings.ttsConcurrency)
+    }
+
+    @Test
+    fun `TTS 并发数钳制到 1 到 16`() {
+        fun read(raw: Int): Int = mapOf(PreferKey.ttsPreSynthesisConcurrency to raw)
+            .toTestPreferences()
+            .toReadAloudSettings()
+            .ttsPreSynthesisConcurrency
+
+        assertEquals(1, read(0))
+        assertEquals(1, read(-3))
+        assertEquals(16, read(17))
+        assertEquals(16, read(99))
+        assertEquals(
+            16,
+            ReadAloudSettings(ttsPreSynthesisConcurrency = 99)
+                .toPrefMap()[PreferKey.ttsPreSynthesisConcurrency],
+        )
+    }
 }
 
 private const val CAPSULE_OFFSET_X = "read_aloud_capsule_offset_x"

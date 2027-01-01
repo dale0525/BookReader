@@ -10,9 +10,12 @@ import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.utils.GSON
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -21,8 +24,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
@@ -56,21 +57,24 @@ internal data class FishAudioVoicePage(
 }
 
 /**
- * Fish Audio 原生云 TTS（S3-Pro）。
+ * Fish Audio 对话式 SSE 流式网关（OpenAI `/v1/chat/completions` 兼容协议）。
  *
  * 硬约束：
- * - 模型严格白名单：仅允许 `s3-pro-free` / `s3-pro`，其他值（含空白、拼写错误）本地直接拒绝且零网络请求；
- *   请求头 `model` 显式设置，否则 Fish 可能静默回退付费模型；
- * - 绝不对 `s3-pro-free` 发送 `prosody` / `speed` / `volume`（服务端会 400）；
- * - 供应商级并发上限 [MAX_CONCURRENCY]（免费层 5 路）；429/500/502/503/504 与瞬态网络错指数退避重试（最多 2 次）；
- * - 日志与异常提示严禁出现明文 API Key 或用户正文；错误响应原文只用于分类，不回显。
+ * - 合成必须显式填写网关地址（Base URL），绝不静默回落到 `api.fish.audio`；模型名解封为任意非空自定义名；
+ * - 请求只发送 `model` / `messages` / `modalities` / `audio` / `stream`，绝不发送 `prosody` / `speed` / `volume`；
+ * - 供应商级并发上限走 [DynamicConcurrencyLimiter]（默认 [DEFAULT_CONCURRENCY]，可由设置动态调整 1..16），
+ *   仅对 [RETRYABLE_STATUSES] 做最多 [MAX_RETRIES] 次克制重试；
+ * - `/model` 公共音色查询固定匿名访问，忽略 `engine.apiKey` / `engine.baseUrl`，绝不携带 Authorization；
+ * - 日志与异常提示严禁出现明文 API Key、用户正文或响应体原文。
  */
 internal class FishAudioCloudTtsProvider(
     httpClient: OkHttpClient = fishAudioHttpClient,
+    private val publicModelBaseUrl: String = CloudTtsFishAudio.PUBLIC_MODEL_BASE_URL,
+    private val modelHttpClient: OkHttpClient = publicModelHttpClient,
 ) : CloudTtsProvider {
     /**
      * OkHttp 5.5 会在收到 `503 + Retry-After: 0` 时自行重发一次请求，绕过本类的重试上限；
-     * 网络拦截器先把该头转到内部字段并移除，由本类统一按退避策略控制最多 2 次重试。
+     * 网络拦截器先把该头转到内部字段并移除，由本类统一按退避策略控制重试次数。
      * 同时关闭连接失败自动重试，避免瞬态网络错误出现未计入退避的隐藏重试。
      */
     private val httpClient: OkHttpClient = httpClient.newBuilder()
@@ -98,7 +102,6 @@ internal class FishAudioCloudTtsProvider(
         engine: CloudTtsEngine,
         query: FishAudioVoiceQuery,
     ): List<CloudTtsVoiceDescriptor> {
-        require(engine.apiKey.isNotBlank()) { "Fish Audio API Key 不能为空" }
         if (query.pageNumber < 1 || query.pageSize < 1) return emptyList()
         val normalized = query.copy(pageSize = query.pageSize.coerceAtMost(MAX_PAGE_SIZE))
         val voices = mutableListOf<CloudTtsVoiceDescriptor>()
@@ -121,7 +124,6 @@ internal class FishAudioCloudTtsProvider(
         engine: CloudTtsEngine,
         query: FishAudioVoiceQuery = FishAudioVoiceQuery(),
     ): FishAudioVoicePage {
-        require(engine.apiKey.isNotBlank()) { "Fish Audio API Key 不能为空" }
         if (query.pageNumber < 1 || query.pageSize < 1) {
             return FishAudioVoicePage(
                 voices = emptyList(),
@@ -142,9 +144,8 @@ internal class FishAudioCloudTtsProvider(
             )
         }
         val page = fetchModelPage(
-            apiKey = engine.apiKey,
             url = fishModelUrl(
-                engine.baseUrl,
+                publicModelBaseUrl,
                 query.copy(pageSize = pageSize, pageNumber = pageNumber),
             ),
             pageSize = pageSize,
@@ -162,13 +163,12 @@ internal class FishAudioCloudTtsProvider(
 
     /**
      * 可取消的异步单页查询（与 [fetchVoicePage] 同参数校验、同错误分类、同偏移截断）：
-     * 在 IO 线程发起请求，协程取消时直接取消底层 OkHttp Call，供在线音色浏览器使用。
+     * 在 IO 线程发起匿名请求，协程取消时直接取消底层 OkHttp Call，供在线音色浏览器使用。
      */
     internal suspend fun fetchVoicePageAsync(
         engine: CloudTtsEngine,
         query: FishAudioVoiceQuery = FishAudioVoiceQuery(),
     ): FishAudioVoicePage = withContext(Dispatchers.IO) {
-        require(engine.apiKey.isNotBlank()) { "Fish Audio API Key 不能为空" }
         if (query.pageNumber < 1 || query.pageSize < 1) {
             return@withContext FishAudioVoicePage(
                 voices = emptyList(),
@@ -189,9 +189,8 @@ internal class FishAudioCloudTtsProvider(
             )
         }
         val page = fetchModelPageAsync(
-            apiKey = engine.apiKey,
             url = fishModelUrl(
-                engine.baseUrl,
+                publicModelBaseUrl,
                 query.copy(pageSize = pageSize, pageNumber = pageNumber),
             ),
             pageSize = pageSize,
@@ -218,31 +217,32 @@ internal class FishAudioCloudTtsProvider(
     ): CloudTtsAudio = withContext(Dispatchers.IO) {
         require(engine.apiKey.isNotBlank()) { "Fish Audio API Key 不能为空" }
         val model = engine.model.trim()
-        if (model !in CloudTtsFishAudio.ALLOWED_MODELS) {
+        if (model.isEmpty()) {
             throw FishAudioException(
                 FishAudioErrorKind.BadRequest,
-                "Fish Audio 模型不被允许：只能是 s3-pro-free（免费）或 s3-pro（付费），" +
-                    "已拒绝发送以免静默按付费模型计费。",
+                "Fish Audio 模型不能为空：请填写网关支持的模型名（如 fishaudio/s3-pro-free）。",
             )
         }
-        val body = fishRequestBody(request)
-        val format = body.stringOrNull("format") ?: FORMAT_MP3
-        val endpoint = fishTtsUrl(engine.baseUrl)
+        val endpoint = fishChatCompletionsUrl(engine.baseUrl)
+        val body = fishRequestBody(request, model)
+        val format = fishFormat(request.format)
         val httpRequest = Request.Builder()
             .url(endpoint)
             .header("Authorization", "Bearer ${engine.apiKey}")
             .header("Content-Type", "application/json")
-            .header("model", model)
+            .header("Accept", "text/event-stream, application/json")
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        FISH_SEMAPHORE.withPermit<CloudTtsAudio> {
+        FISH_LIMITER.withPermit {
             var attempt = 0
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val call = httpClient.newCall(httpRequest)
                 val outcome = try {
-                    awaitCall(call) { response -> parseCallOutcome(response) }
+                    withCancellableResponse(call) { response, isCancelled ->
+                        parseSynthesisResponse(response, isCancelled)
+                    }
                 } catch (error: IOException) {
                     currentCoroutineContext().ensureActive()
                     if (attempt < MAX_RETRIES) {
@@ -254,13 +254,7 @@ internal class FishAudioCloudTtsProvider(
                 }
                 when (outcome) {
                     is CallOutcome.Success -> {
-                        if (outcome.bytes.isEmpty()) {
-                            throw FishAudioException(
-                                FishAudioErrorKind.BadRequest,
-                                "Fish Audio 返回了空音频（HTTP 200）：请稍后重试。",
-                            )
-                        }
-                        return@withPermit CloudTtsAudio(outcome.bytes, format)
+                        return@withPermit CloudTtsAudio(validateAudio(outcome.bytes), format)
                     }
 
                     is CallOutcome.HttpError -> {
@@ -296,123 +290,231 @@ internal class FishAudioCloudTtsProvider(
             reason = outcome.payload.reason,
         )
 
-    /** 用 OkHttp 的异步回调拿到响应并在回调线程读完 body；协程取消时直接 `call.cancel()` 关闭连接。 */
-    private suspend fun <T> awaitCall(call: Call, parse: (Response) -> T): T =
-        suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isActive) continuation.resumeWithException(e)
-                }
+    /**
+     * 异步发起请求并在 OkHttp 回调线程读取响应；协程取消时立即 `call.cancel()` + `response.close()`，
+     * 阻塞读随之中断并清理未完成输出。`block` 的第二个参数用于在读取循环里快速感知取消。
+     */
+    private suspend fun <T> withCancellableResponse(
+        call: Call,
+        block: (Response, () -> Boolean) -> T,
+    ): T = suspendCancellableCoroutine { continuation ->
+        val responseRef = AtomicReference<Response?>(null)
+        continuation.invokeOnCancellation {
+            call.cancel()
+            responseRef.getAndSet(null)?.let { response -> runCatching { response.close() } }
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
 
-                override fun onResponse(call: Call, response: Response) {
-                    try {
-                        val result = response.use(parse)
-                        if (continuation.isActive) {
-                            continuation.resumeWith(Result.success(result))
-                        } else {
-                            response.close()
-                        }
-                    } catch (error: Throwable) {
-                        if (continuation.isActive) {
-                            continuation.resumeWith(Result.failure(error))
-                        }
+            override fun onResponse(call: Call, response: Response) {
+                responseRef.set(response)
+                try {
+                    val result = response.use { activeResponse ->
+                        block(activeResponse) { continuation.isCancelled }
                     }
+                    if (continuation.isActive) continuation.resumeWith(Result.success(result))
+                } catch (error: Throwable) {
+                    if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+                } finally {
+                    responseRef.set(null)
                 }
-            })
-        }
-
-    private fun parseCallOutcome(response: Response): CallOutcome {
-        val status = response.code
-        if (response.isSuccessful) {
-            return CallOutcome.Success(response.body.bytes())
-        }
-        val payload = parseFishErrorPayload(response.body.string())
-        return CallOutcome.HttpError(
-            status = status,
-            fishErrorCode = response.header(HEADER_FISH_ERROR_CODE),
-            retryAfterHeader = response.header(INTERNAL_RETRY_AFTER_HEADER)
-                ?: response.header("Retry-After"),
-            payload = payload,
-        )
+            }
+        })
     }
 
-    private fun fetchModelPage(
-        apiKey: String,
-        url: HttpUrl,
-        pageSize: Int,
-        pageNumber: Int,
-    ): FishModelPage {
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $apiKey")
-            .get()
-            .build()
-        return httpClient.newCall(request).execute().use { response ->
-            val body = response.body.string()
-            if (!response.isSuccessful) {
-                val payload = parseFishErrorPayload(body)
-                throw FishAudioError.classify(
-                    httpStatus = response.code,
-                    fishCode = response.header(HEADER_FISH_ERROR_CODE),
-                    jsonCode = payload.code,
-                    reason = payload.reason,
-                )
+    private fun parseSynthesisResponse(
+        response: Response,
+        isCancelled: () -> Boolean,
+    ): CallOutcome {
+        if (!response.isSuccessful) {
+            val payload = parseFishErrorPayload(response.body.string())
+            return CallOutcome.HttpError(
+                status = response.code,
+                fishErrorCode = response.header(HEADER_FISH_ERROR_CODE),
+                retryAfterHeader = response.header(INTERNAL_RETRY_AFTER_HEADER)
+                    ?: response.header("Retry-After"),
+                payload = payload,
+            )
+        }
+        val contentType = response.header("Content-Type").orEmpty().lowercase()
+        val bytes = when {
+            contentType.contains("text/event-stream") -> parseSseAudio(response, isCancelled)
+            contentType.contains("application/json") -> parseJsonAudio(response)
+            else -> response.body.bytes()
+        }
+        return CallOutcome.Success(bytes)
+    }
+
+    private fun parseSseAudio(response: Response, isCancelled: () -> Boolean = { false }): ByteArray {
+        val output = ByteArrayOutputStream()
+        val decoder = IncrementalBase64Decoder(output)
+        val source = response.body.source()
+        var sawDone = false
+        var sawFinishReason = false
+        while (true) {
+            if (isCancelled()) throw CancellationException("Fish Audio SSE cancelled")
+            val rawLine = source.readUtf8Line() ?: break
+            if (isCancelled()) throw CancellationException("Fish Audio SSE cancelled")
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith(":")) continue
+            if (!line.startsWith("data:")) continue
+            val payload = line.removePrefix("data:").trim()
+            if (payload.isEmpty()) continue
+            if (payload == "[DONE]") {
+                sawDone = true
+                break
             }
-            val json = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+            val frame = runCatching { JsonParser.parseString(payload) }
+                .getOrNull()
+                ?.takeIf { it.isJsonObject }
+                ?.asJsonObject
                 ?: throw FishAudioException(
                     FishAudioErrorKind.BadRequest,
-                    "Fish Audio 音色列表格式异常（HTTP ${response.code}）：请稍后重试。",
+                    "Fish Audio 流式响应帧不是有效 JSON。",
                 )
-            FishModelPage(
-                items = json.get("items").arrayOrEmpty().toList(),
-                hasMore = json.boolOrNull("has_more") ?: false,
-                pageSize = pageSize,
-                pageNumber = pageNumber,
+            if (frame.has("error") && !frame.get("error").isJsonNull) {
+                throw streamError(frame)
+            }
+            if (frame.hasFinishReason()) sawFinishReason = true
+            val audioData = frame.deltaAudioData()
+            if (!audioData.isNullOrEmpty()) decoder.feed(audioData)
+        }
+        if (isCancelled()) throw CancellationException("Fish Audio SSE cancelled")
+        if (!sawDone && !sawFinishReason) {
+            throw FishAudioException(
+                FishAudioErrorKind.ServiceUnavailable,
+                "Fish Audio 流式响应提前中断：未收到结束标记，请稍后重试。",
+            )
+        }
+        decoder.finish()
+        return output.toByteArray()
+    }
+
+    private fun parseJsonAudio(response: Response): ByteArray {
+        val text = response.body.string()
+        val root = runCatching { JsonParser.parseString(text) }
+            .getOrNull()
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?: throw FishAudioException(
+                FishAudioErrorKind.BadRequest,
+                "Fish Audio 返回的 JSON 格式异常：请稍后重试。",
+            )
+        if (root.has("error") && !root.get("error").isJsonNull) throw streamError(root)
+        val data = root.firstChoiceMessageAudio()?.dataOrNull()
+        if (data.isNullOrBlank()) {
+            throw FishAudioException(
+                FishAudioErrorKind.BadRequest,
+                "Fish Audio 返回中没有音频数据：请检查网关是否支持 audio 输出。",
+            )
+        }
+        val compact = data.filterNot(Char::isWhitespace)
+        return try {
+            Base64.getDecoder().decode(compact)
+        } catch (error: IllegalArgumentException) {
+            throw FishAudioException(
+                FishAudioErrorKind.BadRequest,
+                "Fish Audio 返回的音频 Base64 数据无效。",
             )
         }
     }
 
-    private suspend fun fetchModelPageAsync(
-        apiKey: String,
+    private fun streamError(frame: JsonObject): FishAudioException {
+        val errorElement = frame.get("error")
+        val errorObject = errorElement?.takeIf { it.isJsonObject }?.asJsonObject
+        val status = errorObject?.intOrNull("status")
+            ?: errorObject?.intOrNull("http_status")
+            ?: 0
+        val code = errorObject?.stringOrNull("code")
+            ?: errorObject?.stringOrNull("type")
+            ?: errorElement?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+        val reason = errorObject?.stringOrNull("message")
+            ?: errorElement?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+        return FishAudioError.classify(
+            httpStatus = status,
+            jsonCode = code,
+            reason = reason,
+        )
+    }
+
+    private fun validateAudio(bytes: ByteArray): ByteArray {
+        if (bytes.size < MIN_AUDIO_BYTES) {
+            throw FishAudioException(
+                FishAudioErrorKind.BadRequest,
+                "Fish Audio 返回了空音频或音频过短（HTTP 200）：请稍后重试。",
+            )
+        }
+        if (!isValidMp3Audio(bytes)) {
+            throw FishAudioException(
+                FishAudioErrorKind.BadRequest,
+                "Fish Audio 返回的内容不是有效 MP3 音频（疑似错误文本），请检查网关配置后重试。",
+            )
+        }
+        return bytes
+    }
+
+    private fun fetchModelPage(
         url: HttpUrl,
         pageSize: Int,
         pageNumber: Int,
     ): FishModelPage {
         val request = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer $apiKey")
             .get()
             .build()
-        val call = httpClient.newCall(request)
+        return modelHttpClient.newCall(request).execute().use { response ->
+            parseModelPageResponse(response, pageSize, pageNumber)
+        }
+    }
+
+    private suspend fun fetchModelPageAsync(
+        url: HttpUrl,
+        pageSize: Int,
+        pageNumber: Int,
+    ): FishModelPage {
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .build()
+        val call = modelHttpClient.newCall(request)
         return try {
-            awaitCall(call) { response ->
-                val body = response.body.string()
-                if (!response.isSuccessful) {
-                    val payload = parseFishErrorPayload(body)
-                    throw FishAudioError.classify(
-                        httpStatus = response.code,
-                        fishCode = response.header(HEADER_FISH_ERROR_CODE),
-                        jsonCode = payload.code,
-                        reason = payload.reason,
-                    )
-                }
-                val json = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
-                    ?: throw FishAudioException(
-                        FishAudioErrorKind.BadRequest,
-                        "Fish Audio 音色列表格式异常（HTTP ${response.code}）：请稍后重试。",
-                    )
-                FishModelPage(
-                    items = json.get("items").arrayOrEmpty().toList(),
-                    hasMore = json.boolOrNull("has_more") ?: false,
-                    pageSize = pageSize,
-                    pageNumber = pageNumber,
-                )
+            withCancellableResponse(call) { response, _ ->
+                parseModelPageResponse(response, pageSize, pageNumber)
             }
         } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
             throw FishAudioError.network()
         }
+    }
+
+    private fun parseModelPageResponse(
+        response: Response,
+        pageSize: Int,
+        pageNumber: Int,
+    ): FishModelPage {
+        val body = response.body.string()
+        if (!response.isSuccessful) {
+            val payload = parseFishErrorPayload(body)
+            throw FishAudioError.classify(
+                httpStatus = response.code,
+                fishCode = response.header(HEADER_FISH_ERROR_CODE),
+                jsonCode = payload.code,
+                reason = payload.reason,
+            )
+        }
+        val json = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+            ?: throw FishAudioException(
+                FishAudioErrorKind.BadRequest,
+                "Fish Audio 音色列表格式异常（HTTP ${response.code}）：请稍后重试。",
+            )
+        return FishModelPage(
+            items = json.get("items").arrayOrEmpty().toList(),
+            hasMore = json.boolOrNull("has_more") ?: false,
+            pageSize = pageSize,
+            pageNumber = pageNumber,
+        )
     }
 
     private fun parseVoice(item: JsonObject): CloudTtsVoiceDescriptor {
@@ -475,25 +577,109 @@ internal class FishAudioCloudTtsProvider(
         }.getOrDefault(FishErrorPayload(null, null))
     }
 
+    private class IncrementalBase64Decoder(
+        private val output: ByteArrayOutputStream,
+    ) {
+        private val pending = StringBuilder()
+        private val decoder = Base64.getDecoder()
+
+        fun feed(fragment: String) {
+            for (char in fragment) {
+                if (!char.isWhitespace()) pending.append(char)
+            }
+            val decodableLength = (pending.length / 4) * 4
+            if (decodableLength > 0) {
+                decodeChunk(pending.substring(0, decodableLength))
+                pending.delete(0, decodableLength)
+            }
+        }
+
+        fun finish() {
+            if (pending.isEmpty()) return
+            val tail = pending.toString()
+            pending.clear()
+            val padded = when (tail.length % 4) {
+                0 -> tail
+                2 -> "$tail=="
+                3 -> "$tail="
+                else -> throw FishAudioException(
+                    FishAudioErrorKind.BadRequest,
+                    "Fish Audio 流式音频 Base64 数据无效。",
+                )
+            }
+            decodeChunk(padded)
+        }
+
+        private fun decodeChunk(chunk: String) {
+            try {
+                output.write(decoder.decode(chunk))
+            } catch (error: IllegalArgumentException) {
+                throw FishAudioException(
+                    FishAudioErrorKind.BadRequest,
+                    "Fish Audio 流式音频 Base64 数据无效。",
+                )
+            }
+        }
+    }
+
     internal companion object {
         const val DEFAULT_BASE_URL = CloudTtsFishAudio.DEFAULT_BASE_URL
         const val DEFAULT_MODEL = CloudTtsFishAudio.FREE_MODEL
         const val DEFAULT_PAGE_SIZE = 100
         const val MAX_PAGE_SIZE = 100
         const val MAX_VOICE_OFFSET = 1_000
-        const val MAX_RETRIES = 2
+        const val MAX_RETRIES = 1
+        const val MIN_CONCURRENCY = DynamicConcurrencyLimiter.MIN_LIMIT
+        const val MAX_CONCURRENCY = DynamicConcurrencyLimiter.MAX_LIMIT
+        const val DEFAULT_CONCURRENCY = DynamicConcurrencyLimiter.DEFAULT_LIMIT
         const val MAX_RETRY_AFTER_MS = 30_000L
         const val MAX_TEXT_BYTES = 65_536
 
-        private const val FORMAT_MP3 = "mp3"
-        private const val MAX_CONCURRENCY = 4
-        private const val BASE_BACKOFF_MS = 500L
-        private const val MAX_BACKOFF_MS = 8_000L
+        private const val BASE_BACKOFF_MS = 1_000L
+        private const val MAX_BACKOFF_MS = 30_000L
+        private const val MIN_AUDIO_BYTES = 4
         private const val HEADER_FISH_ERROR_CODE = "x-fish-error-code"
         private const val INTERNAL_RETRY_AFTER_HEADER = "X-Fish-Internal-Retry-After"
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
-        private val FISH_SEMAPHORE = Semaphore(MAX_CONCURRENCY)
-        private val RETRYABLE_STATUSES = setOf(429, 500, 502, 503, 504)
+        private val FISH_LIMITER = DynamicConcurrencyLimiter(DEFAULT_CONCURRENCY)
+
+        /** 运行时更新 Fish Audio 合成并发上限（钳制 1..16），即时唤醒/约束排队请求。 */
+        fun updateConcurrency(limit: Int) {
+            FISH_LIMITER.setLimit(limit)
+        }
+
+        internal val currentConcurrency: Int
+            get() = FISH_LIMITER.currentLimit
+        internal val RETRYABLE_STATUSES = setOf(429, 502, 503, 504, 524)
+        private val MANUAL_VOICE_ID_REGEX = Regex("^[0-9a-fA-F]{32}$")
+
+        internal fun isValidManualVoiceId(raw: String): Boolean =
+            MANUAL_VOICE_ID_REGEX.matches(raw.trim())
+
+        /** 校验并返回 trim 后的 32 位十六进制音色 ID；非法时抛强类型 [FishAudioException]。 */
+        internal fun validateManualVoiceId(raw: String): String {
+            val trimmed = raw.trim()
+            if (!MANUAL_VOICE_ID_REGEX.matches(trimmed)) {
+                throw FishAudioException(
+                    FishAudioErrorKind.BadRequest,
+                    "Fish Audio 音色 ID 必须是 32 位十六进制字符。",
+                )
+            }
+            return trimmed
+        }
+
+        internal fun buildManualVoiceDescriptor(
+            rawId: String,
+            displayName: String? = null,
+        ): CloudTtsVoiceDescriptor {
+            val id = validateManualVoiceId(rawId)
+            val name = displayName?.trim()?.takeIf(String::isNotEmpty) ?: id
+            return CloudTtsVoiceDescriptor(
+                id = id,
+                displayName = name,
+                styles = CloudTtsFishAudio.EMOTION_TAGS.sorted(),
+            )
+        }
 
         private fun backoffMillis(attempt: Int): Long =
             (BASE_BACKOFF_MS shl attempt).coerceAtMost(MAX_BACKOFF_MS)
@@ -517,14 +703,20 @@ internal class FishAudioCloudTtsProvider(
         }
 
         /**
-         * 结构化解析并校验 baseUrl：拒绝 userinfo/query/fragment，生产强制 HTTPS
-         * （仅 localhost/127.0.0.1/::1 允许 HTTP 供本地环回与单测）。
+         * 结构化解析并校验 baseUrl：循环剥离尾部 `/v1` 与 `/`，拒绝 userinfo/query/fragment，
+         * 生产强制 HTTPS（仅 localhost/127.0.0.1/::1 允许 HTTP 供本地环回与单测）。
          */
         internal fun fishBaseUrl(baseUrl: String): HttpUrl {
-            val raw = baseUrl.trim().ifBlank { CloudTtsFishAudio.DEFAULT_BASE_URL }
+            val raw = baseUrl.trim()
+            if (raw.isEmpty()) {
+                throw FishAudioException(
+                    FishAudioErrorKind.BadRequest,
+                    "请先填写网关地址（Base URL），例如 https://your-gateway.example.com/v1。",
+                )
+            }
             val parsed = raw.toHttpUrlOrNull() ?: throw FishAudioException(
                 FishAudioErrorKind.BadRequest,
-                "Fish Audio 服务地址无效：请填写 https://api.fish.audio 这样的完整地址。",
+                "请先填写网关地址（Base URL）：地址无效，需要 https://... 这样的完整地址。",
             )
             val scheme = parsed.scheme.lowercase()
             val host = parsed.host.lowercase().removeSurrounding("[", "]")
@@ -532,29 +724,49 @@ internal class FishAudioCloudTtsProvider(
             if (scheme != "https" && !(scheme == "http" && loopback)) {
                 throw FishAudioException(
                     FishAudioErrorKind.BadRequest,
-                    "Fish Audio 服务地址必须使用 HTTPS（仅本机环回地址允许 HTTP）。",
+                    "请先填写网关地址（Base URL）：必须使用 HTTPS（仅本机环回地址允许 HTTP）。",
                 )
             }
             if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
                 throw FishAudioException(
                     FishAudioErrorKind.BadRequest,
-                    "Fish Audio 服务地址不允许包含账号密码。",
+                    "Fish Audio 网关地址不允许包含账号密码。",
                 )
             }
             if (parsed.query != null || parsed.fragment != null) {
                 throw FishAudioException(
                     FishAudioErrorKind.BadRequest,
-                    "Fish Audio 服务地址不允许包含查询参数或锚点。",
+                    "Fish Audio 网关地址不允许包含查询参数或锚点。",
                 )
             }
-            var path = parsed.encodedPath.trimEnd('/')
-            while (path.endsWith("/v1")) path = path.removeSuffix("/v1").trimEnd('/')
+            var path = parsed.encodedPath
+            while (true) {
+                path = path.trimEnd('/')
+                if (path.endsWith("/v1")) {
+                    path = path.removeSuffix("/v1")
+                } else {
+                    break
+                }
+            }
             if (path.isEmpty()) path = "/"
             return parsed.newBuilder().encodedPath(path).build()
         }
 
-        internal fun fishTtsUrl(baseUrl: String): HttpUrl =
-            fishBaseUrl(baseUrl).newBuilder().addPathSegments("v1/tts").build()
+        /** 合成端点必须显式填写网关地址；空白或非法时直接报错，绝不回落到公共地址。 */
+        internal fun requireFishGatewayBaseUrl(raw: String): HttpUrl {
+            if (raw.trim().isEmpty()) {
+                throw FishAudioException(
+                    FishAudioErrorKind.BadRequest,
+                    "请先填写网关地址（Base URL），例如 https://your-gateway.example.com/v1。",
+                )
+            }
+            return fishBaseUrl(raw)
+        }
+
+        internal fun fishChatCompletionsUrl(rawBaseUrl: String): HttpUrl =
+            requireFishGatewayBaseUrl(rawBaseUrl).newBuilder()
+                .addPathSegments("v1/chat/completions")
+                .build()
 
         internal fun fishModelUrl(
             baseUrl: String,
@@ -566,7 +778,6 @@ internal class FishAudioCloudTtsProvider(
             if (query.title.isNotBlank()) builder.addQueryParameter("title", query.title)
             if (query.language.isNotBlank()) builder.addQueryParameter("language", query.language)
             if (query.tag.isNotBlank()) builder.addQueryParameter("tag", query.tag)
-            if (query.self) builder.addQueryParameter("self", "true")
             if (query.sortBy.isNotBlank()) builder.addQueryParameter("sort_by", query.sortBy)
             return builder.build()
         }
@@ -577,12 +788,26 @@ internal class FishAudioCloudTtsProvider(
  * 请求体构造（纯函数，供单测直接断言）。
  *
  * 关键：任何模型都不写 `prosody` / `speed` / `volume`，即硬忽略 `request.speed` / `request.volume`；
- * UTF-8 字节上限按拼接情绪标签后的最终 `text` 计算。
+ * 采用 OpenAI 对话式 `chat/completions` 协议，文本按最终 UTF-8 字节上限校验。
  */
-internal fun fishRequestBody(request: CloudTtsSynthesisRequest): JsonObject {
+internal fun fishRequestBody(
+    request: CloudTtsSynthesisRequest,
+    model: String = CloudTtsFishAudio.FREE_MODEL,
+): JsonObject {
+    val trimmedModel = model.trim()
+    if (trimmedModel.isEmpty()) {
+        throw FishAudioException(
+            FishAudioErrorKind.BadRequest,
+            "Fish Audio 模型不能为空：请填写网关支持的模型名（如 fishaudio/s3-pro-free）。",
+        )
+    }
     val speakable = fishSpeakableText(request.text)
     val emotionTag = fishEmotionTag(request.style)
-    val finalText = emotionTag + speakable
+    val finalText = when {
+        emotionTag.isEmpty() -> speakable
+        speakable.startsWith(emotionTag) -> speakable
+        else -> emotionTag + speakable
+    }
     if (finalText.toByteArray(Charsets.UTF_8).size > FishAudioCloudTtsProvider.MAX_TEXT_BYTES) {
         throw FishAudioException(
             FishAudioErrorKind.BadRequest,
@@ -590,20 +815,33 @@ internal fun fishRequestBody(request: CloudTtsSynthesisRequest): JsonObject {
         )
     }
     return JsonObject().apply {
-        addProperty("text", finalText)
-        request.voiceId.trim().takeIf(String::isNotEmpty)?.let { addProperty("reference_id", it) }
-        addProperty("format", fishFormat(request.format))
-        addProperty("mp3_bitrate", 128)
-        addProperty("latency", "balanced")
-        request.locale.trim().takeIf(String::isNotEmpty)?.let { addProperty("language", it) }
-        addProperty("normalize", true)
+        addProperty("model", trimmedModel)
+        add("messages", JsonArray().apply {
+            add(JsonObject().apply {
+                addProperty("role", "user")
+                addProperty("content", finalText)
+            })
+        })
+        add("modalities", JsonArray().apply {
+            add("text")
+            add("audio")
+        })
+        add("audio", JsonObject().apply {
+            addProperty("format", fishFormat(request.format))
+            request.voiceId.trim().takeIf(String::isNotEmpty)?.let { addProperty("voice", it) }
+        })
+        addProperty("stream", true)
     }
 }
 
-/** 剥离所有 `[方括号]` 标签后返回可朗读文本；为空/纯标点返回 null（调用方转为无声跳过）。 */
+/** 仅剥离已知情绪标签后返回可朗读文本；为空/纯标点返回 null（调用方转为无声跳过），其它方括号原样透传。 */
 internal fun fishSpeakableTextOrNull(raw: String): String? {
-    val stripped = BRACKET_TAG_REGEX.replace(raw, " ").trim()
-    return stripped.takeIf { value -> value.any(Char::isLetterOrDigit) }
+    var stripped = raw
+    for (tag in CloudTtsFishAudio.EMOTION_TAGS) {
+        stripped = stripped.replace(tag, " ")
+    }
+    val trimmed = stripped.trim()
+    return trimmed.takeIf { value -> value.any(Char::isLetterOrDigit) }
 }
 
 /** 仅用于直接调用 provider 的防御性检查；空/纯标点文本在朗读链路里会先被跳过。 */
@@ -621,7 +859,81 @@ internal fun fishEmotionTag(style: String): String {
 
 private fun fishFormat(format: String): String {
     val normalized = format.trim().lowercase()
-    return if (normalized in SUPPORTED_FORMATS_FISH) normalized else "mp3"
+    if (normalized.isEmpty() || normalized == FORMAT_MP3_FISH) return FORMAT_MP3_FISH
+    throw FishAudioException(
+        FishAudioErrorKind.BadRequest,
+        "Fish Audio 仅支持 mp3 输出格式，已拒绝请求。",
+    )
+}
+
+/** 严格校验 MP3：合法 ID3v2 标签后必须存在有效 MPEG 帧头，裸流则首字节起即是有效帧头。 */
+internal fun isValidMp3Audio(bytes: ByteArray): Boolean {
+    if (bytes.size < 4) return false
+    if (!hasId3Header(bytes)) return isValidMpegFrameHeader(bytes, 0)
+    if (bytes.size < 10) return false
+    for (index in 6..9) {
+        if ((bytes[index].toInt() and 0x80) != 0) return false
+    }
+    val tagSize = ((bytes[6].toInt() and 0x7F) shl 21) or
+        ((bytes[7].toInt() and 0x7F) shl 14) or
+        ((bytes[8].toInt() and 0x7F) shl 7) or
+        (bytes[9].toInt() and 0x7F)
+    val frameStart = 10 + tagSize
+    if (frameStart < 0 || frameStart + 4 > bytes.size) return false
+    for (index in frameStart..bytes.size - 4) {
+        if (isValidMpegFrameHeader(bytes, index)) return true
+    }
+    return false
+}
+
+private fun isValidMpegFrameHeader(bytes: ByteArray, offset: Int): Boolean {
+    if (offset < 0 || offset + 4 > bytes.size) return false
+    val b0 = bytes[offset].toInt() and 0xFF
+    val b1 = bytes[offset + 1].toInt() and 0xFF
+    val b2 = bytes[offset + 2].toInt() and 0xFF
+    if (b0 != 0xFF || (b1 and 0xE0) != 0xE0) return false
+    val version = (b1 ushr 3) and 0x03
+    val layer = (b1 ushr 1) and 0x03
+    // MP3 只能是 Layer III（0b01），拒绝 Layer I/II 随机假帧头。
+    if (version == 0b01 || layer != 0b01) return false
+    val bitrateIndex = (b2 ushr 4) and 0x0F
+    if (bitrateIndex == 0b0000 || bitrateIndex == 0b1111) return false
+    val sampleRateIndex = (b2 ushr 2) and 0x03
+    return sampleRateIndex != 0b11
+}
+
+private fun hasId3Header(bytes: ByteArray): Boolean =
+    bytes.size >= 3 &&
+        bytes[0] == 'I'.code.toByte() &&
+        bytes[1] == 'D'.code.toByte() &&
+        bytes[2] == '3'.code.toByte()
+
+private fun JsonObject.hasFinishReason(): Boolean {
+    val choices = get("choices")?.takeIf { it.isJsonArray }?.asJsonArray ?: return false
+    val first = choices.firstOrNull { it.isJsonObject }?.asJsonObject ?: return false
+    val reason = first.get("finish_reason") ?: return false
+    return !reason.isJsonNull
+}
+
+private fun JsonObject.deltaAudioData(): String? {
+    val choices = get("choices")?.takeIf { it.isJsonArray }?.asJsonArray ?: return null
+    val first = choices.firstOrNull { it.isJsonObject }?.asJsonObject ?: return null
+    val delta = first.get("delta")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+    return delta.get("audio")?.takeIf { it.isJsonObject }?.asJsonObject?.dataOrNull()
+}
+
+private fun JsonObject.firstChoiceMessageAudio(): JsonObject? {
+    val choices = get("choices")?.takeIf { it.isJsonArray }?.asJsonArray ?: return null
+    val first = choices.firstOrNull { it.isJsonObject }?.asJsonObject ?: return null
+    val message = first.get("message")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+    return message.get("audio")?.takeIf { it.isJsonObject }?.asJsonObject
+}
+
+private fun JsonObject.dataOrNull(): String? {
+    val element = get("data") ?: return null
+    if (!element.isJsonPrimitive) return null
+    val primitive = element.asJsonPrimitive
+    return if (primitive.isString) primitive.asString else null
 }
 
 private fun JsonObject.stringOrNull(name: String): String? {
@@ -638,8 +950,14 @@ private fun JsonObject.boolOrNull(name: String): Boolean? {
     return if (primitive.isBoolean) primitive.asBoolean else null
 }
 
+private fun JsonObject.intOrNull(name: String): Int? {
+    val element = get(name) ?: return null
+    if (!element.isJsonPrimitive) return null
+    val primitive = element.asJsonPrimitive
+    return if (primitive.isNumber) runCatching { primitive.asInt }.getOrNull() else null
+}
+
 private fun com.google.gson.JsonElement?.arrayOrEmpty(): JsonArray =
     this?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
 
-private val BRACKET_TAG_REGEX = Regex("\\[[^\\]]*\\]")
-private val SUPPORTED_FORMATS_FISH = setOf("mp3", "wav", "opus", "pcm")
+private const val FORMAT_MP3_FISH = "mp3"

@@ -25,8 +25,8 @@ class CloudTtsCacheKeyTest {
         id = "engine-1",
         name = "Fish",
         provider = CloudTtsProviderType.FishAudio,
-        baseUrl = "https://api.fish.audio",
-        model = "s3-pro-free",
+        baseUrl = "https://gw.example.com",
+        model = "fishaudio/s3-pro-free",
         optionsJson = "{}",
     )
 
@@ -49,10 +49,11 @@ class CloudTtsCacheKeyTest {
     )
 
     @Test
-    fun `key is deterministic and cloud scoped`() {
+    fun `key is deterministic cloud scoped and carries protocol version`() {
         assertEquals(key(), key())
         // 以 cloud: 前缀收敛，md5SpeakFileName 据此把全局倍速移出缓存键。
         assertTrue(key().startsWith("cloud:"))
+        assertTrue(key().contains(":proto:chat-completions-v1:"))
     }
 
     @Test
@@ -63,24 +64,32 @@ class CloudTtsCacheKeyTest {
 
     @Test
     fun `engine provider model base url and options feed key even when revision unchanged`() {
-        // 固定 revision，逐项变更引擎实际配置仍必须得到不同缓存键。
         assertNotEquals(
             key(),
             key(engine = engine.copy(provider = CloudTtsProviderType.Mimo)),
         )
-        assertNotEquals(key(), key(engine = engine.copy(model = "s3-pro")))
+        assertNotEquals(key(), key(engine = engine.copy(model = "fishaudio/s3-pro")))
         assertNotEquals(
             key(),
             key(engine = engine.copy(baseUrl = "https://proxy.example.com")),
         )
         assertNotEquals(key(), key(engine = engine.copy(optionsJson = "{\"k\":1}")))
-        // Fish baseUrl 复用 provider 的结构化规范化：空值默认地址、尾斜杠、重复 /v1 别名同键。
-        assertEquals(key(), key(engine = engine.copy(baseUrl = "https://api.fish.audio/")))
-        assertEquals(key(), key(engine = engine.copy(baseUrl = "")))
-        assertEquals(
-            key(engine = engine.copy(baseUrl = "https://api.fish.audio/v1/v1/")),
-            key(engine = engine.copy(baseUrl = "https://api.fish.audio")),
-        )
+    }
+
+    @Test
+    fun `fish base url aliases normalize to the same cache key`() {
+        val canonical = key(engine = engine.copy(baseUrl = "https://gw.example.com"))
+        assertEquals(canonical, key(engine = engine.copy(baseUrl = "https://gw.example.com/")))
+        assertEquals(canonical, key(engine = engine.copy(baseUrl = "https://gw.example.com/v1")))
+        assertEquals(canonical, key(engine = engine.copy(baseUrl = "https://gw.example.com/v1/")))
+    }
+
+    @Test
+    fun `blank fish base url stays blank and never falls back to public host`() {
+        val blankKey = key(engine = engine.copy(baseUrl = ""))
+        assertTrue(blankKey.contains(":base::"))
+        assertNotEquals(blankKey, key(engine = engine.copy(baseUrl = "https://api.fish.audio")))
+        assertNotEquals(blankKey, key(engine = engine.copy(baseUrl = "https://gw.example.com")))
     }
 
     @Test

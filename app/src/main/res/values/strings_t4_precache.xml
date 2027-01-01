@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t4_precache_system_tts_running">System TTS is reading aloud. Stop it before pre-caching audio</string>
+    <string name="t4_precache_downloading_pending_play">Downloading audio; reading will start when finished</string>
+    <string name="t4_precache_start_label">Start pre-caching</string>
+    <string name="t4_precache_cancel_label">Cancel pre-caching</string>
+    <string name="t4_precache_service_start_error">%1$s failed\n%2$s</string>
+    <string name="t4_precache_notification_title">Chapter audio pre-cache</string>
+    <string name="t4_precache_notification_running">Pre-caching: %1$s (%2$d/%3$d)</string>
+    <string name="t4_precache_notification_preparing">Preparing: %1$s</string>
+    <string name="t4_precache_notification_completed">Pre-cache completed: %1$s</string>
+    <string name="t4_precache_notification_cancelled">Pre-cache cancelled: %1$s</string>
+    <string name="t4_precache_notification_failed_with_reason">Pre-cache failed: %1$s</string>
+    <string name="t4_precache_notification_failed">Pre-cache failed: %1$s</string>
+</resources>

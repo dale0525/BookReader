@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tts_concurrency_title">TTS 并发数</string>
+    <string name="tts_concurrency_summary">同时合成的语音任务数（默认 5；遇限流可调低，调高可加快预缓存）</string>
+</resources>

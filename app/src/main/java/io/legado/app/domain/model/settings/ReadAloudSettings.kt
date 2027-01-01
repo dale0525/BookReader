@@ -114,5 +114,21 @@ data class ReadAloudSettings(
     val defaultInterface: String = "classic",
     val contentSelectSpeakMode: Int = 0,
     val audioPreDownloadNum: Int = 10,
-    val ttsPreSynthesisConcurrency: Int = 3,
-)
+    val ttsPreSynthesisConcurrency: Int = TTS_CONCURRENCY_DEFAULT,
+) {
+    /**
+     * 当前生效的 TTS 并发数：复用既有偏好键 [ttsPreSynthesisConcurrency]，
+     * 统一钳制到 1..16（默认 5）。
+     */
+    val ttsConcurrency: Int
+        get() = ttsPreSynthesisConcurrency.coerceIn(
+            TTS_CONCURRENCY_MIN,
+            TTS_CONCURRENCY_MAX,
+        )
+
+    companion object {
+        const val TTS_CONCURRENCY_MIN = 1
+        const val TTS_CONCURRENCY_MAX = 16
+        const val TTS_CONCURRENCY_DEFAULT = 5
+    }
+}

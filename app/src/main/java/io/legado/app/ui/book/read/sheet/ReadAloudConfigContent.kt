@@ -1,12 +1,20 @@
 package io.legado.app.ui.book.read.sheet
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,6 +26,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.constant.ReadAloudBgMode
@@ -25,6 +35,7 @@ import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.readaloud.ReadAloudContentSplitSetting
 import io.legado.app.domain.model.readaloud.ReadAloudSplitSymbol
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
+import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.feature.readaloud.battery.ReadAloudBatteryOptimizationRoute
 import io.legado.app.feature.readaloud.overlay.ReadAloudOverlayPermissionRoute
 import io.legado.app.ui.book.read.ReadAloudSubPage
@@ -34,7 +45,11 @@ import io.legado.app.ui.book.read.ReadBookUiState
 import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsTab
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerIntent
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerUiState
+import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.SectionTitle
+import io.legado.app.ui.widget.components.card.CompactCardCornerRadius
+import io.legado.app.ui.widget.components.card.NormalCard
+import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.settingItem.SliderSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
@@ -42,6 +57,7 @@ import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySwitchSettingItem
 import io.legado.app.ui.widget.components.tabRow.CardTabRow
+import io.legado.app.ui.widget.components.text.AppText
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -79,9 +95,22 @@ fun ReadAloudConfigContent(
      * 面板自身不在渲染期查询或写入任何存储。
      */
     aiReadiness: ReadAloudAiReadiness = ReadAloudAiReadiness(),
+    /**
+     * 写回 TTS 并发数：默认交给宿主按既有 [ReadBookIntent.ApplyPreSynthesisConcurrency] 链路落库，
+     * 面板自身不做容器注入或全局副作用写入。
+     */
+    onUpdateTtsConcurrency: (Int) -> Unit = {
+        onIntent(ReadBookIntent.ApplyPreSynthesisConcurrency(it))
+    },
 ) {
     val pagerState = rememberPagerState(initialPage = selectedTab, pageCount = { 3 })
     val scope = rememberCoroutineScope()
+    val minConcurrency = ReadAloudSettings.TTS_CONCURRENCY_MIN
+    val maxConcurrency = ReadAloudSettings.TTS_CONCURRENCY_MAX
+    val ttsConcurrency = state.preSynthesisConcurrency.coerceIn(minConcurrency, maxConcurrency)
+    val applyTtsConcurrency: (Int) -> Unit = { value ->
+        onUpdateTtsConcurrency(value.coerceIn(minConcurrency, maxConcurrency))
+    }
     // 双向：宿主给的 tab 推着 pager 走（弹层重建后停在原页），滑页/点 tab 再写回宿主
     LaunchedEffect(selectedTab) {
         if (pagerState.currentPage != selectedTab) pagerState.scrollToPage(selectedTab)
@@ -291,18 +320,9 @@ fun ReadAloudConfigContent(
                             valueRange = 0f..100f,
                             onValueChange = { onIntent(ReadBookIntent.ApplyPreDownloadNum(it)) },
                         )
-                        ReadAloudNumberSliderItem(
-                            title = stringResource(R.string.tts_pre_synthesis_concurrency),
-                            description = stringResource(
-                                R.string.tts_pre_synthesis_concurrency_summary,
-                                state.preSynthesisConcurrency,
-                            ),
-                            value = state.preSynthesisConcurrency,
-                            defaultValue = 3,
-                            valueRange = 1f..8f,
-                            onValueChange = {
-                                onIntent(ReadBookIntent.ApplyPreSynthesisConcurrency(it))
-                            },
+                        TtsConcurrencySettingItem(
+                            value = ttsConcurrency,
+                            onValueChange = applyTtsConcurrency,
                         )
                         ReadAloudNumberSliderItem(
                             title = stringResource(R.string.tts_paragraph_interval),
@@ -331,11 +351,9 @@ fun ReadAloudConfigContent(
                             title = stringResource(R.string.read_aloud_preload),
                             onClick = { onIntent(ReadBookIntent.OpenPreDownloadNumPicker) },
                         )
-                        TinyClickableSettingItem(
-                            title = stringResource(R.string.tts_pre_synthesis_concurrency),
-                            onClick = {
-                                onIntent(ReadBookIntent.OpenPreSynthesisConcurrencyPicker)
-                            },
+                        TtsConcurrencySettingItem(
+                            value = ttsConcurrency,
+                            onValueChange = applyTtsConcurrency,
                         )
                         TinyClickableSettingItem(
                             title = stringResource(R.string.tts_paragraph_interval),
@@ -628,6 +646,86 @@ private fun symbolLabelRes(option: ReadAloudSplitSymbol): Int = when (option) {
     ReadAloudSplitSymbol.HalfSemicolon -> R.string.symbol_halfwidth_semicolon
     ReadAloudSplitSymbol.HalfComma -> R.string.symbol_halfwidth_comma
     ReadAloudSplitSymbol.HalfColon -> R.string.symbol_halfwidth_colon
+}
+
+/**
+ * 「TTS 并发数」紧凑行：− / + 步进（触控热区 48dp），写回交给宿主回调处理。
+ */
+@Composable
+internal fun TtsConcurrencySettingItem(
+    value: Int,
+    onValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val min = ReadAloudSettings.TTS_CONCURRENCY_MIN
+    val max = ReadAloudSettings.TTS_CONCURRENCY_MAX
+    val clamped = value.coerceIn(min, max)
+    val decreaseLabel = stringResource(R.string.a11y_decrease)
+    val increaseLabel = stringResource(R.string.a11y_increase)
+    NormalCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp),
+        cornerRadius = CompactCardCornerRadius,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                AppText(
+                    text = stringResource(R.string.tts_concurrency_title),
+                    style = LegadoTheme.typography.titleSmallEmphasized,
+                    color = LegadoTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = { onValueChange(clamped - 1) },
+                    enabled = clamped > min,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = decreaseLabel },
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Default.Remove,
+                        contentDescription = null,
+                        tint = LegadoTheme.colorScheme.onSurface,
+                    )
+                }
+                AppText(
+                    text = clamped.toString(),
+                    style = LegadoTheme.typography.titleMediumEmphasized,
+                    color = LegadoTheme.colorScheme.onSurface,
+                )
+                IconButton(
+                    onClick = { onValueChange(clamped + 1) },
+                    enabled = clamped < max,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = increaseLabel },
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        tint = LegadoTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            AppText(
+                text = stringResource(R.string.tts_concurrency_summary),
+                style = LegadoTheme.typography.labelSmall,
+                color = LegadoTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable

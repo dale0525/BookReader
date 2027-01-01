@@ -32,6 +32,7 @@ import io.legado.app.ui.book.readaloud.morph.ReadAloudMorphState
 import io.legado.app.ui.book.readaloud.player.ReadAloudConfigOption
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerConfigHostAction
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerEffect
+import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerPreCacheBridge
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerScreenContent
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerUiState
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerViewModel
@@ -97,6 +98,17 @@ fun ReadAloudPlayerMorphHost(
     val navRouteTracker: MainNavRouteTracker = koinInject()
     val navBackStack by navRouteTracker.backStack.collectAsStateWithLifecycle()
     val settingsState by playerViewModel.readAloudSettings.collectAsStateWithLifecycle()
+    val bridgePreCache by ReadAloudPlayerPreCacheBridge.preCache.collectAsStateWithLifecycle()
+    val bridgeSlowFree by ReadAloudPlayerPreCacheBridge.slowFreeFishModel.collectAsStateWithLifecycle()
+    val screenState = playerState.copy(
+        preCache = bridgePreCache.stateFor(playerState.bookUrl, playerState.chapterIndex),
+        isSlowFreeFishModel = bridgeSlowFree,
+    )
+    LaunchedEffect(playerState.bookUrl, playerState.chapterIndex) {
+        if (playerState.bookUrl.isNotBlank() && playerState.chapterIndex >= 0) {
+            ReadAloud.probeChapterCache(context, playerState.bookUrl, playerState.chapterIndex)
+        }
+    }
     var configVisible by rememberSaveable { mutableStateOf(false) }
     /**
      * 朗读设置停在哪个 tab（0=常规，1=引擎与音色，2=角色与配乐）。存在宿主而不是弹层里：
@@ -286,7 +298,7 @@ fun ReadAloudPlayerMorphHost(
         onDismiss = onDismiss,
     ) { onCollapse ->
         ReadAloudPlayerScreenContent(
-            state = playerState,
+            state = screenState,
             onIntent = playerViewModel::onIntent,
             onBack = onCollapse,
             onOpenConfig = { configVisible = true },
@@ -300,6 +312,15 @@ fun ReadAloudPlayerMorphHost(
                     currentOpenBookVoiceCasting(playerViewModel.uiState.value.bookUrl)
                 }
             },
+            onPreCacheChapter = { includeNext ->
+                ReadAloud.preCacheChapter(
+                    context,
+                    screenState.bookUrl,
+                    screenState.chapterIndex,
+                    includeNext,
+                )
+            },
+            onCancelPreCache = { ReadAloud.cancelPreCacheChapter(context) },
         )
     }
     AppModalBottomSheet(
