@@ -52,6 +52,7 @@ class PreCacheSpeechQueueTest {
                         }
                     }
                 }
+                single<ChapterSpeechGateway> { FakeChapterSpeechGateway() }
             })
         }
     }
@@ -127,6 +128,43 @@ class PreCacheSpeechQueueTest {
         assertEquals(listOf("第一句。", "第二句。"), result.contentList)
         assertEquals(2, result.queue.cues.size)
         assertEquals(listOf("第一句。", "第二句。"), result.queue.cues.map { it.text })
+    }
+
+    @Test
+    fun `missing chapter speech gateway fails explicitly instead of assuming no locks`() = runBlocking {
+        stopKoin()
+        startKoin {
+            modules(module {
+                single<ReadAloudSettingsGateway> {
+                    object : ReadAloudSettingsGateway {
+                        override val settings = MutableStateFlow(ReadAloudSettings(useMultiSpeaker = true))
+                        override val currentSettings get() = settings.value
+                        override suspend fun update(
+                            transform: (ReadAloudSettings) -> ReadAloudSettings,
+                        ) {
+                            settings.value = transform(settings.value)
+                        }
+                    }
+                }
+            })
+        }
+
+        val failure = runCatching {
+            buildPreCacheSpeechQueue(
+                bookUrl = "book",
+                chapterIndex = 0,
+                canonicalParagraphs = listOf(CanonicalSpeechParagraph(0, "第一句。", 0)),
+                chapterText = "第一句。",
+                splitPolicy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Sentence),
+                enableSpeechEmotion = true,
+                displayTitle = "第一章",
+                speakTitle = false,
+                readOnly = true,
+            )
+        }.exceptionOrNull()
+
+        assertTrue(failure != null)
+        assertTrue(failure!!.message.orEmpty().contains("无法确认锁定朗读片段"))
     }
 
     @Test

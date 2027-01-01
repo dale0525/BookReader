@@ -44,8 +44,9 @@ class AnalyzeSpeechLegacyMigrationTest {
     private var holdConcurrentAnalyzeReads = false
     private var firstAnalyzeReadEntered = CountDownLatch(1)
     private var secondAnalyzeReadEntered = CountDownLatch(1)
-    private var firstAnalyzeInsertDone = CountDownLatch(1)
+    private var firstMigrationCleared = CountDownLatch(1)
     private val analyzeReadCounter = AtomicInteger(0)
+    private val analyzeMigrationWrites = AtomicInteger(0)
 
     private val dao = Proxy.newProxyInstance(
         AiProfileDao::class.java.classLoader,
@@ -73,7 +74,7 @@ class AnalyzeSpeechLegacyMigrationTest {
                         }
                         2 -> {
                             secondAnalyzeReadEntered.countDown()
-                            firstAnalyzeInsertDone.await(2, TimeUnit.SECONDS)
+                            firstMigrationCleared.await(2, TimeUnit.SECONDS)
                         }
                     }
                 }
@@ -94,7 +95,7 @@ class AnalyzeSpeechLegacyMigrationTest {
                 val value = args[0] as AiTaskPreset
                 presets[value.id] = value
                 if (holdConcurrentAnalyzeReads && value.taskType == AiTaskType.ANALYZE_SPEECH) {
-                    firstAnalyzeInsertDone.countDown()
+                    analyzeMigrationWrites.incrementAndGet()
                 }
                 Unit
             }
@@ -281,12 +282,21 @@ class AnalyzeSpeechLegacyMigrationTest {
         holdConcurrentAnalyzeReads = true
         firstAnalyzeReadEntered = CountDownLatch(1)
         secondAnalyzeReadEntered = CountDownLatch(1)
-        firstAnalyzeInsertDone = CountDownLatch(1)
+        firstMigrationCleared = CountDownLatch(1)
         analyzeReadCounter.set(0)
+        analyzeMigrationWrites.set(0)
 
         val results = runBlocking {
             val first = async(Dispatchers.Default) {
-                repository.getTaskPreset(AiTaskType.ANALYZE_SPEECH)
+                val result = repository.getTaskPreset(AiTaskType.ANALYZE_SPEECH)
+                val deadline = System.nanoTime() + 2_000_000_000L
+                while (AppConfigStore.getString(PreferKey.speechAnalysisReasoningLevel) != null &&
+                    System.nanoTime() < deadline
+                ) {
+                    Thread.sleep(10)
+                }
+                firstMigrationCleared.countDown()
+                result
             }
             val second = async(Dispatchers.Default) {
                 repository.getTaskPreset(AiTaskType.ANALYZE_SPEECH)
@@ -296,6 +306,8 @@ class AnalyzeSpeechLegacyMigrationTest {
 
         assertTrue(results.all { it != null })
         assertTrue(results.all { it!!.params.reasoningLevel == AiReasoningLevel.HIGH })
+        assertEquals(2, analyzeReadCounter.get())
+        assertEquals(1, analyzeMigrationWrites.get())
         val raw = GSON.fromJson(
             presets.getValue("default_analyze_speech").paramsJson,
             AiGenerationParams::class.java,

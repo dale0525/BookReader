@@ -95,10 +95,10 @@ class ResolveLocalSpeakersUseCase(
             status = status,
             updatedAt = now,
         )
-        chapterSpeechGateway.saveAnalysis(analysis, resolved)
+        val saved = chapterSpeechGateway.saveAnalysisWithLockMerge(analysis, resolved)
         return ChapterSpeechAnalysisResult(
             analysis = analysis,
-            segments = resolved,
+            segments = saved,
             fromCache = false,
             characterPerformances = characterPerformances,
         )

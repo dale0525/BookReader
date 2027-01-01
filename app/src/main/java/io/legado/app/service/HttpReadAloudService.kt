@@ -2484,7 +2484,7 @@ private suspend fun buildFallbackNarratorPlan(
 
 /**
  * 回退路径不能静默丢弃既有 userLocked 锁：按章查询所有锁定段（不猜 resolverVersion）。
- * 简化测试未注册网关时视为无锁；生产网关查询失败则显式失败。
+ * 网关缺失或查询失败都必须显式失败，不能当成无锁继续合成。
  */
 private suspend fun loadExistingUserLocks(
     bookUrl: String,
@@ -2492,9 +2492,15 @@ private suspend fun loadExistingUserLocks(
     canonicalParagraphs: List<CanonicalSpeechParagraph>,
     splitPolicy: ContentSplitPolicy,
 ): List<ChapterSpeechSegment> {
-    val gateway = runCatchingCancellable {
+    val gateway = try {
         GlobalContext.get().get<ChapterSpeechGateway>()
-    }.getOrNull() ?: return emptyList()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        throw NoStackTraceException(
+            "预缓存回退无法确认锁定朗读片段：book=$bookUrl chapter=$chapterIndex (${e.localizedMessage})",
+        )
+    }
     return try {
         gateway.getUserLockedSegmentsForChapter(bookUrl, chapterIndex)?.let { locks ->
             return locks.filter { it.userLocked }

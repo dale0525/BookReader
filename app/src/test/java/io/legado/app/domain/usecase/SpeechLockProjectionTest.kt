@@ -7,6 +7,7 @@ import io.legado.app.domain.gateway.BookKnowledgeGateway
 import io.legado.app.domain.gateway.ChapterSpeechGateway
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.ChapterSpeechAnalysis
+import io.legado.app.domain.model.readaloud.ChapterSpeechAnalysisResult
 import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
 import io.legado.app.domain.model.readaloud.ContentSplitPolicy
@@ -253,6 +254,67 @@ class SpeechLockProjectionTest {
             assertTrue(saved.zipWithNext().all { (a, b) ->
                 a.paragraphIndex != b.paragraphIndex || a.end <= b.start
             })
+        }
+
+    @Test
+    fun `resolve local speakers returns merged saved list when another entry locks during write`() =
+        runBlocking {
+            val repo = ChapterSpeechRepository(fixture.database.chapterSpeechDao)
+            val resolveParagraphs = listOf(CanonicalSpeechParagraph(0, "甲。乙。", 0))
+            val resolveHash = SpeechIdentity.chapterContentHash(resolveParagraphs)
+            val targetId = SpeechIdentity.analysisId(bookUrl, chapterIndex, resolveHash, "resolve-v1")
+            val targetAnalysis = analysis(targetId, "resolve-v1", contentHash = resolveHash)
+                .copy(characterRevision = "stale-revision")
+            val oldSegments = listOf(
+                segment(targetId, 0, 0, 2, 0, "甲。"),
+                segment(targetId, 0, 2, 4, 2, "乙。"),
+            )
+            val otherId = SpeechIdentity.analysisId(bookUrl, chapterIndex, resolveHash, "other-entry")
+            val newLock = segment(
+                otherId, 0, 0, 2, 0, "甲。",
+                roleType = SpeechRoleType.Character,
+                characterId = "c1", characterName = "甲",
+                userLocked = true,
+                updatedAt = 200L,
+            )
+            val racingGateway = object : ChapterSpeechGateway by repo {
+                override suspend fun saveAnalysisWithLockMerge(
+                    analysis: ChapterSpeechAnalysis,
+                    segments: List<ChapterSpeechSegment>,
+                ): List<ChapterSpeechSegment> {
+                    // 模拟解析写库期间另一入口写入新锁，保存事务需合并并返回新锁。
+                    repo.saveAnalysis(
+                        analysis(otherId, "other-entry", contentHash = resolveHash),
+                        listOf(newLock),
+                    )
+                    return repo.saveAnalysisWithLockMerge(analysis, segments)
+                }
+            }
+
+            val result = ResolveLocalSpeakersUseCase(
+                bookKnowledgeGateway = EmptyKnowledgeGateway(),
+                chapterSpeechGateway = racingGateway,
+            )(
+                analysisResult = ChapterSpeechAnalysisResult(
+                    analysis = targetAnalysis,
+                    segments = oldSegments,
+                    fromCache = false,
+                ),
+                paragraphs = resolveParagraphs,
+                now = 300L,
+                prefetchedProfiles = emptyList(),
+            )
+
+            val stored = repo.getSegments(targetId)
+            assertEquals(stored.map { it.id }, result.segments.map { it.id })
+            assertEquals(stored.map { it.text }, result.segments.map { it.text })
+            val locked = result.segments.single { it.userLocked }
+            assertEquals("甲。", locked.text)
+            assertEquals("c1", locked.characterId)
+            assertEquals("甲", locked.characterName)
+            assertEquals("甲。乙。", result.segments.joinToString("") { it.text })
+            assertTrue(result.segments.all { it.analysisId == targetId })
+            assertFalse(result.fromCache)
         }
 
     @Test
