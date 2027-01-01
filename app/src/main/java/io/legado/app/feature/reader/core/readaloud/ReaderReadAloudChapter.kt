@@ -25,7 +25,7 @@ data class ReaderReadAloudChapter(
     val pageParagraphs: List<ReaderReadAloudParagraph>,
     val chapterLength: Int,
     /** 生成 [paragraphs] 所用的划分方式，朗读服务据此保持段落与播放队列同粒度。 */
-    val contentSplitMode: ReadAloudContentSplitMode = ReadAloudContentSplitMode.Default,
+    val contentSplitMode: ReadAloudContentSplitMode = ReadAloudContentSplitMode.SmartMerge,
 ) {
     val pageCount: Int get() = pageStarts.size
 
@@ -93,7 +93,7 @@ data class ReaderReadAloudChapter(
             title: String,
             semanticContent: String,
             pageStarts: List<Int>,
-            contentSplitMode: ReadAloudContentSplitMode = ReadAloudContentSplitMode.Paragraph,
+            contentSplitMode: ReadAloudContentSplitMode = ReadAloudContentSplitMode.SmartMerge,
         ): ReaderReadAloudChapter {
             val normalizedStarts = pageStarts
                 .asSequence()
@@ -105,8 +105,7 @@ data class ReaderReadAloudChapter(
             val policy = ContentSplitPolicies.forMode(contentSplitMode)
             val units = ReadAloudContentSplitter.splitLines(semanticContent, policy)
             val paragraphs = units.map { it.toParagraph(isParagraphEnd = true) }
-            // 页边界用整段单元切分，保证 pageParagraphs 与 paragraphs 粒度一致：
-            // 按页朗读时「整页」划分应由调用方另外选择 Page 划分方式。
+            // 页边界在句级单元基础上切分，保证 pageParagraphs 与 paragraphs 粒度一致。
             val pageParagraphs = paragraphs.flatMap { paragraph ->
                 val cuts = normalizedStarts.filter {
                     it > paragraph.chapterPosition && it < paragraph.endPosition

@@ -2378,8 +2378,6 @@
     <string name="content_process_replace_action">替换</string>
     <string name="content_process_delete_action">删除</string>
     <string name="content_process_insert_action">插入</string>
-    <string name="ai_skills">Skills</string>
-    <string name="ai_new_skill">新建 Skill</string>
     <string name="ai_recent_chats">最近对话</string>
     <string name="ai_new_chat">新建对话</string>
     <string name="ai_replying">AI 正在回复…</string>
@@ -3138,17 +3136,11 @@
     <!-- 正则角色弹窗「变声器」那一栏的第一项：写回空串，朗读侧就不套任何预设 -->
     <!-- 列表摘要尾部：这条规则除了换音色还套了哪个变声器预设 -->
     <string name="multi_role_rule_summary">管理角色配音与 AI 配音配置</string>
+    <string name="read_aloud_content_split_smart_merge">智能合并</string>
+    <string name="read_aloud_content_split_sentence">逐句朗读</string>
+    <string name="read_aloud_content_split_smart_merge_summary">连续同说话人段落自动合并到约 250 字，减少停顿与合成次数</string>
+    <string name="read_aloud_content_split_sentence_summary">每句单独合成，不跨句合并</string>
     <string name="read_aloud_content_split_mode">内容划分方式</string>
-    <string name="read_aloud_content_split_default">默认</string>
-    <string name="read_aloud_content_split_default_summary">按整段划分，段内不产生停顿</string>
-    <string name="read_aloud_content_split_paragraph">整段</string>
-    <string name="read_aloud_content_split_paragraph_summary">一段正文作为一个朗读单元，段内不产生停顿</string>
-    <string name="read_aloud_content_split_page">整页</string>
-    <string name="read_aloud_content_split_page_summary">按页划分朗读单元，及时翻页（等同原来的按页朗读）</string>
-    <string name="read_aloud_content_split_symbols">按符号</string>
-    <string name="read_aloud_content_split_symbols_summary">在选中的标点后划分，每个标点处都会停顿</string>
-    <string name="read_aloud_content_split_selected_symbols">已选标点</string>
-    <string name="read_aloud_content_split_symbols_required">至少保留一个标点</string>
     <string name="symbol_period">句号 。</string>
     <string name="symbol_exclamation">叹号 ！</string>
     <string name="symbol_question">问号 ？</string>

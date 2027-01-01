@@ -23,12 +23,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
+import io.legado.app.domain.model.AiReasoningLevel
+import io.legado.app.domain.model.AiTaskType
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.SplicedColumnGroup
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.settingItem.ClickableSettingItem
+import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
 import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
 import io.legado.app.ui.widget.components.topbar.GlassTopAppBarDefaults
 import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
@@ -119,6 +122,42 @@ fun AiPromptConfigScreen(
                                 )
                             }
                         )
+                        if (item.taskType == AiTaskType.ANALYZE_SPEECH) {
+                            val reasoningLevels = listOf(
+                                AiReasoningLevel.OFF,
+                                AiReasoningLevel.LOW,
+                                AiReasoningLevel.MEDIUM,
+                                AiReasoningLevel.HIGH,
+                                AiReasoningLevel.XHIGH,
+                                AiReasoningLevel.MAX,
+                            )
+                            TinyDropdownSettingItem(
+                                title = stringResource(R.string.speech_analysis_reasoning_level),
+                                description = stringResource(R.string.speech_analysis_reasoning_level_summary),
+                                selectedValue = item.reasoningLevel
+                                    .takeIf { value -> reasoningLevels.any { it.storageValue == value } }
+                                    ?: AiReasoningLevel.OFF.storageValue,
+                                displayEntries = arrayOf(
+                                    stringResource(R.string.ai_thinking_off),
+                                    stringResource(R.string.ai_reasoning_level_low),
+                                    stringResource(R.string.ai_reasoning_level_medium),
+                                    stringResource(R.string.ai_reasoning_level_high),
+                                    stringResource(R.string.ai_reasoning_level_xhigh),
+                                    stringResource(R.string.ai_reasoning_level_max),
+                                ),
+                                entryValues = reasoningLevels
+                                    .map { it.storageValue }
+                                    .toTypedArray(),
+                                onValueChange = { value ->
+                                    onIntent(
+                                        AiPromptConfigIntent.SetReasoningLevel(
+                                            item.taskType,
+                                            value,
+                                        )
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }

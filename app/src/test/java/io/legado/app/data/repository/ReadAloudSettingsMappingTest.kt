@@ -1,7 +1,6 @@
 package io.legado.app.data.repository
 
 import io.legado.app.constant.PreferKey
-import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
@@ -79,13 +78,6 @@ class ReadAloudSettingsMappingTest {
     }
 
     @Test
-    fun `朗读分析推理级别默认关闭`() {
-        val settings = emptyMap<String, Any?>().toTestPreferences().toReadAloudSettings()
-
-        assertEquals(AiReasoningLevel.OFF.storageValue, settings.speechAnalysisReasoningLevel)
-    }
-
-    @Test
     fun `TTS 并发数默认 5`() {
         val settings = emptyMap<String, Any?>().toTestPreferences().toReadAloudSettings()
 
@@ -126,7 +118,6 @@ private fun readAloudMappingSamples(): List<ReadAloudSettings> {
         ttsTimer = 33,
         ttsSpeechRate = 44,
         speechAnalysisMode = "ai",
-        speechAnalysisReasoningLevel = "medium",
         defaultInterface = "player",
         contentSelectSpeakMode = 55,
         audioPreDownloadNum = 66,
@@ -145,8 +136,8 @@ private fun readAloudMappingSamples(): List<ReadAloudSettings> {
         base.copy(mediaButtonPerNext = true),
         base.copy(readAloudByPage = true),
         base.copy(
-            contentSplitMode = ReadAloudContentSplitMode.Symbols.storageValue,
-            contentSplitSymbols = setOf("，", "。"),
+            contentSplitMode = ReadAloudContentSplitMode.Sentence.storageValue,
+            contentSplitSymbols = emptySet(),
         ),
         base.copy(androidMediaControlEnabled = true),
         base.copy(systemMediaControlCompatibilityChange = false),
@@ -192,7 +183,6 @@ private fun ReadAloudSettings.expectedPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.ttsFollowSys to ttsFollowSys,
     PreferKey.ttsSpeechRate to ttsSpeechRate,
     PreferKey.speechAnalysisMode to speechAnalysisMode,
-    PreferKey.speechAnalysisReasoningLevel to speechAnalysisReasoningLevel,
     PreferKey.enableSpeechEmotion to enableSpeechEmotion,
     PreferKey.useMultiSpeaker to useMultiSpeaker,
     PreferKey.readAloudChapterTitle to readChapterTitle,

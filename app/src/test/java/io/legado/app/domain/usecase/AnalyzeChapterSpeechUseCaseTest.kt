@@ -5,6 +5,7 @@ import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.ChapterSpeechAnalysis
 import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
+import io.legado.app.domain.model.readaloud.ContentSplitPolicy
 import io.legado.app.domain.model.readaloud.SpeechAnalysisStatus
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
@@ -16,7 +17,7 @@ import org.junit.Test
 
 // 「默认」在 fork 口径里就是整段，段内不切角色；要检验规则切分与缓存复用得用真正会切的策略
 private val roleSplitPolicy =
-    ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Symbols, listOf("。"))
+    ContentSplitPolicies.forMode(ReadAloudContentSplitMode.SmartMerge)
 
 class AnalyzeChapterSpeechUseCaseTest {
 
@@ -66,7 +67,11 @@ class AnalyzeChapterSpeechUseCaseTest {
             "book",
             0,
             paragraphs,
-            policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Paragraph),
+            policy = ContentSplitPolicy(
+                mode = ReadAloudContentSplitMode.SmartMerge,
+                symbols = emptySet(),
+                allowRoleSplits = false,
+            ),
             now = 100,
         )
 

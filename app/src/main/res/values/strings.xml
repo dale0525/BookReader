@@ -2322,8 +2322,6 @@
     <string name="content_process_replace_action">Replace</string>
     <string name="content_process_delete_action">Delete</string>
     <string name="content_process_insert_action">Insert</string>
-    <string name="ai_skills">Skills</string>
-    <string name="ai_new_skill">New Skill</string>
     <string name="ai_recent_chats">Recent Chats</string>
     <string name="ai_new_chat">New Chat</string>
     <string name="ai_replying">AI is replying…</string>
@@ -3143,17 +3141,11 @@
     <!-- 正则角色弹窗「变声器」那一栏的第一项：写回空串，朗读侧就不套任何预设 -->
     <!-- 列表摘要尾部：这条规则除了换音色还套了哪个变声器预设 -->
     <string name="multi_role_rule_summary">Manage role casting and AI voice configuration</string>
+    <string name="read_aloud_content_split_smart_merge">Smart merge</string>
+    <string name="read_aloud_content_split_sentence">Sentence by sentence</string>
+    <string name="read_aloud_content_split_smart_merge_summary">Merges consecutive passages from the same speaker to about 250 characters per synthesis unit</string>
+    <string name="read_aloud_content_split_sentence_summary">Reads one sentence at a time without merging</string>
     <string name="read_aloud_content_split_mode">Content split</string>
-    <string name="read_aloud_content_split_default">Default</string>
-    <string name="read_aloud_content_split_default_summary">Splits by paragraph, no pause inside a paragraph</string>
-    <string name="read_aloud_content_split_paragraph">Whole paragraph</string>
-    <string name="read_aloud_content_split_paragraph_summary">Read one paragraph as a single unit, with no pause inside it</string>
-    <string name="read_aloud_content_split_page">Whole page</string>
-    <string name="read_aloud_content_split_page_summary">Split by page and turn pages in time (same as the old speak-by-pages option)</string>
-    <string name="read_aloud_content_split_symbols">By punctuation</string>
-    <string name="read_aloud_content_split_symbols_summary">Split after the selected punctuation marks; every one of them adds a pause</string>
-    <string name="read_aloud_content_split_selected_symbols">Selected</string>
-    <string name="read_aloud_content_split_symbols_required">Keep at least one punctuation mark</string>
     <string name="symbol_period">Full stop 。</string>
     <string name="symbol_exclamation">Exclamation ！</string>
     <string name="symbol_question">Question ？</string>

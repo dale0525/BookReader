@@ -980,6 +980,7 @@ private class FakeAiProfileGateway(
         promptTemplate: String,
         temperature: Float,
         maxOutputTokens: Int,
+        reasoningLevel: AiReasoningLevel?,
     ): AiTaskPresetConfig = preset!!
 
     override suspend fun deleteProvider(providerId: String) = Unit

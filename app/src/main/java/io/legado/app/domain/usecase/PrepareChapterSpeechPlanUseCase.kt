@@ -32,7 +32,7 @@ class PrepareChapterSpeechPlanUseCase(
         paragraphs: List<CanonicalSpeechParagraph>,
         preferredDefaultVoiceId: String? = null,
         analysisMode: SpeechAnalysisMode = SpeechAnalysisMode.Rule,
-        analysisReasoningLevel: AiReasoningLevel = AiReasoningLevel.OFF,
+        analysisReasoningLevel: AiReasoningLevel? = null,
         useMultiSpeaker: Boolean = true,
         policy: ContentSplitPolicy,
         /** 情绪语气演绎开关；关闭时只在计划产出边界投影为中性，不污染缓存。 */
@@ -141,7 +141,7 @@ class PrepareChapterSpeechPlanUseCase(
         chapterIndex: Int,
         paragraphs: List<CanonicalSpeechParagraph>,
         analysisMode: SpeechAnalysisMode = SpeechAnalysisMode.Rule,
-        analysisReasoningLevel: AiReasoningLevel = AiReasoningLevel.OFF,
+        analysisReasoningLevel: AiReasoningLevel? = null,
         policy: ContentSplitPolicy,
         enableSpeechEmotion: Boolean = true,
     ) {

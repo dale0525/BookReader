@@ -111,24 +111,22 @@ object BookCastStore {
                 .any { it.id != characterId && it.poolLabel == pool }
             if (clash) return false
         }
-        val updated = CastVoicePicker.ensureVoice(
-            character.copy(
-                name = trimmed,
-                poolLabel = pool,
-                voiceId = voiceId,
-                voiceEffect = "",
-                updatedAt = System.currentTimeMillis(),
-            ),
+        val candidate = character.copy(
+            name = trimmed,
+            poolLabel = pool,
+            voiceId = voiceId,
+            voiceEffect = "",
+            updatedAt = System.currentTimeMillis(),
         )
+        // 先写权威绑定并锁定用户新选的音色，再走 ensureVoice；否则 ensureVoice 会先读到
+        // 旧锁定绑定，把 cast 镜像还原成旧音色，最后 bindUserVoice 又把旧音色锁死。
+        CastVoicePicker.bindUserVoice(candidate)
+        val updated = CastVoicePicker.ensureVoice(candidate)
         appDb.castCharacterDao.update(updated)
         CastProfileMirror.ensure(updated)
         appDb.chapterRoleAssignmentDao.updateForCharacter(
             bookUrl, updated.id, updated.name, updated.poolLabel, updated.updatedAt,
         )
-        // 这里挑的音色与正文胶囊挑的是同一件事：写进绑定（配音页显示它、发音链路读它），
-        // 并按「手动锁定」处理，否则自动选音会把它改掉。不带条件判断——两边本来就已经
-        // 不一致时（老数据、胶囊写过一半），用户再存一次就该把绑定拉回当前这一份。
-        CastVoicePicker.bindUserVoice(updated)
         // 池是 AI 下一趟填人的依据，只写角色行会让本书记忆停留在旧池；
         // 名字同理：记忆按主名认人，不带着旧名去改那一行，下一趟 AI 就照旧名再建一个角色。
         CastMemoryMirror.syncCharacterRow(
@@ -162,10 +160,13 @@ object BookCastStore {
             voiceId = voiceId,
         )
         if (appDb.castCharacterDao.insertIgnore(character) <= 0L) return false
+        // 新建时就挑了音色的先锁定绑定，避免 ensureVoice 按同名档案的旧绑定覆盖用户选择。
+        if (voiceId.isNotBlank()) CastVoicePicker.bindUserVoice(character)
         val withVoice = CastVoicePicker.ensureVoice(character)
+        if (withVoice != character) appDb.castCharacterDao.update(withVoice)
         CastProfileMirror.ensure(withVoice)
         // 新建时就挑了音色的，绑定要一起写，否则这个音色既听不到也在配音页显示不出来
-        CastVoicePicker.bindUserVoice(withVoice)
+        if (voiceId.isBlank()) CastVoicePicker.bindUserVoice(withVoice)
         return true
     }
     /**

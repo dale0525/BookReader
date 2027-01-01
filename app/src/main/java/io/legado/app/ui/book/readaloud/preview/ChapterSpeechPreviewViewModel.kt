@@ -593,8 +593,8 @@ class ChapterSpeechPreviewViewModel(
             useMultiSpeaker = settings.useMultiSpeaker,
         )
         val policy = ContentSplitPolicies.forMode(splitMode, settings.contentSplitSymbols)
-        val splitByPage = splitMode == ReadAloudContentSplitMode.Page
-        val pageStarts = if (splitByPage) resolvePageStarts(chapter.index) else listOf(0)
+        val splitByPage = false
+        val pageStarts = listOf(0)
         val chapterReadAloud = ReaderReadAloudChapter.create(
             chapterIndex = chapter.index,
             title = displayTitle,
@@ -639,10 +639,6 @@ class ChapterSpeechPreviewViewModel(
             chapterIndex = chapterIndex,
             paragraphs = loaded.paragraphs,
             analysisMode = mode,
-            analysisReasoningLevel = AiReasoningLevel.fromStorage(
-                loaded.settings.speechAnalysisReasoningLevel,
-                AiReasoningLevel.OFF,
-            ),
             useMultiSpeaker = loaded.settings.useMultiSpeaker,
             policy = loaded.policy,
             enableSpeechEmotion = loaded.settings.enableSpeechEmotion,

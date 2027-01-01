@@ -449,6 +449,7 @@ class GenerateBookshelfAutoGroupPlanUseCaseTest {
             promptTemplate: String,
             temperature: Float,
             maxOutputTokens: Int,
+            reasoningLevel: AiReasoningLevel?,
         ): AiTaskPresetConfig = error("unused")
         override suspend fun deleteProvider(providerId: String) = Unit
         override suspend fun deleteModel(modelId: String) = Unit

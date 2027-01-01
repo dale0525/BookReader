@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.legado.app.R
 import io.legado.app.domain.gateway.AiProfileGateway
+import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.AiTaskType
 import io.legado.app.domain.model.AiGenerationConstants
 import io.legado.app.utils.toastOnUi
@@ -82,12 +83,21 @@ class AiPromptConfigViewModel(
                 val config =
                     runCatching { aiProfileGateway.getTaskPreset(meta.taskType) }.getOrNull()
                 val defaultPrompt = resolveDefaultPrompt(meta)
+                val reasoningLevel = if (meta.taskType == AiTaskType.ANALYZE_SPEECH) {
+                    (config?.params?.reasoningLevel
+                        ?.takeUnless { it == AiReasoningLevel.AUTO }
+                        ?: AiReasoningLevel.OFF).storageValue
+                } else {
+                    config?.params?.reasoningLevel?.storageValue
+                        ?: AiReasoningLevel.AUTO.storageValue
+                }
                 AiPromptTaskItem(
                     taskType = meta.taskType,
                     nameResId = meta.nameResId,
                     descResId = meta.descResId,
                     defaultPrompt = defaultPrompt,
-                    currentPrompt = config?.promptTemplate ?: defaultPrompt
+                    currentPrompt = config?.promptTemplate?.takeIf { it.isNotBlank() } ?: defaultPrompt,
+                    reasoningLevel = reasoningLevel
                 )
             }
             _uiState.update {
@@ -123,12 +133,24 @@ class AiPromptConfigViewModel(
 
             is AiPromptConfigIntent.SavePrompt -> savePrompt(intent.taskType, intent.prompt)
             is AiPromptConfigIntent.ResetPrompt -> resetPrompt(intent.taskType)
+            is AiPromptConfigIntent.SetReasoningLevel ->
+                saveReasoningLevel(intent.taskType, intent.value)
             is AiPromptConfigIntent.OpenRestoreAllDialog -> {
                 _uiState.update { it.copy(activeDialog = AiPromptConfigDialog.RestoreAllConfirm) }
             }
 
             is AiPromptConfigIntent.RestoreAllDefaults -> restoreAllDefaults()
         }
+    }
+
+    private fun taskReasoningLevel(taskType: String, existingConfig: io.legado.app.domain.model.AiTaskPresetConfig?): AiReasoningLevel? {
+        if (taskType != AiTaskType.ANALYZE_SPEECH) return existingConfig?.params?.reasoningLevel
+        val itemLevel = _uiState.value.items.firstOrNull { it.taskType == taskType }
+            ?.reasoningLevel
+            ?.let { AiReasoningLevel.fromStorage(it, AiReasoningLevel.OFF) }
+        return itemLevel ?: existingConfig?.params?.reasoningLevel
+            ?.takeUnless { it == AiReasoningLevel.AUTO }
+            ?: AiReasoningLevel.OFF
     }
 
     private fun savePrompt(taskType: String, prompt: String) {
@@ -140,7 +162,8 @@ class AiPromptConfigViewModel(
                     promptTemplate = prompt,
                     temperature = existingConfig?.params?.temperature
                         ?: AiGenerationConstants.DEFAULT_TEMPERATURE,
-                    maxOutputTokens = existingConfig?.params?.maxOutputTokens ?: 0
+                    maxOutputTokens = existingConfig?.params?.maxOutputTokens ?: 0,
+                    reasoningLevel = taskReasoningLevel(taskType, existingConfig)
                 )
                 _uiState.update { current ->
                     current.copy(
@@ -162,6 +185,44 @@ class AiPromptConfigViewModel(
         }
     }
 
+    private fun saveReasoningLevel(taskType: String, value: String) {
+        if (taskType != AiTaskType.ANALYZE_SPEECH) return
+        val level = AiReasoningLevel.fromStorage(value, AiReasoningLevel.OFF)
+            .takeUnless { it == AiReasoningLevel.AUTO }
+            ?: AiReasoningLevel.OFF
+        viewModelScope.launch {
+            runCatching {
+                val existingConfig = aiProfileGateway.getTaskPreset(taskType)
+                aiProfileGateway.saveTaskPreset(
+                    taskType = taskType,
+                    // 只改推理档位，不把界面上的默认提示词写进预设。
+                    promptTemplate = existingConfig?.promptTemplate.orEmpty(),
+                    temperature = existingConfig?.params?.temperature
+                        ?: AiGenerationConstants.DEFAULT_TEMPERATURE,
+                    maxOutputTokens = existingConfig?.params?.maxOutputTokens ?: 0,
+                    reasoningLevel = level
+                )
+                _uiState.update { current ->
+                    current.copy(
+                        items = current.items.map {
+                            if (it.taskType == taskType) {
+                                it.copy(reasoningLevel = level.storageValue)
+                            } else {
+                                it
+                            }
+                        }.toImmutableList()
+                    )
+                }
+            }.onFailure { error ->
+                _effects.tryEmit(
+                    AiPromptConfigEffect.ShowMessage(
+                        error.message ?: appCtx.getString(R.string.ai_config_save_failed)
+                    )
+                )
+            }
+        }
+    }
+
     private fun resetPrompt(taskType: String) {
         val meta = taskPromptMetas.find { it.taskType == taskType } ?: return
         val defaultPrompt = resolveDefaultPrompt(meta)
@@ -173,7 +234,8 @@ class AiPromptConfigViewModel(
                     promptTemplate = defaultPrompt,
                     temperature = existingConfig?.params?.temperature
                         ?: AiGenerationConstants.DEFAULT_TEMPERATURE,
-                    maxOutputTokens = existingConfig?.params?.maxOutputTokens ?: 0
+                    maxOutputTokens = existingConfig?.params?.maxOutputTokens ?: 0,
+                    reasoningLevel = taskReasoningLevel(taskType, existingConfig)
                 )
                 _uiState.update { current ->
                     current.copy(
@@ -206,7 +268,12 @@ class AiPromptConfigViewModel(
                         promptTemplate = defaultPrompt,
                         temperature = existingConfig?.params?.temperature
                             ?: AiGenerationConstants.DEFAULT_TEMPERATURE,
-                        maxOutputTokens = existingConfig?.params?.maxOutputTokens ?: 0
+                        maxOutputTokens = existingConfig?.params?.maxOutputTokens ?: 0,
+                        reasoningLevel = if (meta.taskType == AiTaskType.ANALYZE_SPEECH) {
+                            AiReasoningLevel.OFF
+                        } else {
+                            existingConfig?.params?.reasoningLevel
+                        }
                     )
                 }.onFailure {
                     allSuccess = false
@@ -221,7 +288,12 @@ class AiPromptConfigViewModel(
                             nameResId = meta.nameResId,
                             descResId = meta.descResId,
                             defaultPrompt = defaultPrompt,
-                            currentPrompt = defaultPrompt
+                            currentPrompt = defaultPrompt,
+                            reasoningLevel = if (meta.taskType == AiTaskType.ANALYZE_SPEECH) {
+                                AiReasoningLevel.OFF.storageValue
+                            } else {
+                                AiReasoningLevel.AUTO.storageValue
+                            }
                         )
                     }.toImmutableList(),
                     activeDialog = null

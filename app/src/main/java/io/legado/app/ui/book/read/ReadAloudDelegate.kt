@@ -6,7 +6,6 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.repository.ReadAloudSettingsRepository
 import io.legado.app.data.repository.ReadSettingsRepository
 import io.legado.app.domain.gateway.AiProfileGateway
-import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.AiTaskType
 import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.readaloud.ReadAloudContentSplitSetting
@@ -123,12 +122,11 @@ class ReadAloudDelegate(
                         readAloudTimerMode = prefs.timerMode,
                         readAloudTimerChapters = prefs.timerChapters,
                         speechAnalysisMode = prefs.speechAnalysisMode,
-                        speechAnalysisReasoningLevel = prefs.speechAnalysisReasoningLevel,
                         useMultiSpeaker = prefs.useMultiSpeaker,
                         enableSpeechEmotion = prefs.enableSpeechEmotion,
                         readChapterTitle = prefs.readChapterTitle,
                         defaultReadAloudInterface = prefs.defaultInterface,
-                        preDownloadNum = host.preDownloadNum,
+                        preDownloadNum = prefs.audioPreDownloadNum,
                         preSynthesisConcurrency = prefs.ttsConcurrency,
                         audioCacheCleanTime = prefs.audioCacheCleanTime,
                         readAloudParagraphInterval = prefs.ttsParagraphInterval,
@@ -274,7 +272,7 @@ class ReadAloudDelegate(
     fun openPreDownloadNumPicker() {
         host.updateState {
             it.copy(
-                preDownloadNum = host.preDownloadNum,
+                preDownloadNum = readAloudSettingsRepository.currentSettings.audioPreDownloadNum,
             ).withSheet(ReadBookSheet.PreDownloadConfig)
         }
     }
@@ -306,11 +304,15 @@ class ReadAloudDelegate(
     }
 
     fun applyPreDownloadNum(value: Int) {
+        val clamped = value.coerceIn(
+            ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
+            ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
+        )
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            readSettingsRepository.setPreDownloadNum(value)
+            readAloudSettingsRepository.setAudioPreDownloadNum(clamped)
         }
         host.updateState {
-            it.copy(preDownloadNum = value).withSheet(ReadBookSheet.ReadAloudConfig)
+            it.copy(preDownloadNum = clamped).withSheet(ReadBookSheet.ReadAloudConfig)
         }
     }
 
@@ -524,16 +526,6 @@ class ReadAloudDelegate(
             readAloudSettingsRepository.update { it.copy(speechAnalysisMode = value) }
             host.updateState { it.copy(speechAnalysisMode = value) }
         }
-    }
-
-    /**
-     * 朗读分析的推理级别。关闭思考模式是 AI 朗读分析的默认值：默认思考的模型（智谱 GLM 等）
-     * 只把内容放在 reasoning_content 里，分析会直接失败。
-     */
-    fun setSpeechAnalysisReasoningLevel(value: String) {
-        val level = AiReasoningLevel.fromStorage(value, AiReasoningLevel.OFF)
-        updateSettings { it.copy(speechAnalysisReasoningLevel = level.storageValue) }
-        host.updateState { it.copy(speechAnalysisReasoningLevel = level.storageValue) }
     }
 
     /**

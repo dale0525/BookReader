@@ -620,6 +620,7 @@ private class CastFakeAiProfileGateway(
         promptTemplate: String,
         temperature: Float,
         maxOutputTokens: Int,
+        reasoningLevel: AiReasoningLevel?,
     ): AiTaskPresetConfig = error("unused")
 
     override suspend fun deleteProvider(providerId: String) = Unit

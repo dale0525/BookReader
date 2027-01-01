@@ -37,12 +37,9 @@ data class ContentSplitPolicy(
     companion object {
         /**
          * 不指定划分方式时的默认策略：按句末标点划分并允许段内角色切分。
-         *
-         * 这是「默认」划分方式的原语义，供不经过设置读取的调用方（单测、脚本）沿用；
-         * 整段/整页划分必须由调用方显式传入对应策略，否则会退化成句级切分。
          */
         val SentenceLevel = ContentSplitPolicy(
-            mode = ReadAloudContentSplitMode.Default,
+            mode = ReadAloudContentSplitMode.SmartMerge,
             symbols = ReadAloudSplitSymbol.sentenceEnds,
             allowRoleSplits = true,
         )
@@ -50,75 +47,46 @@ data class ContentSplitPolicy(
 }
 
 /**
- * 把使用者选择的划分方式与标点集合解析成实际切分策略。
+ * 把使用者选择的划分方式解析成实际切分策略。
  *
- * [ReadAloudContentSplitMode.Default] 的语义是多角色朗读开启时按句末标点切分，
- * 关闭时按整段切分，因此调用方应先用 [resolve] 把「默认」定下来再取策略。
+ * R2 起只有 SmartMerge / Sentence 两档：两档都按句末标点做句级切分并允许段内角色切分，
+ * 区别只在播放队列/合成计划层是否合并同说话人片段，因此不再随多角色开关改变切分粒度。
  */
 object ContentSplitPolicies {
 
-    /** 整段划分：段落即单元，段内不再切分。 */
-    val Paragraph = forMode(ReadAloudContentSplitMode.Paragraph)
-
-    /**
-     * 把「默认」按多角色朗读开关定成具体划分方式。
-     *
-     * 建章节（`ReaderReadAloudChapter.create`）与取播放单元（`paragraphs(policy)`）必须用
-     * 同一个结果：只在一侧解析会让章节切分与播放单元粒度不一致。
-     */
+    /** 兼容旧调用方：不再按多角色开关切换划分方式。 */
     fun resolve(
         mode: ReadAloudContentSplitMode,
-        useMultiSpeaker: Boolean,
-    ): ReadAloudContentSplitMode =
-        if (mode == ReadAloudContentSplitMode.Default && !useMultiSpeaker) {
-            ReadAloudContentSplitMode.Paragraph
-        } else {
-            mode
-        }
+        @Suppress("UNUSED_PARAMETER") useMultiSpeaker: Boolean,
+    ): ReadAloudContentSplitMode = mode
 
     fun forMode(
         mode: ReadAloudContentSplitMode,
-        storedSymbols: Collection<String> = emptySet(),
-    ): ContentSplitPolicy = when (mode) {
-        ReadAloudContentSplitMode.Default -> ContentSplitPolicy(
-            mode = mode,
-            symbols = ReadAloudSplitSymbol.sentenceEnds,
-            allowRoleSplits = true,
-        )
-
-        ReadAloudContentSplitMode.Symbols -> ContentSplitPolicy(
-            mode = mode,
-            symbols = ReadAloudSplitSymbol.resolveSymbols(storedSymbols),
-            allowRoleSplits = true,
-        )
-
-        ReadAloudContentSplitMode.Paragraph,
-        ReadAloudContentSplitMode.Page,
-            -> ContentSplitPolicy(mode = mode, symbols = emptySet(), allowRoleSplits = false)
-    }
+        @Suppress("UNUSED_PARAMETER") storedSymbols: Collection<String> = emptySet(),
+    ): ContentSplitPolicy = ContentSplitPolicy(
+        mode = mode,
+        symbols = ReadAloudSplitSymbol.sentenceEnds,
+        allowRoleSplits = true,
+    )
 }
 
 /**
- * 「内容划分方式」设置值与其配套标点集合的编解码。
+ * 「内容划分方式」设置值的编解码。
  *
- * 两者同属一个设置项：划分方式决定是否展示标点多选，标点集合只对「按符号」有意义。
- * 由于 UI 只经单一意图通道回传，这里用 `方式|标点` 的紧凑编码把两者一起带上，
- * 避免为一个下拉框再增加一套意图。
+ * 旧版本曾用 `方式|标点` 编码；R2 删除标点多选后仍兼容解码旧编码，只保留映射后的两档模式。
  */
 object ReadAloudContentSplitSetting {
 
     private const val SEPARATOR = '|'
 
-    fun encode(mode: ReadAloudContentSplitMode, symbols: Collection<Char>): String =
-        mode.storageValue +
-                SEPARATOR +
-                symbols.sorted().joinToString("")
+    fun encode(
+        mode: ReadAloudContentSplitMode,
+        @Suppress("UNUSED_PARAMETER") symbols: Collection<Char> = emptyList(),
+    ): String = mode.storageValue
 
     fun decode(value: String): Pair<ReadAloudContentSplitMode, Set<Char>> {
         val modePart = value.substringBefore(SEPARATOR)
-        val symbolPart = value.substringAfter(SEPARATOR, "")
-        return ReadAloudContentSplitMode.fromStorage(modePart) to
-                symbolPart.toCharArray().toSet()
+        return ReadAloudContentSplitMode.fromStorage(modePart) to emptySet()
     }
 }
 
@@ -167,8 +135,7 @@ enum class ReadAloudSplitSymbol(val symbol: Char, val labelKey: String) {
 /**
  * 按 [policy] 把章节语义文本切成朗读划分单元。
  *
- * 「按符号」与「默认」把选中的标点切在单元末尾（标点本身保留在单元里，不丢字）；
- * 「整段/整页」由调用方提供已经切好的行段落，这里只负责透明返回。
+ * 把句末标点切在单元末尾（标点本身保留在单元里，不丢字）。
  */
 object ReadAloudContentSplitter {
 
@@ -177,9 +144,7 @@ object ReadAloudContentSplitter {
         policy: ContentSplitPolicy,
     ): List<ReadAloudSplitUnit> = splitParagraphs(lineParagraphs(semanticContent), policy)
 
-    private fun ContentSplitPolicy.splitsAtSymbols(): Boolean =
-        this.symbols.isNotEmpty() &&
-                (mode == ReadAloudContentSplitMode.Symbols || mode == ReadAloudContentSplitMode.Default)
+    private fun ContentSplitPolicy.splitsAtSymbols(): Boolean = this.symbols.isNotEmpty()
 
     fun splitParagraphs(
         paragraphs: List<ReadAloudSplitUnit>,

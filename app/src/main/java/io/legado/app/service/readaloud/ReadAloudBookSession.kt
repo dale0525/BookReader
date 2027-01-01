@@ -312,7 +312,7 @@ class ReadAloudBookSession : KoinComponent {
         book: Book,
         currentChapterIndex: Int,
         analysisMode: SpeechAnalysisMode,
-        reasoningLevel: AiReasoningLevel,
+        reasoningLevel: AiReasoningLevel?,
         policy: ContentSplitPolicy,
         enableSpeechEmotion: Boolean,
         expectedGeneration: Long? = null,
@@ -327,7 +327,7 @@ class ReadAloudBookSession : KoinComponent {
         val nextIndex = currentChapterIndex + 1
         val key = listOf(
             book.bookUrl, nextIndex, analysisMode.storageValue,
-            reasoningLevel.name, policy.identifier, enableSpeechEmotion, generation,
+            reasoningLevel?.name ?: "preset", policy.identifier, enableSpeechEmotion, generation,
         ).joinToString(":")
         synchronized(this) {
             if (!isExpectationLive(expectedGeneration, bookUrl ?: book.bookUrl, currentChapterIndex)) return
@@ -361,7 +361,7 @@ class ReadAloudBookSession : KoinComponent {
         request: Snapshot,
         nextIndex: Int,
         analysisMode: SpeechAnalysisMode,
-        reasoningLevel: AiReasoningLevel,
+        reasoningLevel: AiReasoningLevel?,
         policy: ContentSplitPolicy,
         enableSpeechEmotion: Boolean,
         generation: Long,
@@ -386,7 +386,7 @@ class ReadAloudBookSession : KoinComponent {
             contentSplitMode = splitMode,
         )
         val paragraphs: List<CanonicalSpeechParagraph> = chapterReadAloud.canonicalSpeechParagraphs(
-            splitByPage = splitMode == ReadAloudContentSplitMode.Page,
+            splitByPage = false,
             policy = policy,
         )
         if (paragraphs.isEmpty()) return

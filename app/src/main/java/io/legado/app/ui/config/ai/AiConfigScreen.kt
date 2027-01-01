@@ -140,14 +140,6 @@ fun AiConfigScreen(
                 }
             }
 
-            item {
-                SplicedColumnGroup(title = stringResource(R.string.ai_skills)) {
-                    ClickableSettingItem(
-                        title = stringResource(R.string.ai_new_skill),
-                        onClick = {}
-                    )
-                }
-            }
         }
     }
 

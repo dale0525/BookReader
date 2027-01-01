@@ -13,7 +13,9 @@ data class AiPromptTaskItem(
     val nameResId: Int,
     val descResId: Int,
     val defaultPrompt: String,
-    val currentPrompt: String
+    val currentPrompt: String,
+    /** ANALYZE_SPEECH 的任务级推理档位（storageValue）；其他任务默认 AUTO。 */
+    val reasoningLevel: String = "auto"
 )
 
 @Stable
@@ -37,6 +39,7 @@ sealed interface AiPromptConfigIntent {
     data object CloseDialog : AiPromptConfigIntent
     data class SavePrompt(val taskType: String, val prompt: String) : AiPromptConfigIntent
     data class ResetPrompt(val taskType: String) : AiPromptConfigIntent
+    data class SetReasoningLevel(val taskType: String, val value: String) : AiPromptConfigIntent
     data object OpenRestoreAllDialog : AiPromptConfigIntent
     data object RestoreAllDefaults : AiPromptConfigIntent
 }

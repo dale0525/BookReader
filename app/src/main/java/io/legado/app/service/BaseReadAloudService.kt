@@ -52,6 +52,7 @@ import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCue
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCursor
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackInfo
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackQueue
+import io.legado.app.domain.model.readaloud.mergeSmartSpeechUnits
 import io.legado.app.domain.model.readaloud.ReadAloudProgress
 import io.legado.app.domain.model.readaloud.RoutedSpeechVoice
 import io.legado.app.domain.model.readaloud.ReadAloudSessionStatus
@@ -631,8 +632,7 @@ abstract class BaseReadAloudService : BaseService(),
             )
             val pageIndex = start.pageIndex
             val startPos = start.offsetInPage
-            val preparedReadAloudByPage =
-                contentSplitMode == ReadAloudContentSplitMode.Page
+            val preparedReadAloudByPage = false
             var preparedReadAloudNumber = preparedChapter.pageStart(pageIndex) + startPos
             val startsAtChapterBeginning = preparedReadAloudNumber == 0
             // 不发声的段（空白/纯符号）不进朗读单元集合：游标落在这种段上时高亮停住不动，
@@ -809,14 +809,10 @@ abstract class BaseReadAloudService : BaseService(),
         // 老用户一次性无损回填：常规构建计划路径也触发（幂等、不覆盖 locked=true）
         runCatching { LegacyVoiceBindingBackfill.backfill(bookUrl) }
         val multiSpeakerOn = ReadConfig.useMultiSpeaker
-        // 「多角色朗读」是唯一的发声开关：关掉就没有任何计划，整章回到用户在朗读设置里
-        // 选的默认引擎。
-        if (!multiSpeakerOn) return emptyList()
+        // 关闭多角色时仍生成统一旁白计划：整章走默认引擎，并在 SmartMerge 下按 ~250 字合并。
         val aiMode = SpeechAnalysisMode.fromStorage(ReadConfig.speechAnalysisMode)
-        val reasoningLevel = AiReasoningLevel.fromStorage(
-            ReadConfig.speechAnalysisReasoningLevel,
-            AiReasoningLevel.OFF,
-        )
+        // R2: ANALYZE_SPEECH 推理档位由 AI 任务预设（AiProfileRepository）决定，不再读朗读设置。
+        val reasoningLevel: AiReasoningLevel? = null
         val prepareSpeechPlan: PrepareChapterSpeechPlanUseCase =
             get(PrepareChapterSpeechPlanUseCase::class.java)
         val enableSpeechEmotion = readAloudSettingsGateway.currentSettings.enableSpeechEmotion
@@ -892,7 +888,11 @@ abstract class BaseReadAloudService : BaseService(),
                 )
             }
         }
-        return ruleOverlay
+        return if (splitPolicy.mode == ReadAloudContentSplitMode.SmartMerge) {
+            mergeSmartSpeechUnits(ruleOverlay)
+        } else {
+            ruleOverlay
+        }
     }
 
     /** 覆盖层要读分配表、角色库、声音池，任何一次查询出错都不能把整章的朗读准备带走。 */
@@ -931,7 +931,7 @@ abstract class BaseReadAloudService : BaseService(),
         paragraphs: List<CanonicalSpeechParagraph>,
         splitPolicy: ContentSplitPolicy,
         requestedMode: SpeechAnalysisMode,
-        reasoningLevel: AiReasoningLevel,
+        reasoningLevel: AiReasoningLevel?,
         useMultiSpeaker: Boolean,
         sessionGeneration: Long,
     ) {
@@ -970,11 +970,16 @@ abstract class BaseReadAloudService : BaseService(),
                 )
             }
             result.onSuccess { rawPlan ->
-                val refinedPlan = overlayPlan(
+                val overlayRefined = overlayPlan(
                     bookUrl, chapterIndex, paragraphs, rawPlan,
                     isLivePlayback = true,
                     sessionGeneration = sessionGeneration,
                 )
+                val refinedPlan = if (splitPolicy.mode == ReadAloudContentSplitMode.SmartMerge) {
+                    mergeSmartSpeechUnits(overlayRefined)
+                } else {
+                    overlayRefined
+                }
                 withContext(Main) {
                     val liveStill = isRefineStillLive(
                         bookUrl, chapterIndex, sessionGeneration, planGeneration,
@@ -1141,13 +1146,16 @@ abstract class BaseReadAloudService : BaseService(),
                 (cueIndex + queuedCueLookahead())
                     .coerceAtMost(playbackQueue.cues.lastIndex)
             }
-            (0..lastQueuedIndex).mapNotNull { index ->
-                speechPlan.getOrNull(index - titleCount)?.segment?.id
+            (0..lastQueuedIndex).flatMap { index ->
+                val item = speechPlan.getOrNull(index - titleCount)
+                item?.sourceSegmentIds?.ifEmpty { listOf(item.segment.id) }.orEmpty()
             }.toSet()
         } else {
             speechPlan.asSequence()
                 .filter { it.segment.chapterPosition <= readAloudNumber }
-                .mapNotNull { it.segment.id }
+                .flatMap { item ->
+                    item.sourceSegmentIds.ifEmpty { listOf(item.segment.id) }.asSequence()
+                }
                 .toSet()
         }
     }
@@ -2741,7 +2749,7 @@ private data class LiveAiRefineRequest(
     val chapterIndex: Int,
     val paragraphs: List<CanonicalSpeechParagraph>,
     val splitPolicy: ContentSplitPolicy,
-    val reasoningLevel: AiReasoningLevel,
+    val reasoningLevel: AiReasoningLevel?,
     val useMultiSpeaker: Boolean,
     val sessionGeneration: Long,
 )
@@ -2772,8 +2780,10 @@ internal fun mergeRefinedPlaybackTail(
             .coerceIn(0, bodyCues.lastIndex)
     }
     // 引擎已真实入队的段可能超出固定预取窗口：保护边界取二者并集，绝不丢掉先前已入队段
-    val enqueuedEnd = existingPlan.indices.lastOrNull {
-        existingPlan[it].segment.id in protectedSegmentIds
+    val enqueuedEnd = existingPlan.indices.lastOrNull { index ->
+        val item = existingPlan[index]
+        item.segment.id in protectedSegmentIds ||
+            item.sourceSegmentIds.any { it in protectedSegmentIds }
     } ?: -1
     val protectedEnd = maxOf(windowEnd, enqueuedEnd).coerceIn(0, bodyCues.lastIndex)
     val prefixEndPosition = bodyCues[protectedEnd].chapterEnd
@@ -2797,19 +2807,21 @@ internal fun mergeRefinedPlaybackTail(
                     } else {
                         val newStart = segment.start + offset
                         val newEnd = newStart + remaining.length
+                        val newId = SpeechIdentity.segmentId(
+                            analysisId = segment.analysisId,
+                            paragraphIndex = segment.paragraphIndex,
+                            start = newStart,
+                            end = newEnd,
+                        )
                         item.copy(
                             segment = segment.copy(
-                                id = SpeechIdentity.segmentId(
-                                    analysisId = segment.analysisId,
-                                    paragraphIndex = segment.paragraphIndex,
-                                    start = newStart,
-                                    end = newEnd,
-                                ),
+                                id = newId,
                                 start = newStart,
                                 end = newEnd,
                                 chapterPosition = prefixEndPosition,
                                 text = remaining,
                             ),
+                            sourceSegmentIds = listOf(newId),
                         )
                     }
                 }

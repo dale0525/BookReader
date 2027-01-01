@@ -48,6 +48,7 @@ class RefineSpeechWithAiUseCase(
             .sortedBy(BookCharacterProfile::id)
             .joinToString("|") { "${it.id}:${it.updatedAt}" }
         val promptHash = MD5Utils.md5Encode(systemPrompt(preset, mode))
+        val effectiveReasoning = speechAnalysisParams(preset).reasoningLevel
         return listOf(
             // 与纯规则分段共用同一前缀，AI 结果才不会被误判成规则模式
             ruleResolverVersion(policy),
@@ -55,6 +56,7 @@ class RefineSpeechWithAiUseCase(
             mode.storageValue,
             preset.model.id,
             promptHash,
+            effectiveReasoning.storageValue,
             MD5Utils.md5Encode(characterRevision),
         ).joinToString(":")
     }
@@ -63,7 +65,7 @@ class RefineSpeechWithAiUseCase(
         analysisResult: ChapterSpeechAnalysisResult,
         paragraphs: List<CanonicalSpeechParagraph>,
         mode: SpeechAnalysisMode,
-        reasoningLevel: AiReasoningLevel = AiReasoningLevel.OFF,
+        reasoningLevel: AiReasoningLevel? = null,
         policy: ContentSplitPolicy = ContentSplitPolicy.SentenceLevel,
         now: Long = System.currentTimeMillis(),
         /** 情绪语气演绎开关；false 时只在返回/计划边界投影为中性，不污染落库缓存。 */
@@ -357,7 +359,7 @@ class RefineSpeechWithAiUseCase(
         analysisResult: ChapterSpeechAnalysisResult,
         profiles: List<BookCharacterProfile>,
         preset: AiTaskPresetConfig,
-        reasoningLevel: AiReasoningLevel,
+        reasoningLevel: AiReasoningLevel?,
         now: Long,
         queuedSegmentIds: Set<String>,
         /** 强制重新分析时把已是 AI 来源的未锁定段也重新交给 AI 决策。 */
@@ -431,7 +433,7 @@ class RefineSpeechWithAiUseCase(
         paragraphs: List<CanonicalSpeechParagraph>,
         profiles: List<BookCharacterProfile>,
         preset: AiTaskPresetConfig,
-        reasoningLevel: AiReasoningLevel,
+        reasoningLevel: AiReasoningLevel?,
         now: Long,
     ): List<ChapterSpeechSegment> {
         val atoms = paragraphs.flatMap(AiSpeechAtomizer::atomize)
@@ -639,7 +641,7 @@ class RefineSpeechWithAiUseCase(
         preset: AiTaskPresetConfig,
         mode: SpeechAnalysisMode,
         payload: Any,
-        reasoningLevel: AiReasoningLevel,
+        reasoningLevel: AiReasoningLevel?,
     ): String = aiTextGateway.generate(
         AiGenerateRequest(
             model = preset.model,
@@ -791,7 +793,7 @@ class RefineSpeechWithAiUseCase(
     )
 
     companion object {
-        const val VERSION = "ai-speech-analysis-v2"
+        const val VERSION = "ai-speech-analysis-v3"
         private const val MAX_CHUNK_CHARS = 6_000
         private const val HYBRID_CONFIDENCE_THRESHOLD = 0.75f
         private const val DEFAULT_PROMPT =
@@ -811,10 +813,12 @@ class RefineSpeechWithAiUseCase(
  */
 internal fun speechAnalysisParams(
     preset: AiTaskPresetConfig,
-    reasoningLevel: AiReasoningLevel,
+    reasoningLevel: AiReasoningLevel? = null,
 ): AiGenerationParams = preset.params.copy(
     temperature = 0f,
     reasoningLevel = reasoningLevel
-        .takeUnless { it == AiReasoningLevel.AUTO }
-        ?: preset.params.reasoningLevel,
+        ?.takeUnless { it == AiReasoningLevel.AUTO }
+        ?: preset.params.reasoningLevel
+            .takeUnless { it == AiReasoningLevel.AUTO }
+        ?: AiReasoningLevel.OFF,
 )

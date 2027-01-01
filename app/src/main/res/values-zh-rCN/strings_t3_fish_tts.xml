@@ -91,8 +91,6 @@
     <string name="fish_tts_age_middle">中年</string>
     <string name="fish_tts_age_elder">老年</string>
     <string name="fish_tts_narrator_applicable">旁白适用</string>
-    <string name="fish_tts_source_mine">个人自建</string>
-    <string name="fish_tts_source_online">Fish 在线音色</string>
     <string name="fish_tts_casting_entry">选用 Fish 在线音色</string>
 
     <!-- 听书整章预缓存 -->

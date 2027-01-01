@@ -1658,7 +1658,6 @@
     <string name="ai_new_model">新模型</string>
     <string name="ai_new_profile">新設定檔</string>
     <string name="ai_new_provider">新供應商</string>
-    <string name="ai_new_skill">新技能</string>
     <string name="ai_no_models_imported">未匯入模型</string>
     <string name="ai_no_provider_configured">請先建立供應商</string>
     <string name="ai_not_set">未設定</string>
@@ -1708,7 +1707,6 @@
     <string name="ai_scroll_to_bottom">滾動到底部</string>
     <string name="ai_select_model">選擇模型</string>
     <string name="ai_send">發送</string>
-    <string name="ai_skills">技能</string>
     <string name="ai_tasks">任務</string>
     <string name="ai_temperature">Temperature</string>
     <string name="ai_test_connection">測試連線</string>
@@ -2755,16 +2753,6 @@
     <string name="use_multi_speaker">多角色朗讀</string>
     <string name="use_multi_speaker_summary">為旁白、對話等不同角色使用不同音色</string>
     <string name="read_aloud_content_split_mode">內容劃分方式</string>
-    <string name="read_aloud_content_split_default">預設</string>
-    <string name="read_aloud_content_split_default_summary">按整段劃分，段內不產生停頓</string>
-    <string name="read_aloud_content_split_paragraph">整段</string>
-    <string name="read_aloud_content_split_paragraph_summary">一段正文作為一個朗讀單元，段內不產生停頓</string>
-    <string name="read_aloud_content_split_page">整頁</string>
-    <string name="read_aloud_content_split_page_summary">按頁劃分朗讀單元，及時翻頁（等同原本的按頁朗讀）</string>
-    <string name="read_aloud_content_split_symbols">按符號</string>
-    <string name="read_aloud_content_split_symbols_summary">在選中的標點後劃分，每個標點處都會停頓</string>
-    <string name="read_aloud_content_split_selected_symbols">已選標點</string>
-    <string name="read_aloud_content_split_symbols_required">至少保留一個標點</string>
     <string name="symbol_period">句號 。</string>
     <string name="symbol_exclamation">嘆號 ！</string>
     <string name="symbol_question">問號 ？</string>

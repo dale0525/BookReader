@@ -5,12 +5,10 @@ import androidx.lifecycle.viewModelScope
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.ReadAloudBgMode
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
-import io.legado.app.domain.gateway.ReadSettingsGateway
 import io.legado.app.domain.model.readaloud.ReadAloudContentSplitSetting
 import io.legado.app.domain.model.readaloud.ReadAloudSplitSymbol
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
-import io.legado.app.domain.model.settings.ReadSettings
 import io.legado.app.help.config.AppConfigStore
 import io.legado.app.help.config.compatDsInt
 import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
@@ -24,14 +22,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class ReadAloudPlayerViewModel(
     private val coordinator: ReadAloudPlayerCoordinator,
     private val readAloudSettingsGateway: ReadAloudSettingsGateway,
-    private val readSettingsGateway: ReadSettingsGateway,
 ) : ViewModel() {
+
+    /** 兼容旧调用方的构造签名；预下载数已统一到 [ReadAloudSettings.audioPreDownloadNum]。 */
+    constructor(
+        coordinator: ReadAloudPlayerCoordinator,
+        readAloudSettingsGateway: ReadAloudSettingsGateway,
+        @Suppress("UNUSED_PARAMETER") readSettingsGateway: io.legado.app.domain.gateway.ReadSettingsGateway,
+    ) : this(coordinator, readAloudSettingsGateway)
 
     private val activeSheet = MutableStateFlow<ReadAloudPlayerSheet?>(null)
 
@@ -41,19 +46,15 @@ class ReadAloudPlayerViewModel(
      * 听书播放界面是独立目的地，不依赖阅读器 ViewModel，所以设置直接从全局设置源投影；
      * 阅读界面里的配置卡片仍用 `ReadBookUiState`（内容相同，只是宿主不同）。
      */
-    val readAloudSettings = combine(
-        readAloudSettingsGateway.settings,
-        readSettingsGateway.settings,
-    ) { aloud, read ->
-        toReadAloudSettingsUiState(aloud, read)
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = toReadAloudSettingsUiState(
-            aloud = readAloudSettingsGateway.currentSettings,
-            read = readSettingsGateway.currentSettings,
-        ),
-    )
+    val readAloudSettings = readAloudSettingsGateway.settings
+        .map { aloud -> toReadAloudSettingsUiState(aloud) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = toReadAloudSettingsUiState(
+                aloud = readAloudSettingsGateway.currentSettings,
+            ),
+        )
 
     val uiState = combine(
         coordinator.state,
@@ -163,11 +164,6 @@ class ReadAloudPlayerViewModel(
                 ReadAloudConfigOption.SpeechAnalysisMode ->
                     readAloudSettingsGateway.update { it.copy(speechAnalysisMode = value) }
 
-                ReadAloudConfigOption.SpeechAnalysisReasoningLevel ->
-                    readAloudSettingsGateway.update {
-                        it.copy(speechAnalysisReasoningLevel = value)
-                    }
-
                 ReadAloudConfigOption.UseMultiSpeaker ->
                     readAloudSettingsGateway.update { it.copy(useMultiSpeaker = selected) }
 
@@ -188,7 +184,14 @@ class ReadAloudPlayerViewModel(
                 }
 
                 ReadAloudConfigOption.PreDownloadNum ->
-                    readSettingsGateway.update { it.copy(preDownloadNum = intValue) }
+                    readAloudSettingsGateway.update {
+                        it.copy(
+                            audioPreDownloadNum = intValue.coerceIn(
+                                ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
+                                ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
+                            )
+                        )
+                    }
 
                 ReadAloudConfigOption.PreSynthesisConcurrency -> {
                     val clamped = intValue.coerceIn(
@@ -322,7 +325,6 @@ class ReadAloudPlayerViewModel(
 
 private fun toReadAloudSettingsUiState(
     aloud: ReadAloudSettings,
-    read: ReadSettings,
 ): ReadAloudSettingsUiState = ReadAloudSettingsUiState(
     defaultReadAloudInterface = aloud.defaultInterface,
     showReadAloudCapsule = aloud.showReadAloudCapsule,
@@ -336,13 +338,12 @@ private fun toReadAloudSettingsUiState(
     readAloudSystemMediaCompat = aloud.systemMediaControlCompatibilityChange,
     readAloudStreamAudio = aloud.streamReadAloudAudio,
     speechAnalysisMode = aloud.speechAnalysisMode,
-    speechAnalysisReasoningLevel = aloud.speechAnalysisReasoningLevel,
     useMultiSpeaker = aloud.useMultiSpeaker,
     enableSpeechEmotion = aloud.enableSpeechEmotion,
     readChapterTitle = aloud.readChapterTitle,
     readAloudContentSplitMode = aloud.contentSplitMode,
     readAloudContentSplitSymbols = aloud.contentSplitSymbols,
-    preDownloadNum = read.preDownloadNum,
+    preDownloadNum = aloud.audioPreDownloadNum,
     preSynthesisConcurrency = aloud.ttsConcurrency,
     readAloudParagraphInterval = aloud.ttsParagraphInterval,
     audioCacheCleanTime = aloud.audioCacheCleanTime,

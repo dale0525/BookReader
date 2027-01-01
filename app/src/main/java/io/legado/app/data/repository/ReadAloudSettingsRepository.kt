@@ -8,7 +8,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import io.legado.app.constant.PreferKey
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
-import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudSettings
@@ -35,6 +34,19 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
             read = Preferences::toReadAloudSettings,
             toPrefMap = ReadAloudSettings::toPrefMap,
             transform = transform,
+        )
+    }
+
+    /** 听书预下载章节数：统一写 audioPreDownloadNum（0..100）并落一次性迁移标记。 */
+    suspend fun setAudioPreDownloadNum(value: Int) {
+        AppConfigStore.putAllAndAwait(
+            mapOf(
+                PreferKey.audioPreDownloadNum to value.coerceIn(
+                    ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
+                    ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
+                ),
+                AUDIO_PRE_DOWNLOAD_NUM_MIGRATION_KEY to true,
+            )
         )
     }
 
@@ -72,6 +84,9 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
 
         /** 一次性迁移标记：把旧的「按页朗读」布尔值搬进「内容划分方式」。 */
         const val CONTENT_SPLIT_MIGRATION_KEY = "readAloudContentSplitMigrated"
+
+        /** 一次性 fallback 迁移标记：旧的 ReadSettings.preDownloadNum 只在未迁移时作为初值。 */
+        const val AUDIO_PRE_DOWNLOAD_NUM_MIGRATION_KEY = "audioPreDownloadNumMigrated"
     }
 }
 
@@ -112,10 +127,6 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
     ttsFollowSys = compatDsValue(ReadAloudKeys.TtsFollowSys, true),
     ttsSpeechRate = compatDsValue(ReadAloudKeys.TtsSpeechRate, 15),
     speechAnalysisMode = compatDsValue(ReadAloudKeys.SpeechAnalysisMode, "rule"),
-    speechAnalysisReasoningLevel = compatDsValue(
-        ReadAloudKeys.SpeechAnalysisReasoningLevel,
-        AiReasoningLevel.OFF.storageValue,
-    ),
     enableSpeechEmotion = compatDsValue(ReadAloudKeys.EnableSpeechEmotion, true),
     useMultiSpeaker = compatDsValue(ReadAloudKeys.UseMultiSpeaker, true),
     readChapterTitle = compatDsValue(ReadAloudKeys.ReadChapterTitle, true),
@@ -124,7 +135,7 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
         ReadAloudSettingsRepository.DEFAULT_INTERFACE_CLASSIC,
     ),
     contentSelectSpeakMode = compatDsValue(ReadAloudKeys.ContentSelectSpeakMode, 0),
-    audioPreDownloadNum = compatDsValue(ReadAloudKeys.AudioPreDownloadNum, 10),
+    audioPreDownloadNum = compatAudioPreDownloadNum(),
     ttsPreSynthesisConcurrency = compatDsValue(
         ReadAloudKeys.PreSynthesisConcurrency,
         ReadAloudSettings.TTS_CONCURRENCY_DEFAULT,
@@ -142,19 +153,42 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
  */
 private fun Preferences.compatContentSplitMode(): String {
     val stored = compatDsString(PreferKey.readAloudContentSplitMode)
-    if (stored != null) return stored
+    if (stored != null) {
+        return ReadAloudContentSplitMode.fromStorage(stored).storageValue
+    }
+    // 旧版「按页朗读」、default/paragraph/page/未知/空白统一落到 SmartMerge。
     if (compatDsValue(ReadAloudKeys.ReadAloudContentSplitMigrated, false)) {
-        return ReadAloudContentSplitMode.Default.storageValue
+        return ReadAloudContentSplitMode.SmartMerge.storageValue
     }
-    return if (compatDsValue(ReadAloudKeys.ReadAloudByPage, false)) {
-        ReadAloudContentSplitMode.Page.storageValue
-    } else {
-        ReadAloudContentSplitMode.Default.storageValue
-    }
+    return ReadAloudContentSplitMode.SmartMerge.storageValue
 }
 
 private fun Preferences.compatContentSplitSymbols(): Set<String> =
     compatDsValue(ReadAloudKeys.ReadAloudContentSplitSymbols, emptySet())
+
+/**
+ * 听书预下载章节数：新键优先并钳制 0..100；新键缺失且未迁移时回退旧 ReadSettings.preDownloadNum。
+ */
+private fun Preferences.compatAudioPreDownloadNum(): Int {
+    if (ReadAloudKeys.AudioPreDownloadNum in this) {
+        return (get(ReadAloudKeys.AudioPreDownloadNum) ?: 10).coerceIn(
+            ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
+            ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
+        )
+    }
+    if (compatDsValue(ReadAloudKeys.AudioPreDownloadNumMigrated, false)) {
+        return 10
+    }
+    val legacy = compatDsValue(intPreferencesKey(PreferKey.preDownloadNum), Int.MIN_VALUE)
+    return if (legacy == Int.MIN_VALUE) {
+        10
+    } else {
+        legacy.coerceIn(
+            ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
+            ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
+        )
+    }
+}
 
 internal fun ReadAloudSettings.toPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.ttsEngine to ttsEngine,
@@ -185,13 +219,15 @@ internal fun ReadAloudSettings.toPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.ttsFollowSys to ttsFollowSys,
     PreferKey.ttsSpeechRate to ttsSpeechRate,
     PreferKey.speechAnalysisMode to speechAnalysisMode,
-    PreferKey.speechAnalysisReasoningLevel to speechAnalysisReasoningLevel,
     PreferKey.enableSpeechEmotion to enableSpeechEmotion,
     PreferKey.useMultiSpeaker to useMultiSpeaker,
     PreferKey.readAloudChapterTitle to readChapterTitle,
     PreferKey.defaultReadAloudInterface to defaultInterface,
     PreferKey.contentSelectSpeakMod to contentSelectSpeakMode,
-    PreferKey.audioPreDownloadNum to audioPreDownloadNum,
+    PreferKey.audioPreDownloadNum to audioPreDownloadNum.coerceIn(
+        ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
+        ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
+    ),
     PreferKey.ttsPreSynthesisConcurrency to ttsPreSynthesisConcurrency.coerceIn(
         ReadAloudSettings.TTS_CONCURRENCY_MIN,
         ReadAloudSettings.TTS_CONCURRENCY_MAX,
@@ -234,13 +270,14 @@ private object ReadAloudKeys {
     val TtsFollowSys = booleanPreferencesKey(PreferKey.ttsFollowSys)
     val TtsSpeechRate = intPreferencesKey(PreferKey.ttsSpeechRate)
     val SpeechAnalysisMode = stringPreferencesKey(PreferKey.speechAnalysisMode)
-    val SpeechAnalysisReasoningLevel =
-        stringPreferencesKey(PreferKey.speechAnalysisReasoningLevel)
     val EnableSpeechEmotion = booleanPreferencesKey(PreferKey.enableSpeechEmotion)
     val UseMultiSpeaker = booleanPreferencesKey(PreferKey.useMultiSpeaker)
     val ReadChapterTitle = booleanPreferencesKey(PreferKey.readAloudChapterTitle)
     val DefaultInterface = stringPreferencesKey(PreferKey.defaultReadAloudInterface)
     val ContentSelectSpeakMode = intPreferencesKey(PreferKey.contentSelectSpeakMod)
     val AudioPreDownloadNum = intPreferencesKey(PreferKey.audioPreDownloadNum)
+    val AudioPreDownloadNumMigrated = booleanPreferencesKey(
+        ReadAloudSettingsRepository.AUDIO_PRE_DOWNLOAD_NUM_MIGRATION_KEY
+    )
     val PreSynthesisConcurrency = intPreferencesKey(PreferKey.ttsPreSynthesisConcurrency)
 }

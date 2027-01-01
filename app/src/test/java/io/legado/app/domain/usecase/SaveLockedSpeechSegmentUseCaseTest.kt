@@ -517,7 +517,7 @@ class SaveLockedSpeechSegmentUseCaseTest {
     @Test
     fun `force refresh re-requests ai and preserves user locked segments`() = runBlocking {
         val lockPolicy = ContentSplitPolicy(
-            mode = ReadAloudContentSplitMode.Paragraph,
+            mode = ReadAloudContentSplitMode.SmartMerge,
             symbols = emptySet(),
             allowRoleSplits = false,
         )
@@ -1022,6 +1022,7 @@ private class LockedFakeAiProfileGateway(
         promptTemplate: String,
         temperature: Float,
         maxOutputTokens: Int,
+        reasoningLevel: AiReasoningLevel?,
     ): AiTaskPresetConfig = preset!!
 
     override suspend fun deleteProvider(providerId: String) = Unit

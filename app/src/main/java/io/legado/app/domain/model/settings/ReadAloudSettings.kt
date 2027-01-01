@@ -1,30 +1,27 @@
 package io.legado.app.domain.model.settings
 
-import io.legado.app.domain.model.AiReasoningLevel
-
 /**
- * 听书内容划分方式：决定一段正文被切成多少个朗读单元。
+ * 听书内容划分方式：只有两档。
  *
- * [Default] 跟随多角色朗读开关：开启时按句末标点切分（多角色需要句级片段才能分角色），
- * 未开启时按整段切分。其余取值是显式的固定粒度，不受多角色开关影响。
+ * [SmartMerge] 默认：内容仍按句级/角色边界精准落库与锁定，播放/合成计划层再把连续同说话人
+ * 非锁定片段合并到约 250 字；[Sentence] 逐句朗读，不跨句合并。旧版的 default/paragraph/page
+ * 以及「按页朗读」统一映射到 [SmartMerge]，旧 symbols 映射到 [Sentence]。
  */
 enum class ReadAloudContentSplitMode(val storageValue: String) {
-    Default("default"),
-    Paragraph("paragraph"),
-    Page("page"),
-    Symbols("symbols");
+    SmartMerge("smart_merge"),
+    Sentence("sentence");
 
-    /** 按符号划分时是否允许单元内再按引号/冒号切成多个角色片段。 */
+    /** 两种模式都按句级切分并允许段内角色切分，保证锁定段与角色归属保持精确。 */
     val allowsRoleSplits: Boolean
-        get() = when (this) {
-            Default -> true
-            Symbols -> true
-            Paragraph, Page -> false
-        }
+        get() = true
 
     companion object {
-        fun fromStorage(value: String): ReadAloudContentSplitMode =
-            entries.firstOrNull { it.storageValue == value } ?: Default
+        fun fromStorage(value: String?): ReadAloudContentSplitMode = when (
+            value?.substringBefore('|')?.trim()?.lowercase()
+        ) {
+            Sentence.storageValue, "symbols" -> Sentence
+            else -> SmartMerge
+        }
     }
 }
 
@@ -64,8 +61,8 @@ data class ReadAloudSettings(
     val capsuleOffsetY: Float = 0f,
     val mediaButtonPerNext: Boolean = false,
     val readAloudByPage: Boolean = false,
-    val contentSplitMode: String = ReadAloudContentSplitMode.Default.storageValue,
-    /** 「按符号」划分方式选中的标点；空集合表示使用默认句末标点。 */
+    val contentSplitMode: String = ReadAloudContentSplitMode.SmartMerge.storageValue,
+    /** 旧版「按符号」标点集合；仅保留存储兼容，R2 起不再参与划分。 */
     val contentSplitSymbols: Set<String> = emptySet(),
     val androidMediaControlEnabled: Boolean = false,
     val systemMediaControlCompatibilityChange: Boolean = true,
@@ -84,12 +81,6 @@ data class ReadAloudSettings(
     val ttsFollowSys: Boolean = true,
     val ttsSpeechRate: Int = 15,
     val speechAnalysisMode: String = "rule",
-    /**
-     * Reasoning level for AI speech analysis (dialogue attribution / AI understanding).
-     * OFF by default: models that think by default (Zhipu GLM, …) return the JSON only in
-     * `reasoning_content` and the analysis fails, so thinking must be opted into explicitly.
-     */
-    val speechAnalysisReasoningLevel: String = AiReasoningLevel.OFF.storageValue,
     /** 全局「情绪语气演绎」开关：默认开启，关闭后回到平实朗读、零情绪注入。 */
     val enableSpeechEmotion: Boolean = true,
     val useMultiSpeaker: Boolean = true,
@@ -117,6 +108,8 @@ data class ReadAloudSettings(
         )
 
     companion object {
+        const val AUDIO_PRE_DOWNLOAD_NUM_MIN = 0
+        const val AUDIO_PRE_DOWNLOAD_NUM_MAX = 100
         const val TTS_CONCURRENCY_MIN = 1
         const val TTS_CONCURRENCY_MAX = 16
         const val TTS_CONCURRENCY_DEFAULT = 5

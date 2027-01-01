@@ -55,6 +55,7 @@ import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCue
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCursor
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackQueue
+import io.legado.app.domain.model.readaloud.mergeSmartSpeechUnits
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.RoutedSpeechVoice
 import io.legado.app.domain.model.readaloud.SpeechAnalysisMode
@@ -147,6 +148,7 @@ import splitties.systemservices.notificationManager
 internal data class EnqueueCueTicket(
     val sessionGeneration: Long,
     val segmentId: String,
+    val segmentIds: Set<String> = setOf(segmentId),
 )
 
 /** 挂起前原子捕获下标对应的真实片段 id，避免挂起期间计划/代际变化后按旧下标错位登记水位。 */
@@ -158,8 +160,10 @@ internal fun buildEnqueueCueTicket(
     sessionGeneration: Long,
 ): EnqueueCueTicket? {
     if (!hasSpeechPlaybackQueue) return null
-    val segmentId = speechPlan.getOrNull(index - leadingTitleCueCount)?.segment?.id ?: return null
-    return EnqueueCueTicket(sessionGeneration, segmentId)
+    val item = speechPlan.getOrNull(index - leadingTitleCueCount) ?: return null
+    val segmentId = item.segment.id
+    val segmentIds = item.sourceSegmentIds.ifEmpty { listOf(segmentId) }.toSet()
+    return EnqueueCueTicket(sessionGeneration, segmentId, segmentIds)
 }
 
 /** 主线程原子捕获的片段快照：cue、合成文本与预留 segmentId 必须来自同一份队列/计划。 */
@@ -168,6 +172,7 @@ internal data class CapturedCueSnapshot(
     val segmentId: String?,
     val cue: ReadAloudPlaybackCue?,
     val text: String,
+    val segmentIds: Set<String> = setOfNotNull(segmentId),
 )
 
 /**
@@ -186,6 +191,7 @@ internal fun captureCueSnapshot(
 ): CapturedCueSnapshot? {
     val text = contentList.getOrNull(index) ?: return null
     val cue = cues.getOrNull(index)
+    val planItem = speechPlan.getOrNull(index - leadingTitleCueCount)
     val ticket = buildEnqueueCueTicket(
         hasSpeechPlaybackQueue = hasSpeechPlaybackQueue,
         speechPlan = speechPlan,
@@ -198,6 +204,9 @@ internal fun captureCueSnapshot(
         segmentId = ticket?.segmentId,
         cue = cue,
         text = text,
+        segmentIds = ticket?.segmentIds
+            ?: planItem?.sourceSegmentIds?.toSet()
+            ?: setOfNotNull(ticket?.segmentId),
     )
 }
 
@@ -208,6 +217,15 @@ internal fun resolveEnqueuedSegmentId(
 ): String? = ticket
     ?.takeIf { it.sessionGeneration == currentSessionGeneration }
     ?.segmentId
+
+/** 合并 cue 可能由多个原始分析片段组成，水位必须登记全部片段 id。 */
+internal fun resolveEnqueuedSegmentIds(
+    ticket: EnqueueCueTicket?,
+    currentSessionGeneration: Long,
+): Set<String> = ticket
+    ?.takeIf { it.sessionGeneration == currentSessionGeneration }
+    ?.segmentIds
+    .orEmpty()
 
 /**
  * 在线朗读
@@ -1142,7 +1160,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         val contentSplitMode = resolveContentSplitMode(
             ReadAloudContentSplitMode.fromStorage(readAloudSettings.contentSplitMode)
         )
-        val splitByPage = contentSplitMode == ReadAloudContentSplitMode.Page
+        val splitByPage = false
         val request = withContext(Main) {
             val playback = bookSession.state.value.takeIf { it.book?.bookUrl == book.bookUrl }
             val captured = playback?.takeIf {
@@ -1536,7 +1554,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             0
         }
         val ticket = snapshot.segmentId?.let {
-            EnqueueCueTicket(snapshot.sessionGeneration, it)
+            EnqueueCueTicket(snapshot.sessionGeneration, it, snapshot.segmentIds)
         }
         recordEnqueuedCue(ticket)
         return CapturedCueSynthesis(snapshot, startOffset, ticket)
@@ -1569,8 +1587,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun recordEnqueuedCue(ticket: EnqueueCueTicket?) {
-        val segmentId = resolveEnqueuedSegmentId(ticket, liveSessionGeneration) ?: return
-        recordQueuedSegmentIds(setOf(segmentId))
+        val segmentIds = resolveEnqueuedSegmentIds(ticket, liveSessionGeneration)
+        if (segmentIds.isEmpty()) return
+        recordQueuedSegmentIds(segmentIds)
     }
 
     private fun downloadedSpeechItem(bookUrl: String?, synthesis: CueSynthesis): MediaItem? {
@@ -2122,7 +2141,7 @@ internal object ChapterPreCachePlanLoader {
         val contentSplitMode = resolveContentSplitMode(
             ReadAloudContentSplitMode.fromStorage(settings.contentSplitMode)
         )
-        val splitByPage = contentSplitMode == ReadAloudContentSplitMode.Page
+        val splitByPage = false
         val request = withContext(Main) {
             val playback = ReadAloud.bookSession.state.value.takeIf { it.book?.bookUrl == book.bookUrl }
             val captured = playback?.takeIf {
@@ -2293,7 +2312,7 @@ internal object ChapterPreCachePlanLoader {
             runCatching { LegacyVoiceBindingBackfill.backfill(bookUrl) }
         }
         val multiSpeakerOn = ReadConfig.useMultiSpeaker
-        if (!multiSpeakerOn) return emptyList()
+        // 关闭多角色时仍生成统一旁白计划，预缓存与实时播放共用同一份 ~250 字合并队列。
         val prepareSpeechPlan: PrepareChapterSpeechPlanUseCase =
             GlobalContext.get().get<PrepareChapterSpeechPlanUseCase>()
         val rulePlan = runCatching {
@@ -2302,7 +2321,7 @@ internal object ChapterPreCachePlanLoader {
                 chapterIndex = chapterIndex,
                 paragraphs = paragraphs,
                 analysisMode = SpeechAnalysisMode.Rule,
-                analysisReasoningLevel = AiReasoningLevel.OFF,
+                analysisReasoningLevel = null,
                 useMultiSpeaker = multiSpeakerOn,
                 policy = splitPolicy,
                 enableSpeechEmotion = enableSpeechEmotion,
@@ -2312,7 +2331,7 @@ internal object ChapterPreCachePlanLoader {
         }.onFailure {
             AppLog.put("生成多角色朗读计划失败，使用原朗读方式", it)
         }.getOrDefault(emptyList())
-        return runCatching {
+        val overlay = runCatching {
             CastSpeechOverlay.apply(
                 bookUrl = bookUrl,
                 chapterIndex = chapterIndex,
@@ -2323,6 +2342,11 @@ internal object ChapterPreCachePlanLoader {
         }.onFailure {
             AppLog.put("多角色分配覆盖失败，本章按原计划朗读", it)
         }.getOrDefault(rulePlan)
+        return if (splitPolicy.mode == ReadAloudContentSplitMode.SmartMerge) {
+            mergeSmartSpeechUnits(overlay)
+        } else {
+            overlay
+        }
     }
 
     private suspend fun buildPreCachePlaybackQueue(

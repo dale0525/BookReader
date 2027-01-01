@@ -330,7 +330,7 @@ data class ReadBookUiState(
     val readAloudMediaButtonPerNext: Boolean = false,
     val readAloudByPage: Boolean = false,
     /** 内容划分方式（[ReadAloudContentSplitMode.storageValue]）。 */
-    val readAloudContentSplitMode: String = ReadAloudContentSplitMode.Default.storageValue,
+    val readAloudContentSplitMode: String = ReadAloudContentSplitMode.SmartMerge.storageValue,
     /** 「按符号」划分方式选中的标点，空集合表示使用默认句末标点。 */
     val readAloudContentSplitSymbols: ImmutableSet<String> = persistentSetOf(),
     val readAloudSystemMediaCompat: Boolean = true,
@@ -346,7 +346,6 @@ data class ReadBookUiState(
     /** 章节定时剩余章数；0 表示未开启。 */
     val readAloudTimerChapters: Int = 0,
     val speechAnalysisMode: String = "rule",
-    val speechAnalysisReasoningLevel: String = AiReasoningLevel.OFF.storageValue,
     val useMultiSpeaker: Boolean = true,
     /** 全局「情绪语气演绎」开关：默认开启，关闭后回到平实朗读、零情绪注入。 */
     val enableSpeechEmotion: Boolean = true,
@@ -980,7 +979,6 @@ sealed interface ReadBookIntent {
     data class SetReadAloudTtsFollowSys(val value: Boolean) : ReadBookIntent
     data class SetReadAloudTtsSpeechRate(val value: Int) : ReadBookIntent
     data class SetSpeechAnalysisMode(val value: String) : ReadBookIntent
-    data class SetSpeechAnalysisReasoningLevel(val value: String) : ReadBookIntent
     data class SetUseMultiSpeaker(val value: Boolean) : ReadBookIntent
 
     /** 情绪语气演绎开关（隶属于 AI 多角色朗读）。 */

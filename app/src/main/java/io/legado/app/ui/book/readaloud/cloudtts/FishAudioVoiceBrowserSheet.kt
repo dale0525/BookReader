@@ -149,7 +149,6 @@ data class FishAudioVoiceItemUi(
     val timbreTags: ImmutableList<String> = persistentListOf(),
     val narratorScore: Int = 0,
     val sampleAudioUrl: String? = null,
-    val fromMine: Boolean = false,
     val descriptor: CloudTtsVoiceDescriptor,
 )
 
@@ -234,18 +233,21 @@ internal fun fishAudioQueryFor(
             pageSize = pageSize,
             pageNumber = pageNumber,
             title = title,
+            language = "zh",
             tag = "narrator",
         )
         FishAudioVoiceFilter.Male -> FishAudioVoiceQuery(
             pageSize = pageSize,
             pageNumber = pageNumber,
             title = title,
+            language = "zh",
             tag = "male",
         )
         FishAudioVoiceFilter.Female -> FishAudioVoiceQuery(
             pageSize = pageSize,
             pageNumber = pageNumber,
             title = title,
+            language = "zh",
             tag = "female",
         )
     }
@@ -309,9 +311,7 @@ internal fun mergeFishAudioTraitsJson(
 }
 
 /** 把在线音色描述映射为选择器行数据；手动输入与搜索结果共用。 */
-internal fun CloudTtsVoiceDescriptor.toFishAudioVoiceItem(
-    fromMine: Boolean = false,
-): FishAudioVoiceItemUi {
+internal fun CloudTtsVoiceDescriptor.toFishAudioVoiceItem(): FishAudioVoiceItemUi {
     val config = runCatching {
         GSON.fromJson(traitsJson, CloudTtsVoiceConfig::class.java)
     }.getOrNull()
@@ -333,7 +333,6 @@ internal fun CloudTtsVoiceDescriptor.toFishAudioVoiceItem(
         timbreTags = tags,
         narratorScore = narratorScore,
         sampleAudioUrl = sample,
-        fromMine = fromMine,
         descriptor = this,
     )
 }
@@ -1230,9 +1229,6 @@ private fun FishAudioVoiceRow(
 ) {
     val secondary = LegadoTheme.colorScheme.onSurfaceVariant
     val persona = fishVoicePersonaLine(item)
-    val sourceLabel = stringResource(
-        if (item.fromMine) R.string.fish_tts_source_mine else R.string.fish_tts_source_online
-    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1260,16 +1256,6 @@ private fun FishAudioVoiceRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            AppText(
-                text = sourceLabel,
-                modifier = Modifier.padding(top = 2.dp),
-                style = LegadoTheme.typography.labelSmall,
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                color = secondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,

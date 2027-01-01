@@ -734,7 +734,6 @@ class FishAudioQuickConfigUiTest {
             timbreTags = persistentListOf("沉稳"),
             narratorScore = 85,
             sampleAudioUrl = "https://cdn.example.test/v1.mp3",
-            fromMine = false,
             descriptor = CloudTtsVoiceDescriptor(id = "v1", displayName = "青松"),
         )
         compose.runOnIdle {
@@ -750,7 +749,6 @@ class FishAudioQuickConfigUiTest {
         compose.onNodeWithText("试听官方样本不消耗合成额度").assertIsDisplayed()
         compose.onNodeWithText("青松").assertIsDisplayed()
         compose.onNodeWithText("男声 · 青年 · 沉稳 · 旁白适用").assertIsDisplayed()
-        compose.onNodeWithText("Fish 在线音色").assertIsDisplayed()
         compose.onNodeWithText("已加入").assertIsDisplayed()
         compose.onNodeWithContentDescription("试听").performClick()
         assertEquals(FishAudioVoiceBrowserIntent.TogglePreview("v1"), intents.last())
@@ -988,7 +986,6 @@ class FishAudioQuickConfigUiTest {
             timbreTags = persistentListOf("温柔"),
             narratorScore = 0,
             sampleAudioUrl = null,
-            fromMine = true,
             descriptor = CloudTtsVoiceDescriptor(
                 id = "mine-1",
                 displayName = "我的自建音色",
@@ -1016,7 +1013,6 @@ class FishAudioQuickConfigUiTest {
             }
         }
         compose.onNodeWithText("女声 · 温柔").assertIsDisplayed()
-        compose.onNodeWithText("个人自建").assertIsDisplayed()
         compose.onNodeWithText("加入我的音色").assertIsDisplayed()
         // 无样本音色行渲染禁用态试听占位按钮（48dp、不可点击、带无障碍文案）。
         val unavailable = compose.onNodeWithContentDescription("暂无官方试听样本")

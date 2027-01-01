@@ -2,6 +2,7 @@ package io.legado.app.help.readaloud.segment
 
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
+import io.legado.app.domain.model.readaloud.ContentSplitPolicy
 import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.SpeechSegmentDraft
@@ -136,7 +137,11 @@ class RuleBasedSpeechSegmenterTest {
 
         val result = RuleBasedSpeechSegmenter.segment(
             paragraphs,
-            policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Paragraph),
+            policy = ContentSplitPolicy(
+                mode = ReadAloudContentSplitMode.SmartMerge,
+                symbols = emptySet(),
+                allowRoleSplits = false,
+            ),
         )
 
         assertEquals(
@@ -232,7 +237,11 @@ class RuleBasedSpeechSegmenterTest {
 
         val result = RuleBasedSpeechSegmenter.segment(
             listOf(paragraph),
-            policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Paragraph),
+            policy = ContentSplitPolicy(
+                mode = ReadAloudContentSplitMode.SmartMerge,
+                symbols = emptySet(),
+                allowRoleSplits = false,
+            ),
         )
 
         assertEquals(listOf(SpeechRoleType.Narrator), result.map { it.roleType })
@@ -244,7 +253,7 @@ class RuleBasedSpeechSegmenterTest {
     fun `default policy with multi-speaker splits narration and short dialogue`() {
         val policy = ContentSplitPolicies.forMode(
             ContentSplitPolicies.resolve(
-                ReadAloudContentSplitMode.Default,
+                ReadAloudContentSplitMode.SmartMerge,
                 useMultiSpeaker = true,
             )
         )
@@ -270,10 +279,10 @@ class RuleBasedSpeechSegmenterTest {
     }
 
     @Test
-    fun `default policy without multi-speaker produces no splits inside paragraphs`() {
+    fun `r2 default policy keeps sentence and role splits even when multi-speaker is off`() {
         val policy = ContentSplitPolicies.forMode(
             ContentSplitPolicies.resolve(
-                ReadAloudContentSplitMode.Default,
+                ReadAloudContentSplitMode.SmartMerge,
                 useMultiSpeaker = false,
             )
         )
@@ -285,10 +294,13 @@ class RuleBasedSpeechSegmenterTest {
         val result = RuleBasedSpeechSegmenter.segment(paragraphs, policy)
 
         assertEquals(
-            listOf(SpeechRoleType.Narrator, SpeechRoleType.Narrator),
+            listOf(
+                SpeechRoleType.Narrator,
+                SpeechRoleType.Character,
+                SpeechRoleType.Character,
+            ),
             result.map { it.roleType },
         )
-        assertEquals(paragraphs.map { it.text }, result.map { it.text })
         assertCoverage(paragraphs, result)
     }
 

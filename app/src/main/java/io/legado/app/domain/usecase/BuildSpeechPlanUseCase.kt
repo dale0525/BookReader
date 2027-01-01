@@ -6,6 +6,7 @@ import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
 import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.SpeechVoiceSelection
@@ -94,13 +95,19 @@ class BuildSpeechPlanUseCase(
         val voicesById = voices.associateBy(ReadAloudVoice::id)
         val defaultVoice = preferredDefaultVoiceId?.let(voicesById::get)
         if (!useMultiSpeaker) {
-            // 关闭多角色：不解析/不自动写旁白或角色绑定，整章回到默认音色
+            // 关闭多角色：不解析/不自动写旁白或角色绑定，整章回到默认音色。
+            // 同时把角色归属/情绪投影成统一旁白，让 SmartMerge 能把整章贪心合并到 ~250 字。
             return segments.map { segment ->
                 SpeechPlanItem(
-                    segment = segment,
+                    segment = segment.copy(
+                        roleType = SpeechRoleType.Narrator,
+                        characterId = null,
+                        characterName = "",
+                        emotion = SpeechEmotion.Neutral.storageValue,
+                    ),
                     voice = defaultVoice,
                     fallbackVoices = emptyList(),
-                    characterPerformance = segment.characterId?.let(characterPerformances::get),
+                    characterPerformance = null,
                 )
             }
         }

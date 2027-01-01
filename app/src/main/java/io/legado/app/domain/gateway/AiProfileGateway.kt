@@ -7,6 +7,7 @@ import io.legado.app.domain.model.AiAvailableModel
 import io.legado.app.domain.model.AiModelDraft
 import io.legado.app.domain.model.AiProfileDraft
 import io.legado.app.domain.model.AiProviderDraft
+import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.AiTaskPresetConfig
 import kotlinx.coroutines.flow.Flow
 
@@ -28,7 +29,8 @@ interface AiProfileGateway {
         taskType: String,
         promptTemplate: String,
         temperature: Float,
-        maxOutputTokens: Int
+        maxOutputTokens: Int,
+        reasoningLevel: AiReasoningLevel? = null
     ): AiTaskPresetConfig
     suspend fun deleteProvider(providerId: String)
     suspend fun deleteModel(modelId: String)

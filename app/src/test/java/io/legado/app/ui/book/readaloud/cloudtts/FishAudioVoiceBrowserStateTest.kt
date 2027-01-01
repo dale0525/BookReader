@@ -140,14 +140,12 @@ class FishAudioVoiceBrowserStateTest {
         assertEquals("青松", requests.last().title)
         assertEquals("character-voice", requests.last().tag)
         assertFalse(requests.last().self)
-        assertTrue(controller.state.value.items.none { it.fromMine })
 
         controller.onIntent(FishAudioVoiceBrowserIntent.SelectFilter(FishAudioVoiceFilter.Female))
         advanceUntilIdle()
         assertEquals("female", requests.last().tag)
         assertEquals("青松", requests.last().title)
         assertFalse(requests.last().self)
-        assertTrue(controller.state.value.items.none { it.fromMine })
 
         controller.onIntent(FishAudioVoiceBrowserIntent.ClearFilters)
         advanceUntilIdle()

@@ -524,7 +524,7 @@ class ReadBookViewModel(
         host = object : ReadAloudDelegate.Host {
             override val uiState: ReadBookUiState get() = _uiState.value
 
-            override val preDownloadNum: Int get() = _readPreferences.value.preDownloadNum
+            override val preDownloadNum: Int get() = _uiState.value.preDownloadNum
 
             override fun updateState(transform: (ReadBookUiState) -> ReadBookUiState) {
                 _uiState.update(transform)
@@ -1372,7 +1372,6 @@ class ReadBookViewModel(
             is ReadBookIntent.SetReadAloudTtsSpeechRate ->
                 readAloudDelegate.setTtsSpeechRate(intent.value)
             is ReadBookIntent.SetSpeechAnalysisMode -> readAloudDelegate.setSpeechAnalysisMode(intent.value)
-            is ReadBookIntent.SetSpeechAnalysisReasoningLevel -> readAloudDelegate.setSpeechAnalysisReasoningLevel(intent.value)
             is ReadBookIntent.SetUseMultiSpeaker ->
                 readAloudDelegate.setUseMultiSpeaker(intent.value)
             is ReadBookIntent.SetEnableSpeechEmotion ->

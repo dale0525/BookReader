@@ -33,7 +33,7 @@ class ReaderReadAloudChapterTest {
         assertEquals(7, chapter.chapterLength)
         assertEquals(1, chapter.pageIndexAt(4))
         assertEquals(0, chapter.paragraphIndexAtOrAfter(4, splitByPage = false))
-        assertEquals(ReadAloudContentSplitMode.Paragraph, chapter.contentSplitMode)
+        assertEquals(ReadAloudContentSplitMode.SmartMerge, chapter.contentSplitMode)
     }
 
     @Test
@@ -52,7 +52,7 @@ class ReaderReadAloudChapterTest {
             title = "",
             semanticContent = "他来了。她走了！\n下一段。\n",
             pageStarts = listOf(0),
-            contentSplitMode = ReadAloudContentSplitMode.Default,
+            contentSplitMode = ReadAloudContentSplitMode.SmartMerge,
         )
 
         assertEquals(
@@ -159,42 +159,36 @@ class ReaderReadAloudChapterTest {
     }
 
     @Test
-    fun explicitSymbolPolicyResplitsUnitsAtAbsolutePositions() {
+    fun explicitSentencePolicyResplitsUnitsAtAbsolutePositions() {
         val chapter = ReaderReadAloudChapter.create(
             chapterIndex = 0,
             title = "",
-            semanticContent = "甲乙，丙丁\n戊己\n",
+            semanticContent = "甲乙。丙丁\n戊己\n",
             pageStarts = listOf(0),
         )
-        val policy = ContentSplitPolicies.forMode(
-            ReadAloudContentSplitMode.Symbols,
-            listOf("，"),
-        )
+        val policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Sentence)
 
         val units = chapter.paragraphs(splitByPage = false, policy = policy)
 
-        assertEquals(listOf("甲乙，", "丙丁", "戊己"), units.map { it.text })
+        assertEquals(listOf("甲乙。", "丙丁", "戊己"), units.map { it.text })
         assertEquals(listOf(0, 3, 6), units.map { it.chapterPosition })
-        // 段内切出的子单元不是段末，只有每个原始段的最后一个单元是
-        assertEquals(listOf(false, true, true), units.map { it.isParagraphEnd })
+        // R2 起章节在创建时已按句级切分，每个句级单元都是自己的段末
+        assertEquals(listOf(true, true, true), units.map { it.isParagraphEnd })
     }
 
     @Test
-    fun symbolPolicyResplitsPageUnitsToo() {
+    fun sentencePolicyResplitsPageUnitsToo() {
         val chapter = ReaderReadAloudChapter.create(
             chapterIndex = 0,
             title = "",
-            semanticContent = "甲乙，丙丁\n戊己\n",
+            semanticContent = "甲乙。丙丁\n戊己\n",
             pageStarts = listOf(0, 3, 6),
         )
-        val policy = ContentSplitPolicies.forMode(
-            ReadAloudContentSplitMode.Symbols,
-            listOf("，"),
-        )
+        val policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.Sentence)
 
         val units = chapter.paragraphs(splitByPage = true, policy = policy)
 
-        assertEquals(listOf("甲乙，", "丙丁", "戊己"), units.map { it.text })
+        assertEquals(listOf("甲乙。", "丙丁", "戊己"), units.map { it.text })
         assertEquals(listOf(0, 3, 6), units.map { it.chapterPosition })
     }
 }
