@@ -105,7 +105,7 @@ interface VoicePoolDao {
 
     /**
      * 一次拖动结束后的整表回写：池的（分组, 顺序）和分组的（父级, 顺序）各自全量重写。
-     * 兼容字段 `voice_pools.groupName`（显示路径）由 VoicePoolStore 在事务外刷新。
+     * 旧表 DAO 仅为 Room schema 兼容保留，R1b 已移除声音池业务。
      */
     @Transaction
     suspend fun saveSlots(

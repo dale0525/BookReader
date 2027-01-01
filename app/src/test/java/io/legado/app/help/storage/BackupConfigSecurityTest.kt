@@ -1,5 +1,6 @@
 package io.legado.app.help.storage
 
+import io.legado.app.constant.PreferKey
 import io.legado.app.data.local.preferences.LocalPreferencesKeys
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,6 +11,12 @@ class BackupConfigSecurityTest {
     fun `local password and migration marker are never exported`() {
         assertTrue(LocalPreferencesKeys.PASSWORD.name in alwaysIgnoredPreferenceKeys)
         assertTrue(LocalPreferencesKeys.MIGRATED_TO_SETTINGS.name in alwaysIgnoredPreferenceKeys)
+    }
+
+    @Test
+    fun `retired read aloud switches are ignored on restore`() {
+        assertTrue(PreferKey.multiRoleCast in alwaysIgnoredPreferenceKeys)
+        assertTrue(PreferKey.bgmAssign in alwaysIgnoredPreferenceKeys)
     }
 
     /**

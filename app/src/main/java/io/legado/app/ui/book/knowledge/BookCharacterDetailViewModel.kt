@@ -7,7 +7,7 @@ import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.domain.gateway.BookKnowledgeGateway
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.help.readaloud.cast.CastMemoryMirror
-import io.legado.app.help.readaloud.cast.VoicePoolStore
+import io.legado.app.help.readaloud.cast.normalizeCastPoolLabel
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import kotlinx.collections.immutable.ImmutableList
@@ -78,7 +78,6 @@ class BookCharacterDetailViewModel(
 
             is CharacterDetailIntent.SetRole -> _uiState.update { it.copy(role = intent.value) }
             is CharacterDetailIntent.SetVoiceGender -> _uiState.update { it.copy(voiceGender = intent.value) }
-            is CharacterDetailIntent.SetVoicePool -> _uiState.update { it.copy(voicePool = intent.value) }
             is CharacterDetailIntent.SetPersonality -> _uiState.update { it.copy(personality = intent.value) }
             is CharacterDetailIntent.SetSummary -> _uiState.update { it.copy(summary = intent.value) }
             CharacterDetailIntent.Save -> save()
@@ -111,7 +110,6 @@ class BookCharacterDetailViewModel(
                     bookKnowledgeGateway.getCharacterProfiles(state.bookUrl, 80)
                 }
                 val nameMap = profiles.associate { it.id to it.name }
-                val poolNames = withContext(Dispatchers.IO) { VoicePoolStore.enabledPoolNames() }
 
                 _uiState.update {
                     it.copy(
@@ -124,8 +122,6 @@ class BookCharacterDetailViewModel(
                         role = profile?.role.orEmpty(),
                         voiceGender = profile?.voiceGender
                             ?: BookCharacterProfile.VOICE_GENDER_UNKNOWN,
-                        voicePool = VoicePoolStore.poolNameOrEmpty(profile?.voiceAgeBand),
-                        poolNames = poolNames.toImmutableList(),
                         personality = profile?.personality.orEmpty(),
                         summary = profile?.summary.orEmpty(),
                         events = events.map { event ->
@@ -185,7 +181,7 @@ class BookCharacterDetailViewModel(
                     tagsJson = state.tags.toTagsJson(),
                     role = state.role,
                     voiceGender = state.voiceGender,
-                    voiceAgeBand = state.voicePool,
+                    voiceAgeBand = existing?.voiceAgeBand.orEmpty(),
                     personality = state.personality.trim(),
                     summary = state.summary.trim(),
                     status = existing?.status ?: BookCharacterProfile.STATUS_ACTIVE,
@@ -204,7 +200,7 @@ class BookCharacterDetailViewModel(
                         bookUrl = profile.bookUrl,
                         profileId = profile.id,
                         name = profile.name,
-                        poolLabel = VoicePoolStore.poolNameOrEmpty(profile.voiceAgeBand),
+                        poolLabel = normalizeCastPoolLabel(profile.voiceAgeBand),
                     )
                     // 本书角色记忆也认这一份：AI 下一趟读的就是它，不改这里人物页补的别名
                     // 与简介对下一次分配等于不存在。

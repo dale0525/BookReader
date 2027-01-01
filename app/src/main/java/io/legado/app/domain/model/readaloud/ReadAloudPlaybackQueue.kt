@@ -10,12 +10,9 @@ data class ReadAloudPlaybackCue(
     val roleType: SpeechRoleType,
     val characterId: String?,
     val emotion: String = "",
-    /** 这一段的变声器预设名（空 = 跟随角色全局），见 [ChapterSpeechSegment.voiceEffect]。 */
-    val voiceEffect: String = "",
     /**
-     * 这一单元起播时要并行放的音效串（正则角色里「命中不念、改放音效」那一种），
-     * 由 [from] 从 SpeechPlanItem.soundEffect 原样带下，格式契约见
-     * [io.legado.app.help.readaloud.cast.RegexCastSplitter]。
+     * 这一单元起播时要并行放的音效串（旧版正则角色「命中不念、改放音效」遗留），
+     * 由 [from] 从 SpeechPlanItem.soundEffect 原样带下。
      * 解析端 BaseReadAloudService.takeCueSounds；消费方 HttpReadAloudService.scheduleCueSounds
      * （媒体时钟定位），第三条音轨不抢焦点。
      * 空 = 不放。
@@ -139,7 +136,6 @@ class ReadAloudPlaybackQueue private constructor(
                     roleType = segment.roleType,
                     characterId = segment.characterId,
                     emotion = segment.emotion,
-                    voiceEffect = segment.voiceEffect,
                     soundEffect = item.soundEffect,
                     characterPerformance = item.characterPerformance,
                 )

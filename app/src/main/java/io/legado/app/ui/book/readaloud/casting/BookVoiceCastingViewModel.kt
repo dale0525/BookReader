@@ -13,7 +13,6 @@ import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.help.readaloud.cast.CastVoicePicker
-import io.legado.app.help.readaloud.cast.VoicePoolStore
 import io.legado.app.ui.book.knowledge.deleteCharacterAvatar
 import io.legado.app.ui.book.readaloud.cloudtts.buildFishAudioReadAloudVoice
 import kotlinx.collections.immutable.toImmutableList
@@ -51,8 +50,6 @@ class BookVoiceCastingViewModel(
     private var voices: List<ReadAloudVoice> = emptyList()
     private var bindings: List<BookVoiceBinding> = emptyList()
 
-    /** 音色 → 引擎显示名，进页面/刷新时取一次，给旁白的音色候选当副标题。 */
-    private var engineNames: Map<String, String> = emptyMap()
     private var loadJob: Job? = null
 
     init {
@@ -79,7 +76,6 @@ class BookVoiceCastingViewModel(
                     // （只有档案的补成角色、只有角色的补出档案），所以先跑它再读列表，
                     // 否则老角色会在这页显示成「还没有人物档案」。
                     val rows = BookCastStore.rowsForBook(bookUrl).associateBy { it.id }
-                    engineNames = VoicePoolStore.voiceEngineNames()
                     // 取满 500（与 prune/ensure 那几处同一口径）：DAO 是 `order by updatedAt desc
                     // limit :limit`，要的少了就把最久没动过的角色静默截掉，而每分配一章都可能多建几条。
                     bookKnowledgeGateway.getCharacterProfiles(bookUrl, 500)
@@ -143,7 +139,7 @@ class BookVoiceCastingViewModel(
                 id = voice.id,
                 name = voice.displayName,
                 engineType = voice.engineType,
-                engineName = engineNames[voice.id] ?: voice.engineId,
+                engineName = voice.engineId,
                 selectable = voice.available && voice.enabled,
             )
         }.sortedWith(
@@ -173,7 +169,7 @@ class BookVoiceCastingViewModel(
 
     /**
      * 一张角色卡。[profile] 为空 = 这个人只有配音角色行（档案被停用/删掉，或两套 id 对不上），
-     * 池、音色、变声、气泡都以角色行为准——那本来就是配音侧的权威值。
+     * 音色、绑定都以角色行为准——那本来就是配音侧的权威值。
      */
     private fun castingItem(
         profile: BookCharacterProfile?,
@@ -190,8 +186,6 @@ class BookVoiceCastingViewModel(
             description = castRoleLabelRes(role)?.let(appCtx::getString) ?: role,
             role = role,
             avatarUri = profile?.avatarUri,
-            poolLabel = row?.poolLabel ?: VoicePoolStore.poolNameOrEmpty(profile?.voiceAgeBand),
-            voiceEffect = row?.voiceEffect.orEmpty(),
             chapterCount = row?.chapterCount ?: 0,
             lineCount = row?.lineCount ?: 0,
             sortOrder = row?.sortOrder ?: 0,
@@ -200,7 +194,7 @@ class BookVoiceCastingViewModel(
     }
 
     /**
-     * 旁白的音色绑定。旁白不是角色，没有名字/声音池/变声器可存，只有这一条绑定：
+     * 旁白的音色绑定。旁白不是角色，没有名字/声音池可存，只有这一条绑定：
      * 空 voiceId 就是删掉绑定，朗读侧回落到朗读引擎自己的默认发音人。
      */
     private fun setNarratorVoice(voiceId: String) {

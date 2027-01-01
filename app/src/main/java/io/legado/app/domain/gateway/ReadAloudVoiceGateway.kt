@@ -15,20 +15,6 @@ interface ReadAloudVoiceGateway {
     suspend fun upsertVoice(voice: ReadAloudVoice)
     suspend fun deleteVoice(voice: ReadAloudVoice)
 
-    /**
-     * 原子删除某云引擎名下的音色及引用它们的单书绑定。
-     *
-     * 仅允许在用户显式删除引擎时调用；默认实现为测试替身提供事务内逐条删除，
-     * 生产实现由 Room 事务内按 engineId 批量清理音色与绑定。
-     */
-    suspend fun deleteCloudEngineVoices(engineId: String) {
-        withTransaction {
-            getVoices()
-                .filter { it.engineType == ReadAloudVoice.ENGINE_CLOUD && it.engineId == engineId }
-                .forEach { deleteVoice(it) }
-        }
-    }
-
     fun observeBindings(bookUrl: String): Flow<List<BookVoiceBinding>>
     suspend fun getBindings(bookUrl: String): List<BookVoiceBinding>
     suspend fun getBinding(

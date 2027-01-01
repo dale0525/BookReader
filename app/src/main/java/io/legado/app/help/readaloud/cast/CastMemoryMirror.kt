@@ -216,7 +216,7 @@ object CastMemoryMirror {
             val next = profile.copy(
                 aliasesJson = GSON.toJson(merged.aliases),
                 summary = merged.summary,
-                voiceAgeBand = VoicePoolStore.poolNameOrEmpty(profile.voiceAgeBand)
+                voiceAgeBand = normalizeCastPoolLabel(profile.voiceAgeBand)
                     .ifBlank { line.pool }
                     .takeIf { it.isNotBlank() } ?: profile.voiceAgeBand,
                 updatedAt = System.currentTimeMillis(),
@@ -358,7 +358,7 @@ object CastMemoryMirror {
             }
             rows.forEach { row ->
                 BookCastStore.updateCharacter(
-                    bookUrl, row.id, target, row.poolLabel, row.voiceId, row.voiceEffect,
+                    bookUrl, row.id, target, row.voiceId, row.poolLabel,
                 )
             }
         }
@@ -368,7 +368,7 @@ object CastMemoryMirror {
                 // 只有档案、还没导成配音角色的人：池直接落在档案那一栏（voiceAgeBand 存的就是池名）
                 val target = pool.trim().take(12)
                 profileNamed(bookUrl, name)?.takeIf {
-                    VoicePoolStore.poolNameOrEmpty(it.voiceAgeBand) != target
+                    normalizeCastPoolLabel(it.voiceAgeBand) != target
                 }?.let {
                     appDb.bookKnowledgeDao.upsertCharacterProfile(
                         it.copy(voiceAgeBand = target, updatedAt = System.currentTimeMillis()),
@@ -379,7 +379,7 @@ object CastMemoryMirror {
             rows.forEach { row ->
                 if (row.poolLabel != pool.trim().take(12)) {
                     BookCastStore.updateCharacter(
-                        bookUrl, row.id, row.name, pool, row.voiceId, row.voiceEffect,
+                        bookUrl, row.id, row.name, row.voiceId, pool,
                     )
                 }
             }
@@ -404,7 +404,7 @@ object CastMemoryMirror {
         AiCastPresetStore.markProfileEdited(bookUrl, profile.id, identityEdited = true)
         val row = appDb.bookCastMemoryDao.get(bookUrl) ?: return@withLock
         val aliases = profile.aliasNames()
-        val pool = VoicePoolStore.poolNameOrEmpty(profile.voiceAgeBand)
+        val pool = normalizeCastPoolLabel(profile.voiceAgeBand)
         val next = replaceLine(
             row.memory,
             Line(profile.name, aliases, profile.summary, pool),

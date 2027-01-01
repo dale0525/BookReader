@@ -11,7 +11,7 @@ import io.legado.app.data.entities.RegexCastRule
 
 /**
  * 正则角色与它的分组的读写。唯一入口是
- * [io.legado.app.help.readaloud.cast.RegexCastRuleStore]（界面与朗读服务都不直连本 DAO）。
+ * R1b 已移除正则角色业务，本 DAO 仅为旧表兼容保留。
  *
  * 范围判定（特定范围 / 排除范围）与官方替换规则同一口径：`scope LIKE '%' || 书名 || '%'`，
  * 空 = 不限。分组链是否停用放在 Store 里用 Kotlin 判，不写递归 SQL——树本来就要拉平成

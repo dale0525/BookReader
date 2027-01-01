@@ -149,62 +149,6 @@ class ContentProcessorSemanticIntegrationTest {
         }
     }
 
-    @Test fun oldBgmRecordsKeepTheirTargetAcrossStyleSwitchesAndAllConsumers() = runBlocking {
-        val sample = io.legado.app.support.ReaderSemanticFixtures
-        val raw = io.legado.app.model.localBook.LocalBookSemanticHtml.plainText(Jsoup.parse(sample.html).body().outerHtml())
-        book.origin = io.legado.app.constant.BookType.localTag
-        book.originName = "fixture.epub"
-        book.type = 0
-        val old = sample.expected.getAsJsonObject("bgm")
-        val saved = io.legado.app.data.entities.BgmSceneMark(book.bookUrl, 0,
-            old.get("paragraphOrdinal").asInt, old.get("poolName").asString, old.get("trackName").asString,
-            old.get("enabled").asBoolean, old.get("volume").asFloat, createdAt = 1000, updatedAt = 2000)
-        fixture.database.bgmSceneDao.put(saved)
-        BookHelp.saveText(book, chapter, raw)
-        for (enabled in listOf(true, false, true)) {
-            read.update { it.copy(adaptSpecialStyle = enabled) }
-            val processed = ContentProcessor.get(book).getContent(book, chapter, raw, includeTitle = false,
-                paragraphIndent = "", includePresentation = true,
-                localPresentationProvider = {
-                    val document = Jsoup.parse(sample.html)
-                    io.legado.app.model.localBook.LocalBookSemanticHtml.inlineDocumentCssSemantics(document) { sample.css }
-                    ReaderLocalPresentationResolver.resolve(document.body().outerHtml())
-                })
-            val current = ReaderChapterSourceParser.parse(0, "", processed.textList, false, enabled,
-                AndroidReaderHtmlSemanticTextResolver, bgmScenes = io.legado.app.help.readaloud.cast.BgmSceneStore
-                    .labelsForChapter(book.bookUrl, 0), localPresentation = processed.presentation)
-            if (enabled) {
-                assertTrue(textItems(current).any { it.style.link == "#chapter" })
-                assertTrue(textItems(current).any { it.style.fontWeight == 700 })
-            }
-            assertEquals(sample.body, current.semanticContent)
-            val ranges = io.legado.app.help.readaloud.cast.BgmSceneStore.positionsToOrdinals(current)
-            val target = current.paragraphs.single { it.ordinal == saved.paragraphOrdinal }
-            assertEquals(old.get("text").asString + "\n", current.semanticContent.substring(target.start, target.endExclusive))
-            assertEquals(saved.paragraphOrdinal, ranges.last { it.first <= target.start }.second)
-            assertEquals(saved, io.legado.app.help.readaloud.cast.BgmSceneStore.activeMark(book.bookUrl, 0, saved.paragraphOrdinal))
-            assertEquals(old.get("text").asString, io.legado.app.help.readaloud.cast.BgmSceneStore.overview(book, 0).single().preview.trim())
-            val web = io.legado.app.api.ReaderWebChapter.fromSource(current)
-            assertEquals(target.start, web.paragraphs[saved.paragraphOrdinal].start)
-            val speech = io.legado.app.feature.reader.core.readaloud.ReaderReadAloudChapter.create(0, "", current.semanticContent, listOf(0))
-            assertTrue(speech.paragraphs.any { it.chapterPosition == target.start && it.text == old.get("text").asString })
-            val found = SearchContentRepository(readSettingsGateway = read, otherSettingsGateway = other)
-                .search(book, old.get("text").asString, false, false).toList().last().single()
-            assertEquals("chapter\n".length + target.start, found.queryIndexInChapter)
-            assertEquals(listOf(saved), fixture.database.bgmSceneDao.getChapter(book.bookUrl, 0))
-        }
-        // Legacy online HTML is one stored paragraph even when it contains several visual lines.
-        book.origin = "source"
-        book.originName = ""
-        val html = "plain\n<usehtml><p>乙&amp;😀<br>尾</p></usehtml>\nafter"
-        BookHelp.saveText(book, chapter, html)
-        val processed = ContentProcessor.get(book).getContent(book, chapter, html, includeTitle = false, paragraphIndent = "")
-        val rows = io.legado.app.help.readaloud.cast.BgmSceneStore.paragraphTexts(processed.textList, true)
-        assertEquals(mapOf(0 to "plain", 1 to "乙&😀\n尾", 2 to "after"), rows)
-        assertEquals(rows[1], io.legado.app.help.readaloud.cast.BgmSceneStore.overview(book, 0).single().preview)
-        assertEquals(listOf(saved), fixture.database.bgmSceneDao.getChapter(book.bookUrl, 0))
-    }
-
     @Test fun localCrossNodeRulesAndJsExecuteOnceAndOnlyDropAmbiguousStyles() {
         book.origin = io.legado.app.constant.BookType.localTag
         book.originName = "fixture.epub"
@@ -338,29 +282,23 @@ class ContentProcessorSemanticIntegrationTest {
                     paragraphIndent = indent, includePresentation = true,
                     localPresentationProvider = { ReaderLocalPresentationResolver.resolve(html) })
                 assertEquals(raw == canonical.trim(), processed.sameTitleRemoved)
-                for (labels in listOf<Map<Int, String>?>(null, mapOf(0 to "<<甲（池）>>"))) {
-                    val current = ReaderChapterSourceParser.parse(0, "", processed.textList, false, true,
-                        castLabels = labels, localPresentation = processed.presentation)
-                    val label = if (labels == null) "" else "<<甲（池）>>"
-                    val heading = if (processed.sameTitleRemoved) "" else "${indent}chapter\n"
-                    assertEquals("${heading}${indent}正文“${label}链接”尾\n${indent}注释\n", current.semanticContent)
-                    assertEquals(if (processed.sameTitleRemoved) 0 else current.semanticContent.indexOf("chapter"),
-                        current.anchorPositions["heading"])
-                    assertEquals(current.semanticContent.indexOf("注释"), current.anchorPositions["note"])
-                    val measured = ReaderChapterBlockMeasurer(shaper, shaper, { null },
-                        castTracker = if (labels == null) null else io.legado.app.feature.reader.core.cast.CastMarkers.CastQuoteTracker(),
-                        castCapsuleWidthPx = { _, _, _, _ -> 10f }, castCapsuleHeightPx = 10f)
-                        .measure(current, measureStyle.copy(bodyIndentText = indent))
-                        as ReaderChapterMeasureResult.Success
-                    val page = ReaderPaginator.paginateBlocks(measured.blocks,
-                        ReaderPaginationConfig(0, "", 500, 1000, 0f, 0f, 0f, 0f, 10f, 8f)).single()
-                    if (labels != null) assertEquals(1, page.elements.filterIsInstance<ReaderElement.RoleCast>().size)
-                    val linked = page.elements.filterIsInstance<ReaderElement.Text>().filter { it.link == "#note" }
-                    assertEquals("链接", linked.joinToString("") { it.value })
-                    assertTrue(linked.all { it.drawsLinkUnderline && it.resolvedColorArgb(99) == 99 })
-                    assertEquals(linked.first(), page.elementAt((linked.first().bounds.left + linked.first().bounds.right) / 2f,
-                        (linked.first().bounds.top + linked.first().bounds.bottom) / 2f))
-                }
+                val current = ReaderChapterSourceParser.parse(0, "", processed.textList, false, true,
+                    localPresentation = processed.presentation)
+                val heading = if (processed.sameTitleRemoved) "" else "${indent}chapter\n"
+                assertEquals("${heading}${indent}正文“链接”尾\n${indent}注释\n", current.semanticContent)
+                assertEquals(if (processed.sameTitleRemoved) 0 else current.semanticContent.indexOf("chapter"),
+                    current.anchorPositions["heading"])
+                assertEquals(current.semanticContent.indexOf("注释"), current.anchorPositions["note"])
+                val measured = ReaderChapterBlockMeasurer(shaper, shaper, { null })
+                    .measure(current, measureStyle.copy(bodyIndentText = indent))
+                    as ReaderChapterMeasureResult.Success
+                val page = ReaderPaginator.paginateBlocks(measured.blocks,
+                    ReaderPaginationConfig(0, "", 500, 1000, 0f, 0f, 0f, 0f, 10f, 8f)).single()
+                val linked = page.elements.filterIsInstance<ReaderElement.Text>().filter { it.link == "#note" }
+                assertEquals("链接", linked.joinToString("") { it.value })
+                assertTrue(linked.all { it.drawsLinkUnderline && it.resolvedColorArgb(99) == 99 })
+                assertEquals(linked.first(), page.elementAt((linked.first().bounds.left + linked.first().bounds.right) / 2f,
+                    (linked.first().bounds.top + linked.first().bounds.bottom) / 2f))
             }
         }
     }
@@ -462,9 +400,9 @@ class ContentProcessorSemanticIntegrationTest {
         override fun jumpToChapter(chapterIndex: Int, chapterPos: Int) { jumped = chapterIndex to chapterPos; done.complete(Unit) }
         override fun setPendingTarget(pending: PendingBookmarkTarget?) { this.pending = pending; done.complete(Unit) }
     }
-    private fun delegate(host: Host, labels: Map<Int, String> = emptyMap()): ReadBookmarkNavigateDelegate {
+    private fun delegate(host: Host): ReadBookmarkNavigateDelegate {
         val settings = object : io.legado.app.domain.gateway.ReadAloudSettingsGateway {
-            override val settings = MutableStateFlow(io.legado.app.domain.model.settings.ReadAloudSettings(multiRoleCast = labels.isNotEmpty()))
+            override val settings = MutableStateFlow(io.legado.app.domain.model.settings.ReadAloudSettings())
             override val currentSettings get() = settings.value
             override suspend fun update(transform: (io.legado.app.domain.model.settings.ReadAloudSettings) -> io.legado.app.domain.model.settings.ReadAloudSettings) {
                 settings.value = transform(settings.value)
@@ -472,7 +410,7 @@ class ContentProcessorSemanticIntegrationTest {
         }
         return ReadBookmarkNavigateDelegate(scope,
             BookRepository(fixture.database.bookDao, fixture.database.bookChapterDao, fixture.database),
-            VerifyBookmarkTargetUseCase(), RelocateMarkingTargetUseCase(), host, settings, { _, _ -> labels })
+            VerifyBookmarkTargetUseCase(), RelocateMarkingTargetUseCase(), host, settings)
     }
     private fun bookmark(text: String, pos: Int) = Bookmark(bookName = book.name, bookAuthor = book.author,
         bookUrl = book.bookUrl, chapterIndex = 0, chapterName = chapter.title, chapterPos = pos, bookText = text)
@@ -539,19 +477,6 @@ class ContentProcessorSemanticIntegrationTest {
         delegate(host).navigateToMarking(marking)
         withTimeout(5_000) { host.done.await() }
         assertEquals(0 to 5, host.jumped)
-    }
-
-    @Test fun bookmarkCoordinatesIncludeEnabledReaderCastMarkers() = runBlocking {
-        val body = "前文“正文”"
-        val labels = mapOf(0 to "<<甲（池）>>")
-        BookHelp.saveText(book, chapter, body)
-        val host = Host()
-        delegate(host, labels).navigateToBookmark(bookmark("正文", 0))
-        withTimeout(5_000) { host.done.await() }
-        val readerSource = ReaderChapterSourceParser.parse(0, "", listOf(body), false, true,
-            AndroidReaderHtmlSemanticTextResolver, castLabels = labels)
-        assertTrue(readerSource.semanticContent.indexOf("正文") > body.indexOf("正文"))
-        assertEquals(0 to readerSource.semanticContent.indexOf("正文"), host.jumped)
     }
 
     @Test fun unanchoredPositionOnlyGetsSafeRangeCorrection() = runBlocking {

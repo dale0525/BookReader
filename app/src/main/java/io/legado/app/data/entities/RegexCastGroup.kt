@@ -10,7 +10,7 @@ import androidx.room.PrimaryKey
  * 列表交互（折叠、拖动排序、组开关）走同一套部件 [io.legado.app.ui.book.readaloud.cast.PoolTreeList]。
  *
  * 字段与 [VoicePoolGroupEntity] 保持一致：[parentId] 空串 = 根层，[order] 是同一父级下的手动顺序，
- * [enabled] 关掉等于整棵子树停用（停用链的判定在 RegexCastRuleStore.listGroups 拉平时算 usable）。
+ * [enabled] 关掉等于整棵子树停用（R1b 已移除正则角色业务，本表仅为旧数据兼容保留）。
  *
  * 被 [RegexCastRule.groupId] 引用；表 `regex_cast_groups` 对应 Room version 128，
  * 建表与迁移见 `DatabaseMigrations.migration_127_128`。

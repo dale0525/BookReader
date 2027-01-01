@@ -48,7 +48,7 @@ import kotlinx.coroutines.withContext
 /**
  * 官方人物卡片行右侧的动作菜单：展开行内编辑、设这个角色自己的气泡、换头像、删除这个角色。
  *
- * 卡片本身点下去是官方的人物详情页。这里只补官方没有的几件事——改名字/声音池、
+ * 卡片本身点下去是官方的人物详情页。这里只补官方没有的几件事——改名字、
  * 不设进详情页就能换头像，以及把角色连同它的分配句一起删掉，样式沿用官方书源列表
  * 那套「更多」溢出菜单（`BookSourceItemMenu`），不在卡片上摆两个裸图标。
  */
@@ -131,11 +131,10 @@ fun CastRoleRowActions(
 }
 
 /**
- * 角色行内编辑：名字 / 声音池 / 音色 / 变声器四行下拉 + 试听，与分配角色弹层同款组件。
+ * 角色行内编辑：名字 / 音色两行下拉 + 试听。
  *
- * 保存走 [BookCastStore.updateCharacter]：它会把名字与池同步进官方人物档案、
+ * 保存走 [BookCastStore.updateCharacter]：它会把名字同步进官方人物档案、
  * 改写所有分配句，并把选中的音色锁进 book_voice_bindings（发音链路读它）。
- * 变声器那一栏存的是**角色级**的 cast_characters.voiceEffect（全局，这个角色的所有句子都用它）。
  */
 @Composable
 fun CastRoleEditorPanel(
@@ -154,11 +153,7 @@ fun CastRoleEditorPanel(
     // 草稿 key 绑定最新 item：外部（Fish 在线音色选用并锁定）更新绑定后，
     // 旧草稿必须跟着刷新，否则保存时会把刚写下的新锁覆盖回旧值。
     var name by remember(item.subjectId, item.name) { mutableStateOf(item.name) }
-    var pool by remember(item.subjectId, item.poolLabel) { mutableStateOf(item.poolLabel) }
     var voiceId by remember(item.subjectId, item.voiceId) { mutableStateOf(item.voiceId) }
-    var voiceEffect by remember(item.subjectId, item.voiceEffect) {
-        mutableStateOf(item.voiceEffect)
-    }
     var voiceQuery by remember(item.subjectId, item.voiceId, item.voiceName) {
         mutableStateOf(
             data.voices.firstOrNull { it.id == item.voiceId }?.displayName
@@ -167,10 +162,8 @@ fun CastRoleEditorPanel(
         )
     }
     var expandedRow by remember(item.subjectId) { mutableStateOf<String?>(null) }
-    val voiceOptions = remember(data.voices, pool) {
-        data.voices
-            .filter { pool.isBlank() || it.poolNames.contains(pool.trim()) }
-            .map { CastOption(it.id, it.displayName) }
+    val voiceOptions = remember(data.voices) {
+        data.voices.map { CastOption(it.id, it.displayName) }
     }
     Column(
         modifier = Modifier
@@ -193,33 +186,12 @@ fun CastRoleEditorPanel(
                     onSelected = { option ->
                         data.characters.firstOrNull { it.id == option.key }?.let { c ->
                             name = c.name
-                            pool = c.poolLabel
                             voiceId = c.voiceId
-                            voiceEffect = c.voiceEffect
                             voiceQuery = data.voices
                                 .firstOrNull { it.id == c.voiceId }?.displayName.orEmpty()
                         }
                     },
                     onExpand = { open -> expandedRow = if (open) "name" else null },
-                ),
-                CastFieldSpec(
-                    id = "pool",
-                    label = stringResource(R.string.cast_voice_pool),
-                    value = pool,
-                    options = data.pools.map { CastOption(it, it) },
-                    expanded = expandedRow == "pool",
-                    onValueChange = { pool = it },
-                    onSelected = {
-                        pool = it.key
-                        if (voiceId.isNotBlank() &&
-                            data.voices.firstOrNull { it.id == voiceId }
-                                ?.poolNames?.contains(it.key) != true
-                        ) {
-                            voiceId = ""
-                            voiceQuery = ""
-                        }
-                    },
-                    onExpand = { open -> expandedRow = if (open) "pool" else null },
                 ),
                 CastFieldSpec(
                     id = "voice",
@@ -234,26 +206,12 @@ fun CastRoleEditorPanel(
                     },
                     onExpand = { open -> expandedRow = if (open) "voice" else null },
                 ),
-                CastFieldSpec(
-                    id = "effect",
-                    label = stringResource(R.string.cast_voice_effect_global),
-                    value = voiceEffect,
-                    options = data.effects.map { CastOption(it, it) },
-                    expanded = expandedRow == "effect",
-                    // 角色的**全局**变声器：这一份存在 cast_characters.voiceEffect，
-                    // 朗读侧每个角色句都按 characterId 读它，所以改一次全书生效。
-                    // 空 = 不变声，除非正文胶囊给那一句单独指定了预设（段级优先）。
-                    onValueChange = { voiceEffect = it },
-                    onSelected = { voiceEffect = it.key },
-                    onExpand = { open -> expandedRow = if (open) "effect" else null },
-                ),
             ),
         )
         // 试听：用角色声音池那里可自定义的默认试听文本
         VoiceAuditionButton(
             voiceId = voiceId,
             text = remember(context) { VoiceAudition.defaultPreviewText(context) },
-            effect = voiceEffect,
             modifier = Modifier.fillMaxWidth(),
         )
         if (onBrowseFishVoice != null) {
@@ -277,9 +235,7 @@ fun CastRoleEditorPanel(
                             bookUrl = bookUrl,
                             characterId = item.subjectId,
                             name = name,
-                            poolLabel = pool,
                             voiceId = voiceId,
-                            voiceEffect = voiceEffect,
                         )
                         if (ok) {
                             // 正文重排在 updateCharacter 里按「改的是不是正文看得见的那几栏」决定
@@ -296,7 +252,7 @@ fun CastRoleEditorPanel(
 /**
  * 旁白行内编辑：只有一行「音色」。
  *
- * 旁白不是角色——没有名字、不进声音池、也没有角色级变声器那一列可写
+ * 旁白不是角色——没有名字、不进声音池，只有音色绑定可写
  * （那些都存在 cast_characters 上，旁白在表里没有行）。所以这里只摆真正生效的
  * 那一件事：book_voice_bindings 里 (narrator, narrator) 的音色绑定。
  * 选「跟随朗读引擎」等于删掉这条绑定，朗读侧回落到引擎自己的默认发音人。
@@ -355,7 +311,6 @@ fun CastNarratorEditorPanel(
         VoiceAuditionButton(
             voiceId = voiceId,
             text = remember(context) { VoiceAudition.defaultPreviewText(context) },
-            effect = "",
             modifier = Modifier.fillMaxWidth(),
         )
         if (onBrowseFishVoice != null) {

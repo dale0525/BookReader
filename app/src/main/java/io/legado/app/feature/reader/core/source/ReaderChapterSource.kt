@@ -1,7 +1,6 @@
 package io.legado.app.feature.reader.core.source
 
 import io.legado.app.domain.model.TextProjection
-import io.legado.app.feature.reader.core.cast.CastMarkers
 import io.legado.app.feature.reader.core.semantic.ReaderSemanticContract
 
 sealed interface ReaderChapterSourceBlock {
@@ -52,17 +51,6 @@ sealed interface ReaderChapterInlineSource {
     ) : ReaderChapterInlineSource
     data class BlankLine(override val chapterPosition: Int) : ReaderChapterInlineSource
 
-    /**
-     * 段首背景音乐胶囊：只占行内宽度，不占任何语义字符（[semanticContent] UTF-16 内容不变），
-     * 所以朗读链路读不到它，正文文字也与不开时完全一致。锚点是段落序号，
-     * 与 BgmSceneStore.paragraphTexts 同一套计数。
-     */
-    data class BgmScene(
-        override val chapterPosition: Int,
-        val paragraphIndex: Int,
-        val poolName: String,
-        val trackName: String,
-    ) : ReaderChapterInlineSource
 }
 
 data class ReaderLocalImagePresentation(
@@ -96,7 +84,7 @@ data class ReaderChapterSource(
     val characterCount: Int,
     /** Body text in UTF-16 code units; titles and visual capsules are outside this space. */
     val semanticContent: String = "",
-    /** Stored BGM ordinals identify input paragraphs, including a whole rich-text block. */
+    /** Input paragraph ordinals and positions for content processing/tests. */
     val paragraphs: List<ReaderSourceParagraph> = emptyList(),
     val anchorPositions: Map<String, Int> = emptyMap(),
 ) {
@@ -133,18 +121,6 @@ object ReaderChapterSourceParser {
         includeTitle: Boolean,
         adaptSpecialStyle: Boolean,
         htmlSemanticTextResolver: ReaderHtmlSemanticTextResolver? = null,
-        /**
-         * 多角色分配：null = 关闭（行为与原版逐字节一致）。非 null = 开启：锚点开引号后
-         * 插入命中的 `<<名字（池）>>` 标记（占语义坐标，朗读链路当普通文本读，
-         * 渲染层展开成胶囊）；未命中的锚点不插文本，由测量侧同规则跟踪器就地
-         * 合成「未分配」占位胶囊。
-         */
-        castLabels: Map<Int, String>? = null,
-        /**
-         * 背景音乐分配：段落序号 → (音乐池名, 指定曲目名)。空 = 关闭。
-         * 只在段首挂一个视觉胶囊，不向正文注入任何字符。
-         */
-        bgmScenes: Map<Int, Pair<String, String>> = emptyMap(),
         localPresentation: ReaderLocalPresentation? = null,
     ): ReaderChapterSource {
         val appearance = localPresentation?.bind(if (paragraphs.isEmpty()) "" else paragraphs.joinToString("\n", postfix = "\n"))
@@ -156,8 +132,6 @@ object ReaderChapterSourceParser {
         val sourceParagraphs = mutableListOf<ReaderSourceParagraph>()
         var position = 0
         var ordinal = -1
-        // 多角色分配锚点跟踪器：与测量侧 CastQuoteTracker 同规则，保证 ordinal 一致
-        val castTracker = CastMarkers.CastQuoteTracker()
         if (includeTitle && title.isNotBlank()) {
             result += ReaderTitleSegmentation().blocks(title)
         }
@@ -167,12 +141,6 @@ object ReaderChapterSourceParser {
             val start = position
             fun recordParagraph() {
                 if (paragraphIndex >= 0) sourceParagraphs += ReaderSourceParagraph(paragraphIndex, start, position)
-            }
-            fun addBgmScene() {
-                bgmScenes[paragraphIndex]?.let { (pool, track) ->
-                    result += ReaderChapterSourceBlock.Paragraph(listOf(
-                        ReaderChapterInlineSource.BgmScene(start, paragraphIndex, pool, track)), start)
-                }
             }
             if (adaptSpecialStyle && trimmed == "[newpage]") {
                 if (projection != null) edits += TextProjection.Edit(inputPosition, inputPosition + rawParagraph.length + 1, 0)
@@ -188,7 +156,6 @@ object ReaderChapterSourceParser {
                 if (projection != null) edits += TextProjection.Edit(inputPosition,
                     inputPosition + rawParagraph.length, semanticLength)
                 inputPosition += rawParagraph.length + 1
-                addBgmScene()
                 result += ReaderChapterSourceBlock.Html(html, position, semanticLength)
                 semanticContent.append(semanticText).append(ReaderSemanticContract.PARAGRAPH_BREAK)
                 position += semanticLength + 1
@@ -198,23 +165,13 @@ object ReaderChapterSourceParser {
             val inlineItems = mutableListOf<ReaderChapterInlineSource>()
             val paragraphPosition = position
             var cursor = 0
-            // 多角色分配：在 Text 片段内把标记插到对应开引号后，并推进全局引号计数
-            fun injectCast(text: String, start: Int): String {
-                val labels = castLabels ?: return text
-                return CastMarkers.injectParagraph(text, castTracker, labels,
-                    onInsert = if (projection == null) null else { offset, count ->
-                        edits += TextProjection.Edit(inputPosition + start + offset,
-                            inputPosition + start + offset, count, inheritPrevious = true)
-                    })
-            }
             imagePattern.findAll(rawParagraph).forEach { match ->
                 if (cursor < match.range.first) {
                     val text = rawParagraph.substring(cursor, match.range.first)
                     if (text.isNotEmpty()) {
-                        val castText = injectCast(text, cursor)
-                        inlineItems += ReaderChapterInlineSource.Text(castText, position)
-                        semanticContent.append(castText)
-                        position += castText.length
+                        inlineItems += ReaderChapterInlineSource.Text(text, position)
+                        semanticContent.append(text)
+                        position += text.length
                     }
                 }
                 if (projection != null) edits += TextProjection.Edit(inputPosition + match.range.first,
@@ -227,13 +184,11 @@ object ReaderChapterSourceParser {
             if (cursor < rawParagraph.length) {
                 val text = rawParagraph.substring(cursor)
                 if (text.isNotEmpty()) {
-                    val castText = injectCast(text, cursor)
-                    inlineItems += ReaderChapterInlineSource.Text(castText, position)
-                    semanticContent.append(castText)
-                    position += castText.length
+                    inlineItems += ReaderChapterInlineSource.Text(text, position)
+                    semanticContent.append(text)
+                    position += text.length
                 }
             }
-            if (inlineItems.isNotEmpty()) addBgmScene()
             if (inlineItems.isNotEmpty()) {
                 result += ReaderChapterSourceBlock.Paragraph(inlineItems, paragraphPosition)
             }

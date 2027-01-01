@@ -289,7 +289,6 @@ class ReadAloudConfigContentAiPanelTest {
                 onIntent = { intents += it },
                 onPlayerIntent = {},
                 selectedTab = 2,
-                bgmSceneActionsEnabled = false,
                 aiReadiness = ReadAloudAiReadiness(),
             )
         }
@@ -314,41 +313,4 @@ class ReadAloudConfigContentAiPanelTest {
         )
     }
 
-    @Test
-    fun `multi role cast stays independent from ai master switch`() {
-        val app = setUpApp()
-        val intents = mutableListOf<ReadBookIntent>()
-        setContent {
-            ReadAloudConfigContent(
-                state = ReadBookUiState(
-                    useMultiSpeaker = true,
-                    enableSpeechEmotion = true,
-                    multiRoleCast = false,
-                ),
-                playerState = ReadAloudPlayerUiState(),
-                onIntent = { intents += it },
-                onPlayerIntent = {},
-                selectedTab = 2,
-                bgmSceneActionsEnabled = false,
-                aiReadiness = ReadAloudAiReadiness(),
-            )
-        }
-        compose.onNode(
-            hasText(app.getString(R.string.read_aloud_ai_master_title)) and isToggleable()
-        ).assertIsOn()
-        compose.onNode(
-            hasText(app.getString(R.string.multi_role_cast)) and isToggleable()
-        )
-            .assertIsOff()
-            .performClick()
-        compose.waitForIdle()
-        assertEquals(listOf<ReadBookIntent>(ReadBookIntent.SetMultiRoleCast(true)), intents)
-
-        // 快捷入口在整面板里同样发出预期意图。
-        intents.clear()
-        compose.onNodeWithText(app.getString(R.string.read_aloud_ai_quick_preview_title))
-            .performClick()
-        compose.waitForIdle()
-        assertTrue(intents.contains(ReadBookIntent.OpenChapterSpeechPreview))
     }
-}

@@ -57,7 +57,7 @@ class LegacyBindingMigrationTest {
             CastCharacter(id = "cast-1", bookUrl = bookUrl, name = "张三", poolLabel = "男青年", voiceId = "voice-A"),
         )
 
-        CastAssignmentStore.backfillVoiceBindings(bookUrl)
+        LegacyVoiceBindingBackfill.backfill(bookUrl)
 
         val binding = db.readAloudVoiceDao.getBinding(
             bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "cast-1",
@@ -131,7 +131,7 @@ class LegacyBindingMigrationTest {
             ),
         )
 
-        CastAssignmentStore.backfillVoiceBindings(bookUrl)
+        LegacyVoiceBindingBackfill.backfill(bookUrl)
 
         val binding = db.readAloudVoiceDao.getBinding(
             bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "cast-1",
@@ -156,7 +156,7 @@ class LegacyBindingMigrationTest {
             CastCharacter(id = "cast-alias", bookUrl = bookUrl, name = "小花", poolLabel = "女青年", voiceId = "voice-A"),
         )
 
-        CastAssignmentStore.backfillVoiceBindings(bookUrl)
+        LegacyVoiceBindingBackfill.backfill(bookUrl)
 
         val canonical = db.readAloudVoiceDao.getBinding(
             bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "prof-1",
@@ -186,7 +186,7 @@ class LegacyBindingMigrationTest {
             CastCharacter(id = "cast-amb", bookUrl = bookUrl, name = "小花", poolLabel = "女青年", voiceId = "voice-A"),
         )
 
-        CastAssignmentStore.backfillVoiceBindings(bookUrl)
+        LegacyVoiceBindingBackfill.backfill(bookUrl)
 
         assertNull(db.readAloudVoiceDao.getBinding(bookUrl, "character", "prof-1"))
         assertNull(db.readAloudVoiceDao.getBinding(bookUrl, "character", "prof-2"))

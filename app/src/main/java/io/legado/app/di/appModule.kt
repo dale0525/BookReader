@@ -296,12 +296,6 @@ import io.legado.app.ui.config.themeManage.ThemeManageViewModel
 import io.legado.app.ui.dict.DictViewModel
 import io.legado.app.ui.dict.rule.DictRuleViewModel
 import io.legado.app.help.readaloud.cast.AiCastAssignUseCase
-import io.legado.app.help.readaloud.cast.AiSceneAssignUseCase
-import io.legado.app.ui.book.readaloud.cast.VoiceEffectViewModel
-import io.legado.app.ui.book.readaloud.cast.BgmPoolViewModel
-import io.legado.app.ui.book.readaloud.cast.RegexCastRuleViewModel
-import io.legado.app.ui.book.readaloud.cast.MultiRoleRuleViewModel
-import io.legado.app.ui.book.readaloud.cast.MultiRoleRecognitionViewModel
 import io.legado.app.ui.highlightTagRule.HighlightTagRuleViewModel
 import io.legado.app.ui.login.SourceLoginViewModel
 import io.legado.app.ui.main.MainNavRouteTracker
@@ -571,13 +565,7 @@ val appModule = module {
     viewModelOf(::RssSourceImportViewModel)
     viewModelOf(::ImportTxtTocRuleViewModel)
     viewModelOf(::HighlightTagRuleViewModel)
-    viewModelOf(::MultiRoleRuleViewModel)
-    viewModelOf(::BgmPoolViewModel)
-    viewModelOf(::RegexCastRuleViewModel)
-    viewModelOf(::VoiceEffectViewModel)
-    viewModelOf(::MultiRoleRecognitionViewModel)
     singleOf(::AiCastAssignUseCase)
-    singleOf(::AiSceneAssignUseCase)
     viewModelOf(::TagGroupRuleViewModel)
     viewModelOf(::DictViewModel)
     viewModelOf(::RssSourceViewModel)
@@ -794,7 +782,6 @@ val appModule = module {
             readBookStyleConfigRepository = get(),
             readAloudSettingsRepository = get(),
             aiCastAssignUseCase = get(),
-            aiSceneAssignUseCase = get(),
             localPreferencesRepository = get(),
             highlightRuleRepository = get(),
             uploadRepository = get(),

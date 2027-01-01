@@ -8,8 +8,7 @@ import androidx.room.PrimaryKey
 /**
  * 声音池分组：**独立实体**，可嵌套（parentId 指回本表，空串 = 根层），行为等同文件夹。
  *
- * 旧版是 `voice_pools.groupName` 那个纯字符串（只能一层、改名要全表改写）。
- * 首次进入声音池页时由 [io.legado.app.help.readaloud.cast.VoicePoolStore] 一次性升级成这里的行。
+ * R1b 已移除声音池业务与界面，本表仅为 Room schema 兼容保留。
  */
 @Entity(
     tableName = "voice_pool_groups",
@@ -41,8 +40,7 @@ data class VoicePoolGroupEntity(
 /**
  * 声音池：音色的粗分类集合（男童/女少女/卡通人物…），用户可增删改。
  *
- * 替代旧 VoicePool 枚举成为权威来源；分配角色悬浮窗的「声音池」下拉只列启用的池。
- * 默认 13 池首次使用时种子化（见 VoicePoolStore），全部可删除。
+ * R1b 已移除声音池业务，本表仅为 Room schema 兼容保留。
  */
 @Entity(
     tableName = "voice_pools",

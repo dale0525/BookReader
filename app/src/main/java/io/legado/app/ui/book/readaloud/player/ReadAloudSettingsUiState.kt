@@ -25,8 +25,6 @@ enum class ReadAloudConfigOption {
     SpeechAnalysisReasoningLevel,
     UseMultiSpeaker,
     EnableSpeechEmotion,
-    MultiRoleCast,
-    BgmAssign,
     ReadChapterTitle,
     ContentSplit,
     PreDownloadNum,
@@ -53,8 +51,6 @@ data class ReadAloudSettingsUiState(
     val speechAnalysisReasoningLevel: String = "",
     val useMultiSpeaker: Boolean = true,
     val enableSpeechEmotion: Boolean = true,
-    val multiRoleCast: Boolean = false,
-    val bgmAssign: Boolean = false,
     /** 每章开头是否朗读章节标题；与正文标题是否显示无关。 */
     val readChapterTitle: Boolean = true,
     val readAloudContentSplitMode: String = "default",

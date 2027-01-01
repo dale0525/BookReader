@@ -107,13 +107,7 @@ import io.legado.app.ui.book.readRecord.ReadRecordOverviewRouteScreen
 import io.legado.app.ui.book.readRecord.ReadRecordRouteScreen
 import io.legado.app.ui.book.readaloud.ReadAloudPlayerOverlayBus
 import io.legado.app.ui.book.readaloud.cache.TtsCacheRouteScreen
-import io.legado.app.ui.book.readaloud.cast.BgmPoolRouteScreen
-import io.legado.app.ui.book.readaloud.cast.CastCapsuleStyleRouteScreen
-import io.legado.app.ui.book.readaloud.cast.MultiRoleRecognitionRouteScreen
 import io.legado.app.ui.book.readaloud.cast.MultiRoleRuleRouteScreen
-import io.legado.app.ui.book.readaloud.cast.RegexCastRuleRouteScreen
-import io.legado.app.ui.book.readaloud.cast.VoiceEffectRouteScreen
-import io.legado.app.ui.book.readaloud.cast.VoicePoolRouteScreen
 import io.legado.app.ui.book.readaloud.casting.BookVoiceCastingScreen
 import io.legado.app.ui.book.readaloud.casting.BookVoiceCastingViewModel
 import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsEffect
@@ -1032,9 +1026,6 @@ fun MainActivity.mainEntryProvider(
                     )
                 },
                 onOpenAiSettings = { onNavigateToRoute(MainRouteSettingsAi) },
-                onOpenReadAloudSubPage = { page ->
-                    onNavigateToRoute(page.toMainRoute())
-                },
                 onOpenTtsEnginesAndVoices = { initialTab ->
                     onNavigateToRoute(
                         MainRouteCloudTtsEngines(
@@ -1834,52 +1825,16 @@ fun MainActivity.mainEntryProvider(
     entry<MainRouteMultiRoleRule> {
         MultiRoleRuleRouteScreen(
             onBackClick = { onNavigateBack() },
-            onNavigateToVoicePool = { pushRoute(MainRouteVoicePool) },
-            onNavigateToBgmPool = { pushRoute(MainRouteBgmPool) },
-            onNavigateToVoiceEffect = { pushRoute(MainRouteVoiceEffect) },
-            onNavigateToCapsuleStyle = { pushRoute(MainRouteCastCapsuleStyle) },
             onNavigateToEngines = { pushRoute(MainRouteCloudTtsEngines()) },
-            onNavigateToRecognition = { pushRoute(MainRouteMultiRoleRecognition) },
-            onNavigateToRegexCast = { pushRoute(MainRouteRegexCastRule) },
             onNavigateToCastModel = { pushRoute(MainRouteSettingsAi) },
         )
     }
 
-    entry<MainRouteCastCapsuleStyle> {
-        CastCapsuleStyleRouteScreen(
-            onBackClick = { onNavigateBack() },
-        )
-    }
 
-    entry<MainRouteVoicePool> {
-        VoicePoolRouteScreen(
-            onBackClick = { onNavigateBack() }
-        )
-    }
 
-    entry<MainRouteBgmPool> {
-        BgmPoolRouteScreen(
-            onBackClick = { onNavigateBack() }
-        )
-    }
 
-    entry<MainRouteVoiceEffect> {
-        VoiceEffectRouteScreen(
-            onBackClick = { onNavigateBack() },
-        )
-    }
 
-    entry<MainRouteMultiRoleRecognition> {
-        MultiRoleRecognitionRouteScreen(
-            onBackClick = { onNavigateBack() }
-        )
-    }
 
-    entry<MainRouteRegexCastRule> {
-        RegexCastRuleRouteScreen(
-            onBackClick = { onNavigateBack() },
-        )
-    }
 
     entry<MainRouteAbout> {
         val viewModel = koinViewModel<AboutViewModel>()
@@ -2124,13 +2079,7 @@ private fun MainEntryNavigation.SettingsDestinationContent(
         SettingsSearchPage.ReadAloud -> {
             MultiRoleRuleRouteScreen(
                 onBackClick = { onNavigateBack() },
-                onNavigateToVoicePool = { pushRoute(MainRouteVoicePool) },
-                onNavigateToBgmPool = { pushRoute(MainRouteBgmPool) },
-                onNavigateToVoiceEffect = { pushRoute(MainRouteVoiceEffect) },
-                onNavigateToCapsuleStyle = { pushRoute(MainRouteCastCapsuleStyle) },
                 onNavigateToEngines = { pushRoute(MainRouteCloudTtsEngines()) },
-                onNavigateToRecognition = { pushRoute(MainRouteMultiRoleRecognition) },
-                onNavigateToRegexCast = { pushRoute(MainRouteRegexCastRule) },
                 onNavigateToCastModel = { pushRoute(MainRouteSettingsAi) },
             )
         }

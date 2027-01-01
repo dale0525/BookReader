@@ -3,21 +3,15 @@ package io.legado.app.feature.reader.core.cast
 /**
  * 多角色分配标记：`<<角色名（声音池）>>`。
  *
- * 权威存储是 `chapter_role_assignments` 表；构建章节内容（ContentProcessor 之后、
- * ReaderChapterSourceParser 之前）把已分配标记注入到对应锚点开引号之后：
- * 阅读器测量期把标记展开成行内角色胶囊（`ReaderMeasuredInlineItem.RoleCast`），
- * 朗读链路把标记当普通文本（“TTS 也读得到”角色名）。未分配的锚点不落文本——
- * 由测量侧同规则跟踪器就地合成「未分配」占位胶囊，不占语义坐标。
- * 原文缓存不被改写，本地 txt 的字节偏移体系不受影响，
- * 关闭开关或重新拉取源文也不会丢分配。
- *
- * 具体符号（`<<` `>>` `（` `）`）来自 [CastSyntaxHolder.current]，用户在
- * 「多角色规则 → 多角色识别」里可改；本对象只做转发，不写字面量。
+ * 权威存储是 `chapter_role_assignments` 表；朗读链路把标记当普通文本
+ * （“TTS 也读得到”角色名），并在送进引擎前按 [strip]/[stripKeepingOffsets] 去掉。
+ * 正文行内角色胶囊与自定义符号配置已在 R1b 移除，本对象固定使用默认符号
+ * `<<` `>>` `（` `）`；原文缓存不被改写，本地 txt 的字节偏移体系不受影响。
  */
 object CastMarkers {
 
-    /** 当前生效的符号配置；名字里禁止出现的字符由它定义。 */
-    private val syntax: CastSyntax get() = CastSyntaxHolder.current
+    /** 固定默认符号配置；名字里禁止出现的字符由它定义。 */
+    private val syntax: CastSyntax = CastSyntax.DEFAULT
 
     /** 成对引号表（与朗读分段器一致）：开 → 闭。不参与用户配置，见 [CastSyntax] 说明。 */
     val QuotePairs: List<Pair<Char, Char>> = listOf(
@@ -32,17 +26,6 @@ object CastMarkers {
      */
     val CloseOnlyQuotes: Set<Char> =
         QuotePairs.map { it.second }.toSet() - QuotePairs.map { it.first }.toSet()
-
-    /**
-     * [QuotePairs] 里「单引号」那一类的**开**字符（弯单引号 `‘` 与直单引号 `'`）。
-     *
-     * 中文排版用单引号包内心独白（心声），双引号/方头引号（`“ ” 「 」 『 』`）是正常台词，
-     * 所以这一档只认单引号。唯一的消费方是
-     * [io.legado.app.help.readaloud.cast.CastAssignmentStore.thoughtOrdinals] 与 AI 分配那一趟：
-     * 它们据此决定新建分配行时要不要默认给那句套上
-     * [io.legado.app.help.readaloud.effect.VoiceEffectStore.THOUGHT_EFFECT]。
-     */
-    val SingleQuoteOpens: Set<Char> = setOf('‘', '\'')
 
     /** 一个还没闭合的引号：期望的闭符号、它占用的锚点序号（非锚点为 -1）、开符号在流里的下标。 */
     private class Frame(val close: Char, val ordinal: Int, val openAt: Int)

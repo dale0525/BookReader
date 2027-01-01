@@ -174,12 +174,6 @@ class ReadAloudPlayerViewModel(
                 ReadAloudConfigOption.EnableSpeechEmotion ->
                     readAloudSettingsGateway.update { it.copy(enableSpeechEmotion = selected) }
 
-                ReadAloudConfigOption.MultiRoleCast ->
-                    readAloudSettingsGateway.update { it.copy(multiRoleCast = selected) }
-
-                ReadAloudConfigOption.BgmAssign ->
-                    readAloudSettingsGateway.update { it.copy(bgmAssign = selected) }
-
                 ReadAloudConfigOption.ReadChapterTitle ->
                     readAloudSettingsGateway.update { it.copy(readChapterTitle = selected) }
 
@@ -345,8 +339,6 @@ private fun toReadAloudSettingsUiState(
     speechAnalysisReasoningLevel = aloud.speechAnalysisReasoningLevel,
     useMultiSpeaker = aloud.useMultiSpeaker,
     enableSpeechEmotion = aloud.enableSpeechEmotion,
-    multiRoleCast = aloud.multiRoleCast,
-    bgmAssign = aloud.bgmAssign,
     readChapterTitle = aloud.readChapterTitle,
     readAloudContentSplitMode = aloud.contentSplitMode,
     readAloudContentSplitSymbols = aloud.contentSplitSymbols,

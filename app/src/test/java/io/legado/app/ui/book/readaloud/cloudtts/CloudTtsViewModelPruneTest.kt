@@ -260,7 +260,7 @@ class CloudTtsViewModelPruneTest {
             )
             val engineGateway = FakeEngineGateway(
                 MutableStateFlow(listOf(engineA, engineB)),
-                onDelete = { engineId -> voiceGateway.deleteCloudEngineVoices(engineId) },
+                onDelete = { engineId -> voiceGateway.removeEngineVoices(engineId) },
             )
             val bookB = Book(bookUrl = bindingB.bookUrl, name = "Book B").apply {
                 setTtsEngine(selectionB)
@@ -371,7 +371,7 @@ class CloudTtsViewModelPruneTest {
         override suspend fun getVoice(id: String): ReadAloudVoice? = voices[id]
         override suspend fun upsertVoice(voice: ReadAloudVoice) { voices[voice.id] = voice }
         override suspend fun deleteVoice(voice: ReadAloudVoice) { voices.remove(voice.id) }
-        override suspend fun deleteCloudEngineVoices(engineId: String) {
+        fun removeEngineVoices(engineId: String) {
             val doomedIds = voices.values
                 .filter { it.engineType == ReadAloudVoice.ENGINE_CLOUD && it.engineId == engineId }
                 .mapTo(mutableSetOf()) { it.id }

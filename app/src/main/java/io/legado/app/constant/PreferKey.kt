@@ -304,9 +304,9 @@ object PreferKey {
     /** 全局「情绪语气演绎」开关：关闭时对任何云 TTS 都不注入情绪（含 Fish 方括号标签）。 */
     const val enableSpeechEmotion = "enableSpeechEmotion"
     const val useMultiSpeaker = "useMultiSpeaker"
-    /** 多角色分配：开启后正文对话引号内渲染角色胶囊，点击可分配角色（与多角色朗读独立）。 */
+    /** R1b 已删除的多角色分配开关：仅保留键名供旧备份恢复时静默忽略。 */
     const val multiRoleCast = "multiRoleCast"
-    /** 背景音乐分配：正文段首配乐胶囊 + 朗读时的独立配乐轨。 */
+    /** R1b 已删除的背景音乐分配开关：仅保留键名供旧备份恢复时静默忽略。 */
     const val bgmAssign = "bgmAssign"
     /**
      * 朗读章节标题：与正文「标题位置=隐藏」独立——关掉标题显示、标题仍可能被念出来，

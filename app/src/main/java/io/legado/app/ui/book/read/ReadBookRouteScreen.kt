@@ -83,8 +83,6 @@ import io.legado.app.help.IntentHelp
 import io.legado.app.model.ReadBook
 import io.legado.app.model.SourceCallBack
 import io.legado.app.ui.book.read.page.entities.PageDirection
-import io.legado.app.ui.book.read.sheet.CastSheetVisuals
-import io.legado.app.ui.book.read.sheet.LocalCastSheetVisuals
 import io.legado.app.ui.book.read.sheet.ReaderBookSheetRoute
 import io.legado.app.ui.book.read.sheet.ReaderBookSourceActions
 import io.legado.app.ui.book.read.sheet.TextSelectMenuConfigSheet
@@ -164,7 +162,6 @@ fun ReadBookRouteScreen(
     onOpenChapterSpeechPreview: (bookUrl: String, chapterIndex: Int, segmentId: String?) -> Unit =
         { _, _, _ -> },
     onOpenAiSettings: () -> Unit = {},
-    onOpenReadAloudSubPage: (ReadAloudSubPage) -> Unit = {},
     onOpenTtsEnginesAndVoices: (Int?) -> Unit = {},
     onOpenTtsCache: () -> Unit = {},
     onOpenSourceEdit: (sourceUrl: String) -> Unit,
@@ -421,9 +418,6 @@ fun ReadBookRouteScreen(
                                 )
                             }
                             ReadBookEffect.OpenAiSettings -> onOpenAiSettings()
-                            is ReadBookEffect.OpenReadAloudSubPage -> {
-                                onOpenReadAloudSubPage(effect.page)
-                            }
                             is ReadBookEffect.OpenTtsEnginesAndVoices ->
                                 onOpenTtsEnginesAndVoices(effect.initialTab)
                             ReadBookEffect.OpenTtsCache -> onOpenTtsCache()
@@ -857,15 +851,7 @@ fun ReadBookRouteScreen(
                 seekState = viewModel.seekState,
             )
             if (featureOverlaysInitialized) {
-                // 正文内新做的悬浮窗（分配角色 / 分配表 / AI 分配 / 背景音乐 / 听书下载）用底栏
-                // 同一份模糊与玻璃数据源；消费方是 CastSheetCard 里的 LocalCastSheetVisuals。
-                CompositionLocalProvider(
-                    LocalCastSheetVisuals provides CastSheetVisuals(
-                        backdrop = menuBackdrop,
-                        hazeState = menuHazeState.takeIf { useMenuHazeSource },
-                    ),
-                ) {
-                    ReadBookOverlayRoute(
+                ReadBookOverlayRoute(
                         viewModel = viewModel,
                         state = state,
                         preferences = readPreferences,
@@ -993,7 +979,6 @@ fun ReadBookRouteScreen(
                             viewModel.onIntent(ReadBookIntent.ClearBookmarkBadgeImage)
                         },
                     )
-                }
             }
             ReaderPerfTrace.marker("compose.selection.begin")
             CompositionLocalProvider(

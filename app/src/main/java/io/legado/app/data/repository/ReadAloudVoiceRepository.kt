@@ -45,13 +45,6 @@ class ReadAloudVoiceRepository(
         dao.deleteVoice(voice.toEntity())
     }
 
-    override suspend fun deleteCloudEngineVoices(engineId: String) = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            dao.deleteBindingsByEngine(engineId)
-            dao.deleteVoicesByEngine(engineId)
-        }
-    }
-
     override fun observeBindings(bookUrl: String): Flow<List<BookVoiceBinding>> =
         dao.observeBindings(bookUrl).map { bindings ->
             bindings.map(BookVoiceBindingEntity::toDomain)

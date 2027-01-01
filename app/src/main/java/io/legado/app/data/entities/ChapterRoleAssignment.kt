@@ -31,14 +31,7 @@ data class ChapterRoleAssignment(
     val characterName: String = "",
     /** 冗余声音池标签（女青年等），同上。 */
     val voicePoolLabel: String = "",
-    /**
-     * **只作用于这一句**的变声器预设名，空 = 不变声。
-     *
-     * 与 [CastCharacter.voiceEffect] 分开存：那一列是角色级的全局值（只有「人物与角色配音」
-     * 页会写），正文胶囊确认的是用户对着这一句话点的，作用域就得停在这一句。
-     * 朗读时按「段级 → 角色全局」的顺序取，见
-     * [io.legado.app.help.readaloud.effect.VoiceEffectStore]。
-     */
+    /** 旧版段级变声器预设名，空 = 不变声；仅为旧表兼容保留。 */
     @androidx.room.ColumnInfo(defaultValue = "''")
     val voiceEffect: String = "",
     val createdAt: Long = System.currentTimeMillis(),

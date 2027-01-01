@@ -42,9 +42,8 @@ class ReaderSemanticContractTest {
     }
 
     @Test
-    fun titlesBgmAndPageMarkersAreOutsideBodySpace() {
-        val source = ReaderChapterSourceParser.parse(0, "标题", listOf("A😀B", "[newpage]"), true, true,
-            bgmScenes = mapOf(0 to ("pool" to "song")))
+    fun titlesAndPageMarkersAreOutsideBodySpace() {
+        val source = ReaderChapterSourceParser.parse(0, "标题", listOf("A😀B", "[newpage]"), true, true)
         assertEquals("A😀B\n", source.semanticContent)
         assertTrue(ReaderSemanticContract.validate(source).isEmpty())
         assertTrue(ReaderSemanticContract.validate(source.withTitleVisibility(false)).isEmpty())

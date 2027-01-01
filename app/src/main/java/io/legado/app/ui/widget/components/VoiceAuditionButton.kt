@@ -35,10 +35,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import io.legado.app.R
-import io.legado.app.data.entities.VoiceEffectPreset
 import io.legado.app.help.readaloud.cast.VoiceAudition
-import io.legado.app.help.readaloud.effect.VoiceEffectAudio
-import io.legado.app.help.readaloud.effect.VoiceEffectStore
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.button.series.MediumTonalButton
 import io.legado.app.ui.widget.components.button.series.SmallPlainButton
@@ -69,23 +66,13 @@ class VoiceAuditionController internal constructor(
  * 音色试听：用这一条音色合成 [text] 并播放，再点一次停止。
  *
  * 播放器跟着组合走（组合销毁即释放），不占用朗读服务与朗读队列，所以在正文内的悬浮窗里
- * 点它不会打断正在进行的朗读。用 ExoPlayer 而不是 MediaPlayer，是因为要在这里就能听到
- * [effect] 选中的变声器效果（音高/语速走 PlaybackParameters，混响/金属感挂音频会话效果），
- * 和朗读时完全同一套实现。
+ * 点它不会打断正在进行的朗读。
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun rememberVoiceAuditionController(
     voiceId: String,
     text: String,
-    /** 变声器预设名，空 = 不变声。 */
-    effect: String = "",
-    /**
-     * 编辑框里还没保存的草稿预设。非空时直接按它出声：调滑杆的当下就能听见，
-     * 不用先保存再试听；也绕开了 [VoiceEffectStore.byName] 的「停用算没有」口径——
-     * 正在编辑的这份可能还没启用。
-     */
-    draft: VoiceEffectPreset? = null,
 ): VoiceAuditionController {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -93,12 +80,10 @@ fun rememberVoiceAuditionController(
     var playing by remember { mutableStateOf(false) }
     // 播放器第一次点播放时才建：声音池展开后同屏可能有十几行按钮，一人一个太浪费
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
-    val effects = remember { VoiceEffectAudio() }
     val failedText = stringResource(R.string.cast_audition_failed)
     DisposableEffect(Unit) {
         onDispose {
             runCatching { player?.release() }
-            effects.release()
         }
     }
     val enabled = voiceId.isNotBlank() && text.isNotBlank() && !busy
@@ -113,11 +98,6 @@ fun rememberVoiceAuditionController(
             } else {
                 scope.launch {
                     busy = true
-                    val preset = draft ?: withContext(Dispatchers.IO) {
-                        // byName 读的是内存表，先 list() 一次把它灌满
-                        VoiceEffectStore.enabledNames()
-                        VoiceEffectStore.byName(effect)
-                    }
                     val file = try {
                         withContext(Dispatchers.IO) { VoiceAudition.synthesize(context, voiceId, text) }
                     } catch (error: kotlinx.coroutines.CancellationException) {
@@ -143,11 +123,6 @@ fun rememberVoiceAuditionController(
                             created.addListener(
                                 object : Player.Listener {
                                     override fun onPlaybackStateChanged(playbackState: Int) {
-                                        // 会话号是 Media3 在播放线程异步生成的，prepare 那一刻往往还是 0：
-                                        // 开播时再补挂一次，混响/金属感才挂得上（否则会静默丢掉）
-                                        if (playbackState == Player.STATE_READY) {
-                                            effects.attach(created.audioSessionId)
-                                        }
                                         if (playbackState == Player.STATE_ENDED) playing = false
                                     }
 
@@ -160,11 +135,7 @@ fun rememberVoiceAuditionController(
                         }
                     runCatching {
                         exo.setMediaItem(MediaItem.fromUri(file.absolutePath))
-                        exo.playbackParameters = VoiceEffectAudio.parameters(preset, 1f)
                         exo.prepare()
-                        // 先挂一次：会话号可能还没生成（0 会被忽略），真正生效在 STATE_READY 那一次
-                        effects.attach(exo.audioSessionId)
-                        effects.apply(preset)
                         exo.playWhenReady = true
                         playing = true
                     }.onFailure {
@@ -189,15 +160,8 @@ fun VoiceAuditionButton(
     text: String,
     modifier: Modifier = Modifier,
     label: String = stringResource(R.string.cloud_tts_preview),
-    effect: String = "",
-    draft: VoiceEffectPreset? = null,
 ) {
-    val audition = rememberVoiceAuditionController(
-        voiceId = voiceId,
-        text = text,
-        effect = effect,
-        draft = draft,
-    )
+    val audition = rememberVoiceAuditionController(voiceId = voiceId, text = text)
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -210,12 +174,7 @@ fun VoiceAuditionButton(
                 color = LegadoTheme.colorScheme.onSurfaceVariant,
             )
         }
-        VoiceAuditionIconButton(
-            voiceId = voiceId,
-            text = text,
-            effect = effect,
-            draft = draft,
-        )
+        VoiceAuditionIconButton(voiceId = voiceId, text = text)
     }
 }
 
@@ -230,15 +189,8 @@ fun VoiceAuditionIconButton(
     voiceId: String,
     text: String,
     modifier: Modifier = Modifier,
-    effect: String = "",
-    draft: VoiceEffectPreset? = null,
 ) {
-    val audition = rememberVoiceAuditionController(
-        voiceId = voiceId,
-        text = text,
-        effect = effect,
-        draft = draft,
-    )
+    val audition = rememberVoiceAuditionController(voiceId = voiceId, text = text)
     AuditionIcon(
         audition = audition,
         onClick = audition.toggle,
@@ -256,15 +208,8 @@ fun VoiceAuditionAction(
     voiceId: String,
     text: String,
     modifier: Modifier = Modifier,
-    effect: String = "",
-    draft: VoiceEffectPreset? = null,
 ) {
-    val audition = rememberVoiceAuditionController(
-        voiceId = voiceId,
-        text = text,
-        effect = effect,
-        draft = draft,
-    )
+    val audition = rememberVoiceAuditionController(voiceId = voiceId, text = text)
     MediumTonalButton(
         onClick = audition.toggle,
         enabled = audition.enabled,
@@ -296,7 +241,7 @@ private fun AuditionIcon(
         enabled = audition.enabled,
         selected = audition.playing,
         icon = auditionIconOf(audition),
-        contentDescription = auditionDescriptionOf(audition, R.string.cast_bgm_play),
+        contentDescription = auditionDescriptionOf(audition, R.string.audio_play),
     )
 }
 
@@ -319,7 +264,7 @@ private fun auditionDescriptionOf(
 ): String = stringResource(
     when {
         audition.busy -> R.string.loading
-        audition.playing -> R.string.cast_bgm_stop
+        audition.playing -> R.string.stop
         else -> idle
     },
 )

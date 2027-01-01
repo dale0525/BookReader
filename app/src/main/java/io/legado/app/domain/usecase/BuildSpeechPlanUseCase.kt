@@ -9,7 +9,7 @@ import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.SpeechVoiceSelection
-import io.legado.app.help.readaloud.cast.CastAssignmentStore
+import io.legado.app.help.readaloud.cast.LegacyVoiceBindingBackfill
 import io.legado.app.help.readaloud.cast.CastVoicePicker
 
 /**
@@ -41,7 +41,7 @@ class BuildSpeechPlanUseCase(
         useMultiSpeaker: Boolean = true,
         /** 建计划前的一次性老用户回填；测试等无 DB 环境失败时容错不阻断纯内存规划。 */
         backfillLegacyBindings: suspend (String) -> Unit = { target ->
-            CastAssignmentStore.backfillVoiceBindings(target)
+            LegacyVoiceBindingBackfill.backfill(target)
         },
     ): SpeechVoiceSelection {
         val voices = voiceGateway.getEnabledVoices()
@@ -87,7 +87,7 @@ class BuildSpeechPlanUseCase(
         onVoiceFallback: (ReadAloudDegradeState.VoiceFallbackNotice) -> Unit = {},
         /** 建计划前的一次性老用户回填；默认实现走 CastAssignmentStore，失败不阻断纯内存规划。 */
         backfillLegacyBindings: suspend (String) -> Unit = { target ->
-            CastAssignmentStore.backfillVoiceBindings(target)
+            LegacyVoiceBindingBackfill.backfill(target)
         },
     ): List<SpeechPlanItem> {
         val voices = voiceGateway.getEnabledVoices()

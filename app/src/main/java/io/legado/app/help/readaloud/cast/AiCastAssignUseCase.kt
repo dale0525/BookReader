@@ -40,7 +40,6 @@ internal data class CastAssignmentWrite(
     val characterId: String,
     val characterName: String,
     val voicePoolLabel: String,
-    val thoughtQuote: Boolean,
 )
 
 /** 整章分配计划：所有副作用先在内存里算完，最后一个 Room 事务原子落库。 */
@@ -149,7 +148,6 @@ internal suspend fun commitCastPlan(plan: CastCommitPlan) {
                     characterId = write.characterId,
                     characterName = write.characterName,
                     voicePoolLabel = write.voicePoolLabel,
-                    thoughtQuote = write.thoughtQuote,
                 )
             }
             preparedMemory?.let { memory ->
@@ -222,10 +220,7 @@ class AiCastAssignUseCase(
         val plan = castChapterPlan(toc.size, startChapter, chapterCount, endChapter, onlyChapters)
         if (plan.isEmpty()) return Result.success(0)
         val total = plan.size
-        val pools = withContext(Dispatchers.IO) {
-            runCatching { VoicePoolStore.enabledPoolNames() }
-                .getOrElse { appDb.voicePoolDao.getEnabled().map { it.name } }
-        }
+        val pools = emptyList<String>()
         val preset = withContext(Dispatchers.IO) { AiCastPresetStore.resolvePreset(presetId) }
         val systemPrompt = AiCastPresetStore.buildSystemPrompt(
             requirement = preset?.instruction ?: AiCastPresetStore.DEFAULT_REQUIREMENT,
@@ -300,8 +295,6 @@ class AiCastAssignUseCase(
         reasoningLevel: AiReasoningLevel,
         onStream: suspend (AiCastStream) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        // isValidName 走标记语法，先装载用户配置的符号
-        CastSyntaxStore.current()
         val chapter = toc[chapterIndex]
         val chapterContent = BookHelp.getContent(book, chapter)
             ?: error("无法读取本章内容")
@@ -317,16 +310,11 @@ class AiCastAssignUseCase(
         // 一段可以有多个锚点，全部逐条送出（旧实现段内只保留最后一个，前面的句子 AI 从没见过）。
         val tracker = CastMarkers.CastQuoteTracker()
         val anchors = ArrayList<List<Pair<Int, Int>>>()
-        // 单引号开口的那几个锚点 = 心声那一类台词：建行时默认给它套「心声混响」，
-        // 这里顺手记下来是为了不必让 CastAssignmentStore.assign 每句再读一遍本章正文
-        // （口径与 CastAssignmentStore.thoughtOrdinals 完全一致，判档看 CastMarkers.SingleQuoteOpens）。
-        val thoughtOrdinals = HashSet<Int>()
         for (paragraph in paragraphs) {
             val hits = ArrayList<Pair<Int, Int>>()
             for ((pos, ch) in paragraph.withIndex()) {
                 if (tracker.feed(ch)) {
                     hits += tracker.lastCastOrdinal to pos
-                    if (ch in CastMarkers.SingleQuoteOpens) thoughtOrdinals += tracker.lastCastOrdinal
                 }
             }
             anchors += hits
@@ -365,7 +353,7 @@ class AiCastAssignUseCase(
                     id = profile.id,
                     bookUrl = book.bookUrl,
                     name = profile.name,
-                    poolLabel = VoicePoolStore.poolNameOrEmpty(profile.voiceAgeBand),
+                    poolLabel = normalizeCastPoolLabel(profile.voiceAgeBand),
                     voiceId = "",
                     createdAt = profile.createdAt,
                     updatedAt = profile.updatedAt,
@@ -436,8 +424,8 @@ class AiCastAssignUseCase(
                 bookMemory = nextMemory
             }
             val speakerOf = writeAssignments(
-                book.bookUrl, chapterIndex, window, parsed.assignments, pools, known,
-                thoughtOrdinals, profiles, voiceContext, plan,
+                book.bookUrl, chapterIndex, window, parsed.assignments, known,
+                profiles, voiceContext, plan,
             )
             // 下一块只带最后几条已定说话人：跨块时同一个人接着说不至于换个名字
             previousSpeakers = speakerOf.takeLast(PREVIOUS_SPEAKERS)
@@ -507,18 +495,13 @@ class AiCastAssignUseCase(
      * 作者写一问一答时同样不加叙述行，相邻两句未必同一人。
      * 宁可让这句由默认引擎念（用户口径：只读分配到的话，其它走默认），也不能安错人。
      *
-     * [thoughtOrdinals] 是本章里以单引号开口的锚点序号（由 [assignChapter] 数锚点时顺手记下的，
-     * 口径见 [CastMarkers.SingleQuoteOpens]），逐条传给 [CastAssignmentStore.assign]：
-     * 心声那类台词新建分配行时默认套「心声混响」，这里先算好就不用每句重读一遍正文。
      */
     private suspend fun writeAssignments(
         bookUrl: String,
         chapterIndex: Int,
         window: CastWindow,
         assignments: List<AiCastPayload.Assignment>,
-        pools: List<String>,
         known: MutableList<CastCharacter>,
-        thoughtOrdinals: Set<Int>,
         profiles: MutableList<BookCharacterProfile>,
         voiceContext: VoicePlanContext,
         plan: CastPlanBuilder,
@@ -531,7 +514,7 @@ class AiCastAssignUseCase(
             if (raw.isEmpty() || !CastMarkers.isValidName(raw) || isPlaceholderName(raw)) continue
             val name = raw.take(24)
             // 池只给全新角色挑；已有角色一律原样复用，否则同一个人会被换出一堆音色
-            val pool = resolvePool(answer.pool, pools, known)
+            val pool = resolvePool(answer.pool)
             var character = matchOrCreateInMemory(bookUrl, name, pool, known, profiles, plan)
             if (character.poolLabel.isBlank() && pool.isNotBlank()) {
                 // 档案里池为空时补上；非空一律不改，改了就等于换声音
@@ -553,7 +536,6 @@ class AiCastAssignUseCase(
                 characterId = character.id,
                 characterName = character.name,
                 voicePoolLabel = character.poolLabel,
-                thoughtQuote = ordinal in thoughtOrdinals,
             )
             speakers += AiCastPayload.Speaker(ordinal, character.name)
         }
@@ -610,7 +592,7 @@ class AiCastAssignUseCase(
         if (targetIndex >= 0) {
             val target = profiles[targetIndex]
             val sameIdentity = target.name == character.name &&
-                VoicePoolStore.poolNameOrEmpty(target.voiceAgeBand) == character.poolLabel
+                normalizeCastPoolLabel(target.voiceAgeBand) == character.poolLabel
             if (sameIdentity && target.status == BookCharacterProfile.STATUS_ACTIVE) return
             val updated = target.copy(
                 name = character.name,
@@ -738,7 +720,6 @@ class AiCastAssignUseCase(
             return character
         }
         val poolVoiceIds = context.poolCache.getOrPut(character.poolLabel) {
-            // 由 CastVoicePicker 统一封装：优先 VoicePoolStore，缺失时直读池表兜底
             CastVoicePicker.enabledPoolVoiceIds(character.poolLabel)
         }
         val picked = CastVoicePicker.pickAutoVoiceId(
@@ -774,40 +755,10 @@ class AiCastAssignUseCase(
         return updated
     }
 
-    /**
-     * AI 返回的池名 → 启用池列表里的真实名字，保证角色一定有池。
-     *
-     * 优先级：精确 > 去符号/全半角规范化 > 唯一包含匹配 > 本书用得最少的启用池
-     * （并列按列表顺序取第一个，结果可复现）。池里有没有音色不影响候选资格，那是选音阶段的事；
-     * 只有启用池列表本身为空时才允许留空。
-     */
-    private fun resolvePool(
-        raw: String,
-        pools: List<String>,
-        characters: List<CastCharacter>,
-    ): String {
-        if (pools.isEmpty()) return ""
-        val candidate = raw.trim()
-        pools.firstOrNull { it == candidate }?.let { return it }
-        val normalized = normalizePoolName(candidate)
-        if (normalized.isNotEmpty()) {
-            pools.firstOrNull { normalizePoolName(it) == normalized }?.let { return it }
-            pools.filter {
-                val name = normalizePoolName(it)
-                name.isNotEmpty() && (name.contains(normalized) || normalized.contains(name))
-            }.singleOrNull()?.let { return it }
-        }
-        val usage = characters.groupingBy { it.poolLabel }.eachCount()
-        return pools.minByOrNull { usage[it] ?: 0 } ?: pools.first()
-    }
+    /** 声音池已移除：保留 AI 返回的标签文本作为兼容展示字段，不再校验池表。 */
+    private fun resolvePool(raw: String): String = raw.trim().take(12)
 
-    /** 只留字母数字并折半角，「男声·青年」/「男声-青年」/「 男声青年 」视为同名。 */
-    private fun normalizePoolName(name: String): String = buildString {
-        for (ch in name) {
-            val folded = if (ch in '\uFF01'..'\uFF5E') ch - 0xFEE0 else ch
-            if (folded.isLetterOrDigit()) append(folded.lowercaseChar())
-        }
-    }
+
 
     /**
      * 占位主名：代词和叙述称谓不是任何人物的名字。

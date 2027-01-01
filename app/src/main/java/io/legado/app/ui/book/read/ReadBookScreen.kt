@@ -431,42 +431,10 @@ private fun ReadBookSheetContent(
         sheet?.let { onIntent(ReadBookIntent.DismissSheetIfTop(it)) }
     }
 
-    // 多角色分配弹层（点击正文角色胶囊打开）
-    if (state.activeSheet is ReadBookSheet.RoleCast) {
-        io.legado.app.ui.book.read.sheet.ReadAloudCastSheet(
-            show = visibleState.findSheet<ReadBookSheet.RoleCast>() != null,
-            ordinal = visibleState.findSheet<ReadBookSheet.RoleCast>()?.ordinal ?: -1,
-            onDismissRequest = dismissSheet(visibleState.findSheet<ReadBookSheet.RoleCast>()),
-            onIntent = onIntent,
-            menuConfig = state.menuConfig,
-        )
-    }
-
-    // 段首配乐弹层（点击正文 ♪ 胶囊打开）
-    if (state.activeSheet is ReadBookSheet.BgmScene) {
-        io.legado.app.ui.book.read.sheet.BgmSceneSheet(
-            show = visibleState.findSheet<ReadBookSheet.BgmScene>() != null,
-            paragraphIndex = visibleState.findSheet<ReadBookSheet.BgmScene>()?.paragraphIndex ?: -1,
-            onDismissRequest = dismissSheet(visibleState.findSheet<ReadBookSheet.BgmScene>()),
-            onIntent = onIntent,
-            menuConfig = state.menuConfig,
-        )
-    }
-
-    // 本章背景音乐总览（配乐弹层/朗读面板打开，一屏改完本章所有区间）
-    if (state.activeSheet is ReadBookSheet.BgmSceneTable) {
-        io.legado.app.ui.book.read.sheet.BgmSceneTableSheet(
-            show = visibleState.findSheet<ReadBookSheet.BgmSceneTable>() != null,
-            onDismissRequest = dismissSheet(visibleState.findSheet<ReadBookSheet.BgmSceneTable>()),
-            onIntent = onIntent,
-        )
-    }
-
     // AI 分配角色弹层
     if (state.activeSheet is ReadBookSheet.AiCastDialog) {
         io.legado.app.ui.book.read.sheet.AiCastDialogSheet(
             show = visibleState.findSheet<ReadBookSheet.AiCastDialog>() != null,
-            sceneOnly = visibleState.findSheet<ReadBookSheet.AiCastDialog>()?.sceneOnly == true,
             onDismissRequest = dismissSheet(visibleState.findSheet<ReadBookSheet.AiCastDialog>()),
             onIntent = onIntent,
         )
@@ -760,7 +728,7 @@ private fun ReadBookSheetContent(
     val aloudPlayerShellState by aloudPlayerViewModel.uiState.collectAsStateWithLifecycle()
     /*
      * 朗读设置是窗口级浮层（AppModalBottomSheet 在 miuix 引擎下走独立窗口），压上整屏页时它
-     * 不会跟着下沉，于是从「引擎与音色」「角色与配乐」里那几个跳转项进新页面时，朗读设置
+     * 不会跟着下沉，于是从「引擎与音色」「角色与配音」里那几个跳转项进新页面时，朗读设置
      * 还悬在新页面上面。导航栈顶不是阅读页就把它收起来；返回后栈顶回到阅读页，弹层自己摊回来，
      * 停在哪个 tab 由 readAloudConfigTab 记着（见 ReadBookContract 里的注释）。
      */

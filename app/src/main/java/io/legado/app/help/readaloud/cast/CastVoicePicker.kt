@@ -227,7 +227,7 @@ object CastVoicePicker {
         val bookUrl = character.bookUrl
         if (bookUrl.isBlank()) return character
         // 常规选音路径同样触发老用户一次性回填（幂等、缺失才补、不动 locked）
-        CastAssignmentStore.backfillVoiceBindings(bookUrl)
+        LegacyVoiceBindingBackfill.backfill(bookUrl)
         val profiles = appDb.bookKnowledgeDao.getCharacterProfiles(bookUrl, 500)
         val profile = resolveCanonicalProfile(character.name, character.id, profiles)
         val subjectId = profile?.id ?: character.id
@@ -365,25 +365,13 @@ object CastVoicePicker {
     }
 
     /**
-     * 池内启用音色：优先复用 [VoicePoolStore]（会做一次出厂池播种），
-     * 在其依赖的偏好容器不可用（如 Robolectric 测试环境）时退化为直接读同一张池表，
-     * 保证自动选音口径一致且不因测试环境抛异常。
+     * 自动选音的候选音色：角色声音池已移除，统一使用全局启用音色库。
+     * 保留方法名以兼容自动选音调用方与既有测试。
      */
-    internal suspend fun enabledPoolVoiceIds(poolName: String): List<String> {
-        val fromStore = runCatching {
-            VoicePoolStore.enabledVoiceIdsOfPool(poolName)
-        }.getOrNull()
-        if (fromStore != null) return fromStore
-        val pool = appDb.voicePoolDao.getByName(poolName)?.takeIf { it.enabled }
-            ?: return emptyList()
-        val members = appDb.voicePoolDao.getMembers(pool.id)
-            .filter { it.enabled }
-            .mapTo(mutableSetOf()) { it.voiceId }
-        if (members.isEmpty()) return emptyList()
-        return appDb.readAloudVoiceDao.getVoices()
-            .filter { isUsableVoice(it) && it.id in members }
+    internal suspend fun enabledPoolVoiceIds(poolName: String): List<String> =
+        appDb.readAloudVoiceDao.getVoices()
+            .filter(::isUsableVoice)
             .map { it.id }
-    }
 
     private fun isUsableVoice(voice: ReadAloudVoiceEntity): Boolean =
         voice.enabled && voice.available && !voice.excluded

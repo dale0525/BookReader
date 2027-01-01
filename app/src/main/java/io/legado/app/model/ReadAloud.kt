@@ -13,7 +13,6 @@ import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
-import io.legado.app.help.readaloud.effect.VoiceEffectStore
 import io.legado.app.R
 import io.legado.app.help.readaloud.playback.ChapterAudioPreCacheCoordinator
 import io.legado.app.help.readaloud.playback.ChapterPreCacheKey
@@ -186,24 +185,6 @@ object ReadAloud {
         return route.aloudClass
     }
 
-    /** 这本书里有没有哪条音色预设需要会话级效果（角色全局、正文胶囊那一段、或正则角色那条规则自己设的）。 */
-    private fun hasSessionLayerEffect(bookUrl: String): Boolean = runBlocking {
-        val wanted = appDb.voiceEffectDao.getAll()
-            .filter { it.enabled }
-            .filter { VoiceEffectStore.needsSessionEffect(it) }
-            .mapTo(hashSetOf()) { it.name }
-        if (wanted.isEmpty()) return@runBlocking false
-        if (appDb.castCharacterDao.getByBook(bookUrl).any { it.voiceEffect in wanted }) {
-            return@runBlocking true
-        }
-        if (appDb.chapterRoleAssignmentDao.getForBook(bookUrl).any { it.voiceEffect in wanted }) {
-            return@runBlocking true
-        }
-        // 正则角色那一列（regex_cast_rules.voiceEffect）的产出方是 RegexCastRuleScreen 的变声器那行，
-        // 消费方是 CastSpeechOverlay → 朗读单元；混响/金属感同样只有文件合成那条路挂得上。
-        appDb.regexCastRuleDao.all().any { it.enabled && it.voiceEffect in wanted }
-    }
-
     fun upReadAloudClass() {
         stop(appCtx)
         aloudClass = getReadAloudClass() ?: HttpReadAloudService::class.java
@@ -287,7 +268,7 @@ object ReadAloud {
             val settings = aloudSettingsGateway.currentSettings
             AppLog.put(
                 "多角色朗读: 走${targetClass.simpleName} 多角色朗读=${settings.useMultiSpeaker} " +
-                    "多角色分配=${settings.multiRoleCast} 合成服务=${httpTTS?.name ?: "无"}",
+                    "合成服务=${httpTTS?.name ?: "无"}",
             )
         }
         val intent = Intent(context, targetClass)

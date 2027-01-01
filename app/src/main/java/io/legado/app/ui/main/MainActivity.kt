@@ -1080,13 +1080,6 @@ open class MainActivity : BaseComposeActivity(), AudioPlay.CallBack {
                                 navRouteTracker,
                             )
                         },
-                        onOpenReadAloudSubPage = { page ->
-                            MainNavigator.navigateToRoute(
-                                backStack,
-                                page.toMainRoute(),
-                                navRouteTracker,
-                            )
-                        },
                     )
                     if (playerSource == PlaybackCapsuleSource.AudioBook &&
                         (audioPlayerVisible || morphPresent)

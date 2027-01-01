@@ -13,10 +13,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class JsoupReaderPresentationParserTest {
-    private fun source(html: String, labels: Map<Int, String>? = null): ReaderChapterSource {
+    private fun source(html: String): ReaderChapterSource {
         val appearance = ReaderLocalPresentationResolver.resolve(org.jsoup.Jsoup.parse(html).body().outerHtml())!!
         return ReaderChapterSourceParser.parse(0, "", MixedContentSegments.paragraphs(appearance.content, "", false),
-            false, true, castLabels = labels, localPresentation = appearance)
+            false, true, localPresentation = appearance)
     }
     private fun texts(source: ReaderChapterSource) = source.blocks.filterIsInstance<ReaderChapterSourceBlock.Paragraph>()
         .flatMap { it.items }.filterIsInstance<ReaderChapterInlineSource.Text>()
@@ -244,7 +244,7 @@ class JsoupReaderPresentationParserTest {
         assertTrue(ReaderSemanticContract.validate(current).isEmpty())
     }
 
-    @Test fun knownEditsAndRoleLabelsPreserveUnaffectedAppearance() {
+    @Test fun knownEditsPreserveUnaffectedAppearance() {
         val html = "<p id='n'><b><mark style='color:red;font-size:80%'>“甲”</mark></b></p><p><a href='#n'>乙</a></p>"
         val appearance = ReaderLocalPresentationResolver.resolve(html)!!
         val offset = appearance.content.indexOf("甲")
@@ -258,8 +258,8 @@ class JsoupReaderPresentationParserTest {
         assertEquals(true, replacement.marked)
         assertEquals(0xFFFF0000.toInt(), replacement.colorArgb)
         assertEquals(0.8f, replacement.fontSizeScale, 0.001f)
-        val current = source(html, mapOf(0 to "<<甲（池）>>"))
-        assertEquals("“<<甲（池）>>甲”\n乙\n", current.semanticContent)
+        val current = source(html)
+        assertEquals("“甲”\n乙\n", current.semanticContent)
         assertEquals(700, texts(current).first { it.value.contains("甲”") }.style.fontWeight)
         assertEquals("#n", texts(current).single { it.value == "乙" }.style.link)
         assertEquals(0, current.anchorPositions["n"])

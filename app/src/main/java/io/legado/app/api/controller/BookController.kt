@@ -11,7 +11,6 @@ import io.legado.app.api.ReaderWebChapter
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.feature.reader.core.source.ReaderChapterSourceParser
 import io.legado.app.feature.reader.platform.AndroidReaderHtmlSemanticTextResolver
-import io.legado.app.help.readaloud.cast.CastAssignmentStore
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
@@ -224,14 +223,11 @@ object BookController {
             if (parameters["format"]?.firstOrNull() != "semantic") {
                 return@runBlocking returnData.setData(processed.toString())
             }
-            val labels = if (GlobalContext.get().get<ReadAloudSettingsGateway>().currentSettings.multiRoleCast) {
-                CastAssignmentStore.labelsForChapter(book.bookUrl, chapter.index)
-            } else emptyMap()
             val title = chapter.getDisplayTitle(processor.getTitleReplaceRules(),
                 book.getUseReplaceRule(settings.replaceEnableDefault),
                 chineseConverterType = settings.chineseConverterType)
             val source = ReaderChapterSourceParser.parse(chapter.index, title, processed.textList,
-                false, settings.adaptSpecialStyle, AndroidReaderHtmlSemanticTextResolver, labels)
+                false, settings.adaptSpecialStyle, AndroidReaderHtmlSemanticTextResolver)
             returnData.setData(ReaderWebChapter.fromSource(source))
         }
         var content: String? = BookHelp.getContent(book, chapter)

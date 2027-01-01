@@ -153,7 +153,14 @@ class CloudTtsEngineRepositoryTest {
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_cloud_engine_delete")
         repo.delete(engine())
         assertNull(repo.get("fish-1"))
-        assertNull(db.readAloudVoiceDao.getVoice("voice-fish-1"))
+        // 直接数原表行数：getVoice 可能走带引擎存在性过滤的查询，会把残留孤儿音色藏起来。
+        db.openHelper.readableDatabase.query(
+            "SELECT COUNT(*) FROM read_aloud_voices WHERE id = ?",
+            arrayOf("voice-fish-1"),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            assertEquals(0, cursor.getInt(0))
+        }
         assertTrue(db.readAloudVoiceDao.getBindings("https://prune.test/book").isEmpty())
     }
 

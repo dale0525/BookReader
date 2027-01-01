@@ -159,7 +159,6 @@ private fun CharacterDetailContent(
     var dialogAliases by remember(state.aliasesText) { mutableStateOf(state.aliasesText) }
     var dialogRole by remember(state.role) { mutableStateOf(state.role) }
     var dialogVoiceGender by remember(state.voiceGender) { mutableStateOf(state.voiceGender) }
-    var dialogPool by remember(state.voicePool) { mutableStateOf(state.voicePool) }
 
     Column(
         modifier = modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -171,7 +170,6 @@ private fun CharacterDetailContent(
             avatarUri = state.avatarUri,
             roleDisplayName = state.role,
             voiceGender = state.voiceGender,
-            voicePool = state.voicePool,
             tags = state.tags,
             onPickAvatar = onPickAvatar,
             onInfoClick = {
@@ -179,7 +177,6 @@ private fun CharacterDetailContent(
                 dialogAliases = state.aliasesText
                 dialogRole = state.role
                 dialogVoiceGender = state.voiceGender
-                dialogPool = state.voicePool
                 showProfileDialog = true
             },
         )
@@ -240,7 +237,6 @@ private fun CharacterDetailContent(
             onIntent(CharacterDetailIntent.SetAliasesText(dialogAliases))
             onIntent(CharacterDetailIntent.SetRole(dialogRole))
             onIntent(CharacterDetailIntent.SetVoiceGender(dialogVoiceGender))
-            onIntent(CharacterDetailIntent.SetVoicePool(dialogPool))
             showProfileDialog = false
         },
         dismissText = stringResource(R.string.cancel),
@@ -271,20 +267,6 @@ private fun CharacterDetailContent(
                     options = BookCharacterProfile.ALL_VOICE_GENDERS,
                     displayName = { voiceGenderDisplayName(it) },
                     onSelected = { dialogVoiceGender = it },
-                )
-                val poolOptions = buildList {
-                    add("")
-                    addAll(state.poolNames)
-                    if (dialogPool.isNotEmpty() && dialogPool !in state.poolNames) add(dialogPool)
-                }
-                ProfileVoiceTraitDropdown(
-                    label = stringResource(R.string.character_voice_age_band),
-                    selected = dialogPool,
-                    options = poolOptions,
-                    displayName = { pool ->
-                        pool.ifEmpty { stringResource(R.string.cast_unassigned) }
-                    },
-                    onSelected = { dialogPool = it },
                 )
             }
         },
@@ -419,7 +401,6 @@ private fun CharacterHeader(
     avatarUri: String,
     roleDisplayName: String,
     voiceGender: String,
-    voicePool: String,
     tags: ImmutableList<String>,
     onPickAvatar: () -> Unit,
     onInfoClick: () -> Unit,
@@ -490,9 +471,6 @@ private fun CharacterHeader(
                 }
                 if (voiceGender != BookCharacterProfile.VOICE_GENDER_UNKNOWN) {
                     TextCard(text = voiceGenderDisplayName(voiceGender))
-                }
-                if (voicePool.isNotBlank()) {
-                    TextCard(text = voicePool)
                 }
             }
             if (aliasesText.isNotBlank()) {

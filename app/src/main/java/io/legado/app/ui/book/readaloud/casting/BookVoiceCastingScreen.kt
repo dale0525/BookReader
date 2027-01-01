@@ -581,27 +581,16 @@ private fun VoiceCastingCard(
             },
             supportingContent = {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (item.description.isNotBlank() || item.poolLabel.isNotBlank() ||
-                        item.voiceEffect.isNotBlank()
-                    ) {
+                    if (item.description.isNotBlank()) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (item.description.isNotBlank()) {
-                                AnimatedTextLine(
-                                    text = item.description,
-                                    style = LegadoTheme.typography.bodySmall,
-                                    color = LegadoTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (item.poolLabel.isNotBlank()) {
-                                TextCard(text = item.poolLabel)
-                            }
-                            // 变声器是角色级的全局状态，与人物编辑里那一栏同一份
-                            if (item.voiceEffect.isNotBlank()) {
-                                TextCard(text = item.voiceEffect)
-                            }
+                            AnimatedTextLine(
+                                text = item.description,
+                                style = LegadoTheme.typography.bodySmall,
+                                color = LegadoTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                     AnimatedTextLine(

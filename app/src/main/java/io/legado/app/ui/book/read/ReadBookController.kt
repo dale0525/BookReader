@@ -62,7 +62,6 @@ import io.legado.app.feature.reader.platform.ReaderPerfTrace
 import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReadStyleResolver
-import io.legado.app.help.readaloud.cast.BgmSceneStore
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.model.CacheBook
@@ -654,18 +653,6 @@ class ReadBookController(
                 true
             }
             else -> false
-        }
-        is ReaderElement.RoleCast -> {
-            // 多角色分配：点击胶囊打开分配弹层（确认/取消后重排当前章）
-            viewModel.onIntent(
-                ReadBookIntent.ShowSheet(ReadBookSheet.RoleCast(element.quoteOrdinal)),
-            )
-            true
-        }
-
-        is ReaderElement.BgmScene -> {
-            viewModel.onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.BgmScene(element.paragraphIndex)))
-            true
         }
         is ReaderElement.Image -> handleComposeImageClick(element)
         is ReaderElement.Review -> { activity.toastOnUi("Button Pressed!"); true }
@@ -1610,7 +1597,6 @@ class ReadBookController(
         bookUrl = book.bookUrl,
         bookOrigin = book.origin,
         bookSourceHash = bookSourceHash,
-        castRenderHash = castRenderHash,
     )
 
     /**
@@ -1703,10 +1689,6 @@ class ReadBookController(
                         paginationStyle = style,
                         highlightRules = highlightRules,
                         isNightTheme = isNightTheme,
-                        castOptions = io.legado.app.help.readaloud.cast.CastRenderOptions.load(
-                            candidate.book.bookUrl,
-                            chapterIndex,
-                        ),
                         onPage = { page ->
                             // 归因用：只标记本章第一页。三个 marker 把"第一页成形 → 主线程接管
                             // → 发布到窗口"切开，用于分析端到端可读页时间的构成。
@@ -2212,44 +2194,8 @@ class ReadBookController(
                 return true
             }
 
-            R.id.menu_insert_bgm_before -> return openBgmSceneAtSelection(before = true)
-
-            R.id.menu_insert_bgm_after -> return openBgmSceneAtSelection(before = false)
         }
         return false
-    }
-
-    /**
-     * 手动分配背景音乐场景：以选区所在的段落为锚，打开与点击 ♪ 胶囊**同一个**场景弹层
-     * （[ReadBookSheet.BgmScene]）——挑池、写库、重载本章都由那条路做，这里只负责定位。
-     *
-     * 「前」= 胶囊插在这一段上面，场景从这一段起生效；「后」= 插到下一段上面，
-     * 也就是这一场景到下一段才切换。起点含义与朗读侧一致：
-     * 见 [io.legado.app.help.readaloud.playback.ReadAloudBgmPlayer] 的 `ordinalAt` 匹配。
-     *
-     * 段序号来自 [io.legado.app.help.readaloud.cast.BgmSceneStore.positionsToOrdinals]，
-     * 与胶囊渲染、AI 分配同一套计数（空白段不编号、标题不算段）。
-     */
-    private fun openBgmSceneAtSelection(before: Boolean): Boolean {
-        val selection = composeSelection
-        // 选区含标题时 bodyStart 会被压成 0，落不到正确的段上，直接判不可用
-        val bodyStart = selection?.bodyStart?.takeIf { !selection.includesTitle }
-        val positions = ReadBook.readerChapterInputWindow.current?.source
-            ?.let { BgmSceneStore.positionsToOrdinals(it) }
-            .orEmpty()
-        var ordinal = -1
-        if (bodyStart != null) {
-            positions.forEach { (position, value) ->
-                if (position <= bodyStart) ordinal = value
-            }
-        }
-        val target = ordinal + if (before) 0 else 1
-        if (target !in 0..(positions.lastOrNull()?.second ?: -1)) {
-            activity.toastOnUi(R.string.bgm_scene_insert_error)
-            return false
-        }
-        viewModel.onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.BgmScene(target)))
-        return true
     }
 
     fun onMenuActionFinally() {
@@ -2755,7 +2701,6 @@ class ReadBookController(
             is ReadBookEffect.OpenBookVoiceCasting,
             is ReadBookEffect.OpenChapterSpeechPreview,
             ReadBookEffect.OpenAiSettings,
-            is ReadBookEffect.OpenReadAloudSubPage,
             is ReadBookEffect.OpenHighlightRuleImportPicker,
             is ReadBookEffect.OpenHighlightRuleExportPicker,
             is ReadBookEffect.TtsCacheCleared,

@@ -633,91 +633,7 @@ class ReaderPaginatorTest {
         )
     }
 
-    /**
-     * 角色/配乐胶囊是我们自己插进行里的按钮，原文里没有它：它对背景 run 必须完全透明。
-     * 分页期不把它的空背景覆盖到前一项上，胶囊之后的字才拿得到放行标记，绘制期一句对白
-     * 才会并成一个气泡、把胶囊整个包住，而不是被切成两个半截框。
-     */
-    @Test
-    fun capsulesAreTransparentToTheBackgroundRun() {
-        val framedStyle = style.copy(backgroundImage = ReaderTextBackgroundImage(
-            "frame.png", 3, 1f,
-            contentInsetLeftPx = 3f,
-            contentInsetRightPx = 4f,
-        ))
-        val capsule = ReaderMeasuredInlineItem.RoleCast(
-            widthPx = 20f,
-            heightPx = 12f,
-            chapterPosition = 1,
-            raw = "<<>>",
-            name = "miku",
-            voicePoolLabel = "池",
-            quoteOrdinal = 0,
-        )
-        val page = ReaderPaginator.paginateBlocks(
-            listOf(ReaderMeasuredBlock.InlineParagraph(
-                items = listOf(
-                    ReaderMeasuredInlineItem.Text("甲", 10f, framedStyle, 0),
-                    capsule,
-                    ReaderMeasuredInlineItem.Text("乙", 10f, framedStyle, 2),
-                ),
-                indentCharacters = 0,
-                alignment = ReaderTextAlignment.START,
-                lineHeightPx = 20f,
-                baselineOffsetPx = 15f,
-                baseTextSizePx = 10f,
-            )),
-            config.copy(viewportWidthPx = 200, viewportHeightPx = 100),
-        ).single()
 
-        val glyphs = page.elements.filterIsInstance<ReaderElement.Text>()
-        assertEquals(2, glyphs.size)
-        // 胶囊把两个字隔开了（10 → 30），几何上已经不相邻，只能靠放行标记跨过去。
-        assertEquals(30f, glyphs[1].bounds.left, 0.001f)
-        assertTrue(glyphs[1].continuesBackgroundRun)
-
-        val run = page.textBackgroundRuns().single()
-        assertEquals(ReaderRect(-3f, run.bounds.top, 44f, run.bounds.bottom), run.bounds)
-        // 透明不等于消失：胶囊照样上屏，只是不参与背景切分。
-        assertEquals(10f, page.elements.filterIsInstance<ReaderElement.RoleCast>()
-            .single().bounds.left, 0.001f)
-    }
-
-    /** 背景音乐胶囊同理：段首那颗按钮也不能把这一段的背景劈成两半。 */
-    @Test
-    fun bgmCapsuleIsTransparentToTheBackgroundRun() {
-        val framedStyle = style.copy(backgroundImage = ReaderTextBackgroundImage(
-            "frame.png", 3, 1f,
-            contentInsetLeftPx = 3f,
-            contentInsetRightPx = 4f,
-        ))
-        val page = ReaderPaginator.paginateBlocks(
-            listOf(ReaderMeasuredBlock.InlineParagraph(
-                items = listOf(
-                    ReaderMeasuredInlineItem.Text("甲", 10f, framedStyle, 0),
-                    ReaderMeasuredInlineItem.BgmScene(
-                        widthPx = 15f,
-                        heightPx = 12f,
-                        chapterPosition = 0,
-                        paragraphIndex = 0,
-                        poolName = "池",
-                        trackName = "曲",
-                    ),
-                    ReaderMeasuredInlineItem.Text("乙", 10f, framedStyle, 1),
-                ),
-                indentCharacters = 0,
-                alignment = ReaderTextAlignment.START,
-                lineHeightPx = 20f,
-                baselineOffsetPx = 15f,
-                baseTextSizePx = 10f,
-            )),
-            config.copy(viewportWidthPx = 200, viewportHeightPx = 100),
-        ).single()
-
-        assertTrue(page.elements.filterIsInstance<ReaderElement.Text>()
-            .last().continuesBackgroundRun)
-        assertEquals(1, page.textBackgroundRuns().size)
-    }
 
     @Test
     fun nineSliceDoesNotOrphanClosingPunctuation() {
@@ -942,41 +858,6 @@ class ReaderPaginatorTest {
         assertEquals(listOf(6f, 16f, 26f, 42f), glyphs.map { it.bounds.left })
     }
 
-    /**
-     * 角色胶囊是行内项，正文整段可能被它顶到下一行。这时这一行只剩「一个字 + 胶囊」两个项、
-     * 唯一一道缝，两端对齐不许把整行剩余空隙砸在这道缝上——否则字贴行首、胶囊贴行尾。
-     * 字与字之间的缝照常拉伸，那一行的观感不变。
-     */
-    @Test
-    fun justifyNeverStretchesTheGapBesideACapsule() {
-        val page = ReaderPaginator.paginateBlocks(
-            listOf(ReaderMeasuredBlock.InlineParagraph(
-                items = listOf(
-                    ReaderMeasuredInlineItem.Text("甲", 10f, style, 0),
-                    ReaderMeasuredInlineItem.RoleCast(
-                        widthPx = 20f,
-                        heightPx = 20f,
-                        chapterPosition = 1,
-                        raw = "<<福>>",
-                        name = "福",
-                        voicePoolLabel = "",
-                        quoteOrdinal = 0,
-                    ),
-                    // 这一字宽到放不下，整项掉到下一行，第一行因此只剩两项
-                    ReaderMeasuredInlineItem.Text("乙", 80f, style, 2),
-                ),
-                indentCharacters = 0,
-                alignment = ReaderTextAlignment.JUSTIFY,
-                lineHeightPx = 20f,
-                baselineOffsetPx = 15f,
-                baseTextSizePx = 10f,
-            )),
-            config.copy(viewportWidthPx = 100, viewportHeightPx = 100, letterSpacingPx = 0f),
-        ).single()
-
-        val capsule = page.elements.filterIsInstance<ReaderElement.RoleCast>().single()
-        assertEquals(10f, capsule.bounds.left, 0.01f)
-    }
 
     /**
      * 命中字距留出的那截空隙在命中段**外面**：内容没变，图就不许被拉长。

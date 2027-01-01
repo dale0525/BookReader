@@ -109,7 +109,7 @@ enum class FishAudioVoiceFilter {
     Female,
 }
 
-/** 选择器主按钮语义：云 TTS 页加入音色池，角色配音页直接选用并锁定。 */
+/** 选择器主按钮语义：云 TTS 页加入我的音色库，角色配音页直接选用并锁定。 */
 enum class FishAudioVoiceBrowserMode {
     AddToPool,
     SelectAndLock,
@@ -348,7 +348,7 @@ internal fun buildManualFishAudioVoiceItem(
     return descriptor.toFishAudioVoiceItem()
 }
 
-/** 从在线音色描述构造落库音色（云 TTS 加入音色池与角色配音锁定共用）。 */
+/** 从在线音色描述构造落库音色（云 TTS 加入音色库与角色配音锁定共用）。 */
 internal fun buildFishAudioReadAloudVoice(
     engineId: String,
     descriptor: CloudTtsVoiceDescriptor,

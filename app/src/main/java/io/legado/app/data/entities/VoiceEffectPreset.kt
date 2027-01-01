@@ -6,16 +6,8 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
- * 变声器预设：给某个角色的声音再加一层「音高 / 语速 / 混响 / 金属感」。
- *
- * 全部参数都用平台自带能力实现，不引入第三方库：
- * - [pitch]/[speed] 走 Media3 内置的 Sonic 音高变换（`PlaybackParameters`）与系统 TTS 的
- *   `setPitch/setSpeechRate`，任何朗读引擎都能生效；
- * - [reverbPreset] 走平台 `PresetReverb`（0 = 不加混响，其余是 AudioEffect 的预设号）；
- * - [metal] 走平台 `Equalizer` 的中频带通，做出机器人/电话音那种金属感。
- *
- * 主键用名字而不是 id：角色表里存的就是预设名，导库换设备后仍认得出来；
- * 找不到预设时按「不变声」处理，不会因为一条过期记录让朗读失败。
+ * 旧版变声器预设表：R1b 已移除变声器业务与 ExoPlayer 音效调度，
+ * 本表仅为 Room schema 兼容保留（不 DROP 表）。
  */
 @Entity(
     tableName = "voice_effect_presets",

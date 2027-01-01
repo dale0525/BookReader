@@ -115,7 +115,6 @@ data class ReaderLocalPresentation(
             val end = block.items.maxOf { item -> item.chapterPosition + when (item) {
                 is ReaderChapterInlineSource.Text -> item.value.length
                 is ReaderChapterInlineSource.Image, is ReaderChapterInlineSource.BlankLine -> 1
-                is ReaderChapterInlineSource.BgmScene -> 0
             } }
             while (hintCursor < geometry.size && geometry[hintCursor].endExclusive <= block.chapterPosition) hintCursor++
             var hintEnd = hintCursor

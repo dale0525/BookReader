@@ -3,10 +3,9 @@ package io.legado.app.feature.reader.core.cast
 /**
  * 多角色标记语法：`<markStart>名字<poolStart>声音池<poolEnd><markEnd>`。
  *
- * 符号可被用户在「多角色规则 → 多角色识别」里改（默认 `<<` `>>` `（` `）`），
- * 所以标记的生成与解析都必须走本对象而不是字面量。除括号形式外，解析侧还接受
- * [ALT_SEPARATORS] 里的单字符分隔（`名字.男青年`、`名字·男青年`），因为外部写出的
- * 标记形式不统一；生成侧始终输出配置的括号形式。
+ * R1b 已移除用户自定义符号配置，运行时固定使用默认的 `<<` `>>` `（` `）`。
+ * 除括号形式外，解析侧还接受 [ALT_SEPARATORS] 里的单字符分隔（`名字.男青年`、
+ * `名字·男青年`），因为外部写出的标记形式不统一；生成侧始终输出括号形式。
  *
  * 引号对（[CastMarkers.QuotePairs]）不参与配置：锚点序号按引号数出来，
  * 改了会让已存的 chapter_role_assignments.quoteOrdinal 全部错位。
@@ -72,7 +71,8 @@ class CastSyntax(
         return name.takeIf { it.isNotEmpty() }?.let { it to pool }
     }
 
-    companion object {        const val DEFAULT_MARK_START = "<<"
+    companion object {
+        const val DEFAULT_MARK_START = "<<"
         const val DEFAULT_MARK_END = ">>"
         const val DEFAULT_POOL_START = "（"
         const val DEFAULT_POOL_END = "）"
@@ -88,15 +88,6 @@ class CastSyntax(
 
         val DEFAULT = CastSyntax()
     }
-}
-
-/**
- * 当前生效的标记语法。运行时由 [io.legado.app.help.readaloud.cast.CastSyntaxStore]
- * 从 prefs 装载；未装载时用默认符号，保证纯 Kotlin 链路（测量、分段）永远可用。
- */
-object CastSyntaxHolder {
-    @Volatile
-    var current: CastSyntax = CastSyntax.DEFAULT
 }
 
 /** 用户自定义符号会原样进正则字符类，这几个字符必须先转义，否则 PatternSyntaxException。 */

@@ -122,8 +122,8 @@ class ChapterSpeechAtomicReplaceTest {
         )
         plan.memory = "新记忆｜｜关系｜男青年"
         plan.aiCreatedProfileIds += "new-char"
-        plan.assignments += CastAssignmentWrite(0, "new-char", "新角色甲", "男青年", false)
-        plan.assignments += CastAssignmentWrite(1, "new-char", "新角色甲", "男青年", false)
+        plan.assignments += CastAssignmentWrite(0, "new-char", "新角色甲", "男青年")
+        plan.assignments += CastAssignmentWrite(1, "new-char", "新角色甲", "男青年")
 
         commitCastPlan(plan.toCommitPlan())
 
@@ -238,7 +238,7 @@ class ChapterSpeechAtomicReplaceTest {
                 bookUrl = bookUrl, subjectType = "character", subjectId = "new-char",
                 voiceId = "v-new", locked = false, source = BookVoiceBinding.SOURCE_AUTO,
             )
-            plan.assignments += CastAssignmentWrite(0, "new-char", "新角色甲", "男青年", false)
+            plan.assignments += CastAssignmentWrite(0, "new-char", "新角色甲", "男青年")
             // 第二窗缺失 assignments 字段：整章失败，第一窗全部副作用不得落库
             val second = runCatching {
                 useCase.parseResponse("""{"memory":"第二窗记忆"}""")
@@ -278,8 +278,8 @@ class ChapterSpeechAtomicReplaceTest {
         )
         plan.memory = "新记忆｜｜关系｜男青年"
         plan.aiCreatedProfileIds += "new-char"
-        plan.assignments += CastAssignmentWrite(0, "new-char", "新角色甲", "男青年", false)
-        plan.assignments += CastAssignmentWrite(1, "new-char", "新角色甲", "男青年", false)
+        plan.assignments += CastAssignmentWrite(0, "new-char", "新角色甲", "男青年")
+        plan.assignments += CastAssignmentWrite(1, "new-char", "新角色甲", "男青年")
         AiCastPresetStore.markProfileEdited(bookUrl, "prof-old", identityEdited = true)
         val ledgerBefore = AiCastPresetStore.identityOwnership(bookUrl)
 
@@ -331,8 +331,8 @@ class ChapterSpeechAtomicReplaceTest {
             )
             plan.memory = "新记忆｜｜关系｜男青年"
             plan.aiCreatedProfileIds += "new-char"
-            plan.assignments += CastAssignmentWrite(0, "new-char", "新角色甲", "男青年", false)
-            plan.assignments += CastAssignmentWrite(1, "new-char", "新角色甲", "男青年", false)
+            plan.assignments += CastAssignmentWrite(0, "new-char", "新角色甲", "男青年")
+            plan.assignments += CastAssignmentWrite(1, "new-char", "新角色甲", "男青年")
             AiCastPresetStore.markProfileEdited(bookUrl, "prof-old", identityEdited = true)
             val ledgerBefore = AiCastPresetStore.identityOwnership(bookUrl)
 

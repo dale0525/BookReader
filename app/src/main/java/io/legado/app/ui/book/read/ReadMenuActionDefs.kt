@@ -245,11 +245,6 @@ internal fun readMenuButtonInfos(context: Context): List<ReadMenuButtonInfo> = l
         context.getString(R.string.use_multi_speaker),
     ),
     ReadMenuButtonInfo(
-        "multi_role_cast",
-        Icons.Default.Face,
-        context.getString(R.string.multi_role_cast),
-    ),
-    ReadMenuButtonInfo(
         "cast_table",
         Icons.Default.TableRows,
         context.getString(R.string.book_voice_casting),
@@ -438,9 +433,6 @@ internal fun buildReadMenuActionDefs(
         },
         def("multi_role_read", isActive = state.useMultiSpeaker) {
             onIntent(ReadBookIntent.SetUseMultiSpeaker(!state.useMultiSpeaker))
-        },
-        def("multi_role_cast", isActive = state.multiRoleCast) {
-            onIntent(ReadBookIntent.SetMultiRoleCast(!state.multiRoleCast))
         },
         def("cast_table") {
             onIntent(ReadBookIntent.OpenBookVoiceCasting)

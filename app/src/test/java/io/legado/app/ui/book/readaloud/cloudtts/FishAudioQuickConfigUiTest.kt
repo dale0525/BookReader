@@ -1017,7 +1017,7 @@ class FishAudioQuickConfigUiTest {
         }
         compose.onNodeWithText("女声 · 温柔").assertIsDisplayed()
         compose.onNodeWithText("个人自建").assertIsDisplayed()
-        compose.onNodeWithText("加入音色池").assertIsDisplayed()
+        compose.onNodeWithText("加入我的音色").assertIsDisplayed()
         // 无样本音色行渲染禁用态试听占位按钮（48dp、不可点击、带无障碍文案）。
         val unavailable = compose.onNodeWithContentDescription("暂无官方试听样本")
         unavailable.assertExists()

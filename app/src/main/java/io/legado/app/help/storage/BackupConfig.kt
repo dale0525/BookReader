@@ -19,6 +19,9 @@ internal val alwaysIgnoredPreferenceKeys = setOf(
     PreferKey.webServiceWakeLock,
     PreferKey.readAloudWakeLock,
     PreferKey.audioPlayWakeLock,
+    // R1b 已删除的朗读附属功能开关；旧备份恢复时静默忽略，不再写回偏好。
+    PreferKey.multiRoleCast,
+    PreferKey.bgmAssign,
     LocalPreferencesKeys.PASSWORD.name,
     LocalPreferencesKeys.MIGRATED_TO_SETTINGS.name,
     // 私密内容解锁的派生凭据。salt + verifier 是"可离线爆破的产物"：密码往往很短，

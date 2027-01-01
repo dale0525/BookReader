@@ -55,4 +55,21 @@ class CastSyntaxTest {
         assertEquals("李雷班" to "", syntax.parse("<<李雷班>>"))
         assertNull(syntax.parse("没有标记的正文"))
     }
+
+    @Test
+    fun labelAndMarkerRangesUseTheFixedDefaultSyntax() {
+        assertEquals("张三（男青年）", CastMarkers.labelOf("张三", "男青年"))
+        assertEquals("张三", CastMarkers.labelOf("张三", ""))
+
+        val first = CastMarkers.markerText("张三", "男青年")!!
+        val second = CastMarkers.markerText("李四", "")!!
+        val text = "甲${first}乙${second}丙"
+        assertEquals(
+            listOf(
+                1 to 1 + first.length,
+                2 + first.length to 2 + first.length + second.length,
+            ),
+            CastMarkers.markerRanges(text),
+        )
+    }
 }

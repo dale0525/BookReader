@@ -98,7 +98,7 @@ class ReaderChapterBlockMeasurerTest {
     }
 
     @Test
-    fun localPresentationKeepsCanonicalBodyAndBgmOrdinalsWhileDrawingRulesAndNumbers() = runBlocking {
+    fun localPresentationKeepsCanonicalBodyWhileDrawingRulesAndNumbers() = runBlocking {
         val fixture = io.legado.app.support.ReaderSemanticFixtures
         val canonical = io.legado.app.model.localBook.LocalBookSemanticHtml.plainText(
             org.jsoup.Jsoup.parse(fixture.html).body().outerHtml())
@@ -106,7 +106,7 @@ class ReaderChapterBlockMeasurerTest {
         val presentation = checkNotNull(io.legado.app.feature.reader.platform.ReaderLocalPresentationResolver
             .resolve(fixture.html))
         val source = ReaderChapterSourceParser.parse(0, "", values, false, true,
-            localPresentation = presentation, bgmScenes = mapOf(1 to ("rain" to "wind")))
+            localPresentation = presentation)
         val result = ReaderChapterBlockMeasurer(shaper, shaper, { null })
             .measure(source, style.copy(bodyIndentCharacters = 0)) as ReaderChapterMeasureResult.Success
         val page = ReaderPaginator.paginateBlocks(result.blocks, ReaderPaginationConfig(
@@ -121,9 +121,6 @@ class ReaderChapterBlockMeasurerTest {
             .first { it.link == "#chapter" }
         assertEquals(linked, page.elementAt((linked.bounds.left + linked.bounds.right) / 2f,
             (linked.bounds.top + linked.bounds.bottom) / 2f))
-        val capsules = result.blocks.filterIsInstance<ReaderMeasuredBlock.InlineParagraph>()
-            .flatMap { it.items }.filterIsInstance<ReaderMeasuredInlineItem.BgmScene>()
-        assertEquals(listOf(1), capsules.map { it.paragraphIndex })
         assertTrue(io.legado.app.feature.reader.core.semantic.ReaderSemanticContract.validate(source).isEmpty())
         val smallPages = ReaderPaginator.paginateBlocks(result.blocks, ReaderPaginationConfig(
             0, "", 500, 10, 0f, 0f, 0f, 0f, 10f, 8f))

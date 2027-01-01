@@ -13,7 +13,6 @@ import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
 import io.legado.app.feature.reader.core.cast.CastMarkers
-import io.legado.app.feature.reader.core.readaloud.isBlankReadAloudUnit
 import io.legado.app.ui.config.readConfig.ReadConfig
 import org.koin.core.context.GlobalContext
 
@@ -35,7 +34,7 @@ object CastSpeechOverlay {
      *
      * start 取**开引号**而不是标记：一句对话常被子标点切成多个播放单元，
      * 首单元从引号起算（在标记之前），按标记位置比就会把这句话判成旁白。
-     * [ordinal] 是这句对话的分配锚点序号，[effect] 是**只作用于这一句**的变声器预设名。
+     * [ordinal] 是这句对话的分配锚点序号。
      */
     internal data class Span(
         val start: Int,
@@ -43,7 +42,6 @@ object CastSpeechOverlay {
         val name: String,
         val pool: String,
         val ordinal: Int = -1,
-        val effect: String = "",
     )
 
     suspend fun apply(
@@ -55,29 +53,21 @@ object CastSpeechOverlay {
         onVoiceFallback: (ReadAloudDegradeState.VoiceFallbackNotice) -> Unit = {},
     ): List<SpeechPlanItem> {
         if (plan.isEmpty()) return plan
-        // 正则角色独立于多角色分配：它不认引号、不查分配表，命中文字换音色或不念改音效，
-        // 「多角色朗读」关着时也生效（规则与生效口径见 RegexCastRuleStore.effectsFor）。
-        val effects = runCatching {
-            appDb.bookDao.getBook(bookUrl)?.let { RegexCastRuleStore.effectsFor(it) }
-        }.getOrNull().orEmpty()
         val multiRole = ReadConfig.useMultiSpeaker
         // 提前返回的这几路整章按旁白读，计划会直接当播放队列用：不发声段仍要按同一口径丢掉
-        if (!multiRole && effects.isEmpty()) return dropSilentUnits(plan).first
-        // 段级变声器按引号序号存在分配表里（正文胶囊那一栏设的，只管那一句）
-        val effectsOfQuote = if (paragraphs.isEmpty() || !multiRole) {
+        if (!multiRole) return dropSilentUnits(plan).first
+        val assignments = if (paragraphs.isEmpty()) {
             emptyMap()
         } else {
             appDb.chapterRoleAssignmentDao.getForChapter(bookUrl, chapterIndex)
-                .filter { it.voiceEffect.isNotBlank() }
-                .associate { it.quoteOrdinal to it.voiceEffect }
+                .filter { it.characterName.isNotBlank() && it.characterId.isNotBlank() }
+                .associate { it.quoteOrdinal to (it.characterName to it.voicePoolLabel) }
         }
-        val spans = if (multiRole) spansOf(paragraphs, effectsOfQuote) else emptyList()
-        if (spans.isEmpty() && effects.isEmpty()) {
-            // 正文里没有角色标记：要么没开「多角色分配」（标记由它注入），要么这一章还没分配过角色
+        val spans = spansOf(paragraphs, assignments = assignments)
+        if (spans.isEmpty()) {
             val (kept, dropped) = dropSilentUnits(plan)
             AppLog.put(
-                "多角色朗读: 第${chapterIndex + 1}章正文里没有角色标记（未开「多角色分配」或本章未分配），" +
-                        "整章按旁白读；丢掉 $dropped 个不发声单元"
+                "多角色朗读: 第${chapterIndex + 1}章本章未分配角色，整章按旁白读；丢掉 $dropped 个不发声单元"
             )
             return kept
         }
@@ -117,213 +107,102 @@ object CastSpeechOverlay {
         // 否则那句角色台词会退回旁白音。ensureVoice 幂等，选完落库并镜像绑定。
         val picked = HashMap<String, CastCharacter>()
         var voiced = 0
-        var regexVoiced = 0
-        var regexMuted = 0
         val sample = StringBuilder()
         val result = ArrayList<SpeechPlanItem>()
-        // 整段文字都被「不念」吃掉时，音频没有后继单元可挂，先攒着落到下一个朗读单元上
-        var carrySound = ""
 
-        /**
-         * 一个切块 → 一个朗读单元。音色优先级：正则角色 > 分配表角色 > 旁白——
-         * 这条优先级在这里落地，正则侧的选择结果由 [RegexCastSplitter.Part.voiceId] 带过来，
-         * 正则侧那条规则自己选的变声器由 [RegexCastSplitter.Part.voiceEffect] 带过来（同一优先级）。
-         *
-         * [part] 带着切块自己的章内起点，所以被音效吃掉的那段文字在这里就是个空洞：
-         * 前后两块各归各的坐标，区间只留缝、不重叠（播放队列不许重叠）。
-         */
+        /** 一个切块 → 一个朗读单元。音色优先级：分配表角色 > 旁白。 */
         suspend fun speechFor(
             item: SpeechPlanItem,
-            part: RegexCastSplitter.Part,
+            piece: Piece,
             span: Span?,
         ): SpeechPlanItem {
-            val delta = part.start - item.segment.chapterPosition
-            val spoken = part.text
-            val regexVoice = part.voiceId?.let { id ->
-                // 规则指定的音色没了：只有多角色朗读开着才退回旁白，
-                // 关着的时候连旁白都不该顶上来，这段就该按引擎默认读
-                voices[id] ?: narrator.takeIf { multiRole }.also {
-                    AppLog.put("正则角色「${part.label}」的音色 $id 不在启用的音色表里，这段按原声读")
-                }
-            }
-            if (part.voiceId != null && voices.containsKey(part.voiceId)) regexVoiced++
-            if (part.sound.isNotEmpty()) regexMuted++
+            val delta = piece.start - item.segment.chapterPosition
+            val spoken = piece.text
             val character = span?.let { characters.match(it.name, it.pool) }
             // 播放单元里保留标记原文：偏移要按含标记的正文算，去掉标记是送进引擎前的最后一步
             val segment = item.segment.copy(
                 text = spoken,
                 start = item.segment.start + delta,
                 end = item.segment.start + delta + spoken.length,
-                chapterPosition = part.start,
+                chapterPosition = piece.start,
             )
-            val built = when {
-                // 没开多角色朗读：官方解析出来的那个音色就是这句的声音，正则没顶到它就原样留着
-                !multiRole -> item.copy(
-                    segment = segment,
-                    voice = regexVoice ?: item.voice,
-                    fallbackVoices = item.fallbackVoices,
-                    characterPerformance = item.characterPerformance,
-                )
-
-                character == null -> item.copy(
+            if (character == null) {
+                return item.copy(
                     segment = segment.copy(
                         roleType = SpeechRoleType.Narrator,
                         characterId = null,
                         characterName = "",
-                        voiceEffect = span?.effect.orEmpty(),
                     ),
-                    voice = regexVoice ?: narrator,
+                    voice = narrator,
                     fallbackVoices = emptyList(),
                     characterPerformance = null,
                 )
-
-                else -> {
-                    val resolved = picked.getOrPut(character.id) {
-                        CastVoicePicker.ensureVoice(character)
-                    }
-                    val profile = CastVoicePicker.resolveCanonicalProfile(
-                        resolved.name,
-                        resolved.id,
-                        profiles,
-                    )
-                    val resolution = resolveOverlayCharacterVoice(
-                        context = overlayVoiceContext,
-                        characterId = resolved.id,
-                        characterName = resolved.name,
-                        profile = profile,
-                        mirrorVoiceId = resolved.voiceId,
-                        regexVoice = regexVoice,
-                    )
-                    val characterVoice = resolution.characterVoice
-                    if (characterVoice == null) {
-                        // 角色音丢掉、退回旁白是「换了分配却听不出来」的直接原因：
-                        // 音色被停用/删除，或配音页绑的 id 已经不在音色表里
-                        AppLog.put(
-                            "多角色朗读: 角色「${resolved.name}」的音色 ${resolved.voiceId} " +
-                                "不在启用的音色表里，按固定降级链回退",
-                        )
-                    } else {
-                        voiced++
-                        if (sample.isEmpty()) {
-                            sample.append("${resolved.name}=${characterVoice.displayName}")
-                                .append('/').append(characterVoice.engineType)
-                                .append('/').append(characterVoice.engineId)
-                                .append(" speaker=").append(characterVoice.speakerId.ifBlank { "空" })
-                                .append(" 旁白=").append(narrator?.displayName ?: "无")
-                                .append('/').append(narrator?.engineType ?: "-")
-                        }
-                    }
-                    resolution.notice?.let(onVoiceFallback)
-                    item.copy(
-                        segment = segment.copy(
-                            roleType = SpeechRoleType.Character,
-                            characterId = resolved.id,
-                            characterName = resolved.name,
-                            voiceEffect = span.effect,
-                        ),
-                        voice = resolution.voice,
-                        fallbackVoices = resolution.fallbackVoices,
-                        characterPerformance = item.characterPerformance?.takeIf {
-                            overlayPerformanceMatches(it.characterId, resolved.id, profile?.id)
-                        },
-                    )
+            }
+            val resolved = picked.getOrPut(character.id) {
+                CastVoicePicker.ensureVoice(character)
+            }
+            val profile = CastVoicePicker.resolveCanonicalProfile(
+                resolved.name,
+                resolved.id,
+                profiles,
+            )
+            val resolution = resolveOverlayCharacterVoice(
+                context = overlayVoiceContext,
+                characterId = resolved.id,
+                characterName = resolved.name,
+                profile = profile,
+                mirrorVoiceId = resolved.voiceId,
+            )
+            val characterVoice = resolution.characterVoice
+            if (characterVoice == null) {
+                AppLog.put(
+                    "多角色朗读: 角色「${resolved.name}」的音色 ${resolved.voiceId} " +
+                        "不在启用的音色表里，按固定降级链回退",
+                )
+            } else {
+                voiced++
+                if (sample.isEmpty()) {
+                    sample.append("${resolved.name}=${characterVoice.displayName}")
+                        .append('/').append(characterVoice.engineType)
+                        .append('/').append(characterVoice.engineId)
+                        .append(" speaker=").append(characterVoice.speakerId.ifBlank { "空" })
+                        .append(" 旁白=").append(narrator?.displayName ?: "无")
+                        .append('/').append(narrator?.engineType ?: "-")
                 }
             }
-            // 音效串整条透传（格式契约在 RegexCastSplitter 底部），下游经
-            // ReadAloudPlaybackCue.soundEffect 到 BaseReadAloudService.takeCueSounds 解析。
-            // 变声器同理跟着这一单元走：写进 segment.voiceEffect，下游 ReadAloudPlaybackQueue.from
-            // 原样搬到 ReadAloudPlaybackCue，朗读服务两处都读它（音高/语速 + 会话混响/金属感）。
-            // 优先级与音色一致：正则角色 > 分配表那一段（span.effect）。
-            // 音色没顶上（退回原声）时连变声一起丢，否则「按原声读」的日志就成了原声加混响。
-            val regexEffect = part.voiceEffect.takeIf {
-                it.isNotBlank() && part.voiceId != null && voices.containsKey(part.voiceId)
-            }
-            return built.copy(
-                soundEffect = part.sound,
-                segment = regexEffect?.let { built.segment.copy(voiceEffect = it) } ?: built.segment,
+            resolution.notice?.let(onVoiceFallback)
+            return item.copy(
+                segment = segment.copy(
+                    roleType = SpeechRoleType.Character,
+                    characterId = resolved.id,
+                    characterName = resolved.name,
+                ),
+                voice = resolution.voice,
+                fallbackVoices = resolution.fallbackVoices,
+                characterPerformance = item.characterPerformance?.takeIf {
+                    overlayPerformanceMatches(it.characterId, resolved.id, profile?.id)
+                },
             )
         }
 
         plan.forEach { item ->
             // 用户手动锁定的段：归属角色/旁白或心声类型/情绪/来源与锁标记一律原样保留，
-            // 正文标记与正则角色都不得改写；只有当前音色缺失或不可用时沿固定降级链保底声音。
+            // 正文分配不得改写；只有当前音色缺失或不可用时沿固定降级链保底声音。
             if (item.segment.userLocked) {
                 result += lockedSpeechItem(item, voices, narrator)
                 return@forEach
             }
             piecesOf(item, spans).forEach { piece ->
-                val parts = if (effects.isEmpty()) {
-                    listOf(RegexCastSplitter.Part(piece.start, piece.text, null, ""))
-                } else {
-                    RegexCastSplitter
-                        .split(piece.start, piece.text, CastMarkers.blank(piece.text), effects)
-                        .let { split ->
-                            carrySound = RegexCastSplitter.mergeSound(carrySound, split.trailingSound)
-                            split.parts
-                        }
-                }
-                parts.forEach { part -> result += speechFor(item, part, piece.span) }
+                result += speechFor(item, piece, piece.span)
             }
         }
-        if (carrySound.isNotEmpty() && result.isNotEmpty()) {
-            // 章末只剩音效、后面没有单元可挂：并到最后一个朗读单元上，随它起播响
-            val last = result.lastIndex
-            result[last] = result[last].copy(
-                soundEffect = RegexCastSplitter.mergeSound(result[last].soundEffect, carrySound)
-            )
-        }
-        // 只剩空白的段不进队列（见 dropSilentUnits）
         val (kept, blankDropped) = dropSilentUnits(result)
         AppLog.put(
             "多角色朗读: 本章 ${plan.size} 个朗读单元，$voiced 段用角色音" +
-                if (effects.isEmpty()) {
-                    ""
-                } else {
-                    "；正则角色顶音色 $regexVoiced 段、吞字放音效 $regexMuted 段"
-                } +
-                    "；丢掉 $blankDropped 个不发声单元（无可发音字符，无声占位）" +
+                "；丢掉 $blankDropped 个不发声单元（无可发音字符，无声占位）" +
                 "；$sample"
         )
         return kept
-    }
-
-    /**
-     * 丢掉「没有可发音字符」的朗读单元，返回（留下的单元，丢掉的个数）。
-     *
-     * 这种单元送进引擎要么得到一段无声音频——`res/raw/silent_sound.mp3` 长 1224 毫秒
-     * （17 帧），要么被 HTTP/云端引擎直接拒掉（`——`、`……` 只回 `TTS Generation Failed`），
-     * 而合成失败现在会显式报错并暂停朗读。正文里的空行、命中正好落在段首缩进之后、
-     * 整段纯符号，都会造出这种单元。
-     * 判据是 [isBlankReadAloudUnit]，与朗读单元集合、送引擎前的判空同源；
-     * 留在队列里会让「上一段/下一段」选中一个不会出声的单元。
-     * 单元身上挂的音效不丢：并给下一个单元（章末则并回最后一个）。
-     */
-    internal fun dropSilentUnits(
-        items: List<SpeechPlanItem>,
-    ): Pair<List<SpeechPlanItem>, Int> {
-        val kept = ArrayList<SpeechPlanItem>(items.size)
-        var blankSound = ""
-        var dropped = 0
-        items.forEach { item ->
-            if (item.segment.text.isBlankReadAloudUnit()) {
-                blankSound = RegexCastSplitter.mergeSound(blankSound, item.soundEffect)
-                dropped++
-                return@forEach
-            }
-            kept += if (blankSound.isEmpty()) {
-                item
-            } else {
-                item.copy(soundEffect = RegexCastSplitter.mergeSound(blankSound, item.soundEffect))
-            }
-            blankSound = ""
-        }
-        if (blankSound.isNotEmpty() && kept.isNotEmpty()) {
-            val last = kept.lastIndex
-            kept[last] = kept[last].copy(
-                soundEffect = RegexCastSplitter.mergeSound(kept[last].soundEffect, blankSound)
-            )
-        }
-        return kept to dropped
     }
 
     /**
@@ -387,17 +266,19 @@ object CastSpeechOverlay {
      * 会掉回旁白。只有首段带标记，其余段靠落在这对引号之间认领。
      * 收尾引号缺失（漏引号、章末未完）时读到该单元末尾。
      */
-    /** 栈里的一对未闭合引号：期望的闭引号、开引号的章内绝对位置、引号内标记的坐标、锚点序号。 */
+    /** 栈里的一对未闭合引号：期望的闭引号、开引号的章内绝对位置、引号内标记坐标、锚点序号、直接分配信息。 */
     private class Open(
         val close: Char,
         val at: Int,
         val marker: Pair<Int, Int>?,
         val ordinal: Int,
+        val assignedName: String? = null,
+        val assignedPool: String? = null,
     )
 
     internal fun spansOf(
         paragraphs: List<CanonicalSpeechParagraph>,
-        effectsOfQuote: Map<Int, String> = emptyMap(),
+        assignments: Map<Int, Pair<String, String>> = emptyMap(),
     ): List<Span> {
         val markers = paragraphs.map { CastMarkers.findMarkers(it.text) }
         val claimed = markers.map { BooleanArray(it.size) }
@@ -427,25 +308,29 @@ object CastSpeechOverlay {
                     while (stack.size - 1 > closingAt) stack.removeAt(stack.size - 1)
                     val closing = stack.removeAt(stack.size - 1)
                     val located = closing.marker
-                    if (located != null) {
+                    val marker = if (located != null) {
                         val (markerParagraph, markerIndex) = located
                         claimed[markerParagraph][markerIndex] = true
-                        val marker = markers[markerParagraph][markerIndex]
+                        markers[markerParagraph][markerIndex]
+                    } else null
+                    val name = marker?.name ?: closing.assignedName
+                    if (name != null) {
                         spans += Span(
                             start = closing.at,
                             // 闭引号算进台词里：整段划分会正好在闭引号处切开范围，
                             // 不含它就等于把句尾那个引号丢给下一个说话人
                             end = base + offset + 1,
-                            name = marker.name,
-                            pool = marker.voicePoolLabel,
+                            name = name,
+                            pool = marker?.voicePoolLabel ?: closing.assignedPool.orEmpty(),
                             ordinal = closing.ordinal,
-                            effect = effectsOfQuote[closing.ordinal].orEmpty(),
                         )
                     }
                     continue
                 }
                 for ((open, close) in CastMarkers.QuotePairs) {
                     if (ch == open) {
+                        val ordinal = if (isAnchor) tracker.lastCastOrdinal else -1
+                        val assigned = if (isAnchor) assignments[ordinal] else null
                         stack.add(
                             Open(
                                 close = close,
@@ -453,7 +338,9 @@ object CastSpeechOverlay {
                                 marker = own.indexOfFirst { m -> m.start == offset + 1 }
                                     .takeIf { it >= 0 }
                                     ?.let { paragraphIndex to it },
-                                ordinal = if (isAnchor) tracker.lastCastOrdinal else -1,
+                                ordinal = ordinal,
+                                assignedName = assigned?.first,
+                                assignedPool = assigned?.second,
                             ),
                         )
                         break
@@ -464,22 +351,26 @@ object CastSpeechOverlay {
         // 到章末仍没配到闭引号的：从开引号读到它所在单元的末尾。
         stack.forEach { open ->
             val located = open.marker
-            if (located != null) {
+            val marker = if (located != null) {
                 val (markerParagraph, markerIndex) = located
                 if (!claimed[markerParagraph][markerIndex]) {
                     claimed[markerParagraph][markerIndex] = true
-                    val marker = markers[markerParagraph][markerIndex]
-                    val text = paragraphs[markerParagraph].text
-                    spans += Span(
-                        start = open.at,
-                        end = paragraphs[markerParagraph].chapterPosition + text.length,
-                        name = marker.name,
-                        pool = marker.voicePoolLabel,
-                        ordinal = open.ordinal,
-                        effect = effectsOfQuote[open.ordinal].orEmpty(),
-                    )
-                }
-            }
+                    markers[markerParagraph][markerIndex]
+                } else null
+            } else null
+            val name = marker?.name ?: open.assignedName ?: return@forEach
+            val endParagraph = located?.first ?: paragraphs.indexOfFirst {
+                open.at >= it.chapterPosition &&
+                    open.at <= it.chapterPosition + it.text.length
+            }.takeIf { it >= 0 } ?: paragraphs.lastIndex
+            val endParagraphData = paragraphs[endParagraph]
+            spans += Span(
+                start = open.at,
+                end = endParagraphData.chapterPosition + endParagraphData.text.length,
+                name = name,
+                pool = marker?.voicePoolLabel ?: open.assignedPool.orEmpty(),
+                ordinal = open.ordinal,
+            )
         }
         markers.forEachIndexed { paragraphIndex, own ->
             val base = paragraphs[paragraphIndex].chapterPosition
@@ -528,11 +419,11 @@ internal data class OverlayCharacterVoiceContext(
 )
 
 internal data class OverlayCharacterVoiceResolution(
-    /** 实际主音色：正则角色优先，其次角色绑定/镜像音色，绑定不可用时落到固定降级链首位。 */
+    /** 实际主音色：角色绑定/镜像音色，绑定不可用时落到固定降级链首位。 */
     val voice: ReadAloudVoice?,
     val fallbackVoices: List<ReadAloudVoice>,
     val notice: ReadAloudDegradeState.VoiceFallbackNotice?,
-    /** 角色自己的音色（正则覆盖前）；为空表示原绑定/镜像音色不可用，已走固定降级链。 */
+    /** 角色自己的音色；为空表示原绑定/镜像音色不可用，已走固定降级链。 */
     val characterVoice: ReadAloudVoice?,
 )
 
@@ -547,7 +438,6 @@ internal fun resolveOverlayCharacterVoice(
     characterName: String,
     profile: BookCharacterProfile?,
     mirrorVoiceId: String,
-    regexVoice: ReadAloudVoice? = null,
 ): OverlayCharacterVoiceResolution {
     val profileId = profile?.id?.takeIf { it.isNotBlank() && it != characterId }
     fun bindingVoiceIdOf(subjectId: String): String? =
@@ -576,7 +466,7 @@ internal fun resolveOverlayCharacterVoice(
         canonicalName = profile?.name?.takeIf { it.isNotBlank() } ?: characterName,
         excludeId = null,
     )
-    val primary = regexVoice ?: characterVoice ?: chain.firstOrNull()
+    val primary = characterVoice ?: chain.firstOrNull()
     val fallbackVoices = chain.filterNot { it.id == primary?.id }
     val notice = if (characterVoice == null && primary != null) {
         ReadAloudDegradeState.VoiceFallbackNotice(

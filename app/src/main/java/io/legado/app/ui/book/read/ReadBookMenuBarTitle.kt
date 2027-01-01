@@ -940,7 +940,6 @@ private fun RowScope.TitleBarActionButtons(
         state.isReadAloudRunning,
         state.isAutoPage,
         state.useMultiSpeaker,
-        state.multiRoleCast,
         eyeProtectionActive,
     ) {
         loadTitleBarActions(

@@ -8,8 +8,7 @@ import io.legado.app.data.entities.CastCharacter
  * 配音角色并入官方人物档案：分配出去的人物在「人物」页要看得见，能配头像、别名、简介。
  *
  * 新建角色时档案 id 直接用角色 id，音色绑定（book_voice_bindings 以档案 id 为主体）、
- * 朗读覆盖层与人物页就指向同一条记录。池名写进 `voiceAgeBand` 那一列——
- * 该列存的就是声音池名（见 [VoicePoolStore.poolNameOrEmpty]）。
+ * 朗读覆盖层与人物页就指向同一条记录。
  */
 object CastProfileMirror {
 
@@ -39,7 +38,7 @@ object CastProfileMirror {
         val now = System.currentTimeMillis()
         if (target != null) {
             val sameIdentity = target.name == character.name &&
-                    VoicePoolStore.poolNameOrEmpty(target.voiceAgeBand) == character.poolLabel
+                    normalizeCastPoolLabel(target.voiceAgeBand) == character.poolLabel
             if (sameIdentity && target.status == BookCharacterProfile.STATUS_ACTIVE) return
             appDb.bookKnowledgeDao.upsertCharacterProfile(
                 target.copy(

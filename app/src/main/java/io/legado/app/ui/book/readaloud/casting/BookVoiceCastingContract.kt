@@ -35,15 +35,6 @@ data class VoiceCastingItemUi(
     val voiceId: String = "",
     val voiceName: String = "",
     val voiceAvailable: Boolean = false,
-    /** 角色声音池（配音侧的权威值，档案的 voiceAgeBand 列存的就是它）。 */
-    val poolLabel: String = "",
-    /**
-     * 角色的变声器预设名（空 = 不变声）。
-     *
-     * 这是**角色级**的全局状态：朗读侧每句都按 characterId 查这一份（VoiceEffectStore.ofCharacter），
-     * 改一次，这个角色在书里所有分配到的句子都跟着变。
-     */
-    val voiceEffect: String = "",
     val chapterCount: Int = 0,
     val lineCount: Int = 0,
     /** 拖动排序位（0 = 没排过，按男女主/男女配的档次默认放置）。 */

@@ -16,7 +16,6 @@ import io.legado.app.feature.reader.core.source.ReaderChapterSourceParser
 import io.legado.app.feature.reader.platform.AndroidReaderHtmlSemanticTextResolver
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
-import io.legado.app.help.readaloud.cast.CastAssignmentStore
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBookSemanticHtml
 import io.legado.app.utils.GSON
@@ -42,9 +41,6 @@ class ReadBookmarkNavigateDelegate(
     private val relocateMarkingTargetUseCase: RelocateMarkingTargetUseCase,
     private val host: Host,
     private val readAloudSettingsGateway: ReadAloudSettingsGateway,
-    private val castLabelsProvider: suspend (Book, BookChapter) -> Map<Int, String> = { book, chapter ->
-        CastAssignmentStore.labelsForChapter(book.bookUrl, chapter.index)
-    },
 ) {
 
     interface Host {
@@ -192,9 +188,6 @@ class ReadBookmarkNavigateDelegate(
             includeTitle = false,
             adaptSpecialStyle = settings.adaptSpecialStyle,
             htmlSemanticTextResolver = AndroidReaderHtmlSemanticTextResolver,
-            castLabels = if (readAloudSettingsGateway.currentSettings.multiRoleCast) {
-                castLabelsProvider(book, chapter)
-            } else emptyMap(),
         )
     }
 

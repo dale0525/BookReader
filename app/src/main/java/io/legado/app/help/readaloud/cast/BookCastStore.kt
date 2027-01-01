@@ -4,7 +4,6 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.CastCharacter
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.feature.reader.core.cast.CastMarkers
-import io.legado.app.help.readaloud.effect.VoiceEffectStore
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
 import kotlinx.coroutines.Dispatchers
@@ -14,8 +13,7 @@ import java.util.UUID
 /**
  * 书内分配表的数据出口（「人物与角色配音」页的本书配音角色一节，每本书独立）。
  *
- * 与 VoicePoolStore.assignmentRows（多角色规则页的全书清理视图）区分：
- * 本 Store 只返回当前书的角色 + 每角色已分配的章数/句数，供该页展示与编辑。
+ * 本 Store 返回当前书的角色 + 每角色已分配的章数/句数，供该页展示与编辑。
  */
 object BookCastStore {
 
@@ -26,8 +24,6 @@ object BookCastStore {
         val poolLabel: String,
         val voiceId: String,
         val voiceName: String,
-        /** 角色的全局变声器预设名（空 = 不变声），见 [updateCharacter] */
-        val voiceEffect: String,
         /** 配音页拖动排序位（1 起，0 = 没排过，按角色档次默认放置）。 */
         val sortOrder: Int,
         val chapterCount: Int,
@@ -36,9 +32,8 @@ object BookCastStore {
         val bubbleRuleJson: String,
     )
 
-        suspend fun rowsForBook(bookUrl: String): List<BookCharacterRow> {
-        CastSyntaxStore.current()
-        // 配音角色 = 官方人物档案 + 我们这层音色/变声：进页面先把档案导进来
+    suspend fun rowsForBook(bookUrl: String): List<BookCharacterRow> {
+        // 配音角色 = 官方人物档案 + 我们这层音色：进页面先把档案导进来
         CastAssignmentStore.migrateLegacyProfiles(bookUrl)
         val characters = appDb.castCharacterDao.getByBook(bookUrl)
         if (characters.isEmpty()) return emptyList()
@@ -56,7 +51,6 @@ object BookCastStore {
                 poolLabel = c.poolLabel,
                 voiceId = c.voiceId,
                 voiceName = voices[c.voiceId].orEmpty(),
-                voiceEffect = c.voiceEffect,
                 chapterCount = rows.map { it.chapterIndex }.distinct().size,
                 lineCount = rows.size,
                 sortOrder = c.sortOrder,
@@ -82,57 +76,39 @@ object BookCastStore {
             .forEach { appDb.castCharacterDao.setSortOrder(it.id, 0) }
     }
 
-    /** 行内编辑候选：音色（id、显示名、所属池）+ 同书其它角色。 */
+    /** 行内编辑候选：音色（id、显示名）+ 同书其它角色。 */
     data class VoiceCandidate(
         val id: String,
         val displayName: String,
-        val poolNames: Set<String>,
     )
 
     data class EditBundle(
-        val pools: List<String>,
         val voices: List<VoiceCandidate>,
         val characters: List<CastAssignmentStore.CastCandidate>,
-        /** 可选的变声器预设名（已启用的那些）。 */
-        val effects: List<String>,
     )
 
-    suspend fun editBundle(bookUrl: String): EditBundle {
-        VoicePoolStore.ensureSeeded()
-        val pools = VoicePoolStore.enabledPoolNames()
-        val poolOf = VoicePoolStore.voicePoolMap()
-        return EditBundle(
-            pools = pools,
-            voices = appDb.readAloudVoiceDao.getEnabledVoices()
-                .map { VoiceCandidate(it.id, it.displayName, poolOf[it.id].orEmpty()) },
-            characters = appDb.castCharacterDao.getByBook(bookUrl)
-                .map { CastAssignmentStore.CastCandidate(it.id, it.name, it.poolLabel, it.voiceId, it.voiceEffect) },
-            effects = VoiceEffectStore.enabledNames(),
-        )
-    }
+    suspend fun editBundle(bookUrl: String): EditBundle = EditBundle(
+        voices = appDb.readAloudVoiceDao.getEnabledVoices()
+            .map { VoiceCandidate(it.id, it.displayName) },
+        characters = appDb.castCharacterDao.getByBook(bookUrl)
+            .map { CastAssignmentStore.CastCandidate(it.id, it.name, it.poolLabel, it.voiceId) },
+    )
 
     /**
-     * 分配表内编辑角色状态（确认语义）：改名/换池/换音色/换变声器，同步所有引用行。
+     * 分配表内编辑角色状态（确认语义）：改名/换音色，同步所有引用行。
      * 名字非法或与其它角色同名同池时失败。
-     *
-     * [voiceEffect] 是**角色级（全局）**的变声器状态，就存 [CastCharacter.voiceEffect] 这一列：
-     * 朗读侧每句都按 characterId 查它（[io.legado.app.help.readaloud.effect.VoiceEffectStore.ofCharacter]），
-     * 所以这里改一次，这个角色在书里被分配到的每一句都跟着变。
-     * 正文胶囊悬浮窗里那一栏想表达的是「只有这一段这么处理」，它不应该写回这一列。
      */
     suspend fun updateCharacter(
         bookUrl: String,
         characterId: String,
         name: String,
-        poolLabel: String,
         voiceId: String,
-        voiceEffect: String,
+        poolLabel: String? = null,
     ): Boolean {
-        CastSyntaxStore.current()
         val trimmed = name.trim()
         if (trimmed.isEmpty() || !CastMarkers.isValidName(trimmed)) return false
         val character = appDb.castCharacterDao.getById(characterId) ?: return false
-        val pool = poolLabel.trim().take(12)
+        val pool = (poolLabel ?: character.poolLabel).trim().take(12)
         if (character.name != trimmed || character.poolLabel != pool) {
             val clash = appDb.castCharacterDao.getByName(bookUrl, trimmed)
                 .any { it.id != characterId && it.poolLabel == pool }
@@ -143,16 +119,12 @@ object BookCastStore {
                 name = trimmed,
                 poolLabel = pool,
                 voiceId = voiceId,
-                voiceEffect = voiceEffect.trim().take(24),
+                voiceEffect = "",
                 updatedAt = System.currentTimeMillis(),
             ),
         )
         appDb.castCharacterDao.update(updated)
         CastProfileMirror.ensure(updated)
-        if (updated.voiceEffect != character.voiceEffect) {
-            // 朗读侧的快照按预设表版本失效，不改这里新变声要等重启才听得到
-            VoiceEffectStore.invalidateCharacters()
-        }
         appDb.chapterRoleAssignmentDao.updateForCharacter(
             bookUrl, updated.id, updated.name, updated.poolLabel, updated.updatedAt,
         )
@@ -168,12 +140,7 @@ object BookCastStore {
             updated.name,
             updated.poolLabel,
         )
-        if (updated.name != character.name ||
-            updated.poolLabel != character.poolLabel ||
-            updated.voiceEffect != character.voiceEffect
-        ) {
-            // 只有正文里看得见的那几栏要重排：名字与池写在胶囊上、变声器是胶囊右端的徽记，
-            // 音色只影响朗读，改它不该动正文。
+        if (updated.name != character.name || updated.poolLabel != character.poolLabel) {
             reloadReaderChapter(bookUrl)
         }
         return true
@@ -205,7 +172,6 @@ object BookCastStore {
         poolLabel: String,
         voiceId: String,
     ): Boolean {
-        CastSyntaxStore.current()
         val trimmed = name.trim()
         if (trimmed.isEmpty() || !CastMarkers.isValidName(trimmed)) return false
         val pool = poolLabel.trim().take(12)
@@ -264,8 +230,6 @@ object BookCastStore {
             appDb.bookKnowledgeDao.deleteEventsForCharacter(bookUrl, profile.id)
         }
         if (doomedName != null) dropMemoryLine(bookUrl, doomedName)
-        VoiceEffectStore.forgetCharacter(characterId)
-        profileById?.let { VoiceEffectStore.forgetCharacter(it.id) }
         appDb.castCharacterDao.delete(characterId)
         if (name != null) {
             appDb.castCharacterDao.getByName(bookUrl, name)
@@ -342,12 +306,10 @@ object BookCastStore {
     }
 
     /**
-     * 改完角色后让正在读的这一章重排：正文里的角色胶囊写的是名字与池，
-     * 不重排就会一直显示改动前的写法。不是本书在读时什么都不做。
+     * 改完角色后让正在读的这一章重排：朗读计划按分配表现读，不重排就会继续用旧音色。
+     * 不是本书在读时什么都不做。
      *
-     * 这里**绝不能**碰正文缓存（`BookHelp.delContent`）：胶囊标记是解析期从数据库现取现注入的
-     * （[CastAssignmentStore.labelsForChapter] 与 [CastRenderOptions.signatureFor] 都在
-     * `ReadBook.contentLoadFinish` 里跑），缓存文件存的是书源原样正文，删掉它只会让
+     * 这里**绝不能**碰正文缓存（`BookHelp.delContent`）：缓存文件存的是书源原样正文，删掉它只会让
      * `BookHelp.getContent` 返回 null，`loadContent` 于是走 `download` 把已经下好的章节再下一遍。
      * 口径抄正文处理项那一份 `ReadContentProcessDelegate.reloadCurrentChapter`：清分页窗口 +
      * 解开 loading 标记（不解锁的话 `addLoading` 会把这次重载整个吞掉，表现为「改了没反应」），

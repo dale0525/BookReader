@@ -36,7 +36,7 @@ interface BgmSceneDao {
     /**
      * 配乐改名时同步场景标记里的曲目名：只动这些池里的那些标记。
      *
-     * 调用方是 BgmPoolStore.renameTrack（它先查出这条配乐所在的池名）。
+     * 旧表 DAO 仅为 Room schema 兼容保留，R1b 已移除配乐业务调用。
      */
     @Query(
         "UPDATE bgm_scene_marks SET trackName = :newName, updatedAt = :now " +

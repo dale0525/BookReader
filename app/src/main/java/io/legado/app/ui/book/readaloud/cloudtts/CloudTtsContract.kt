@@ -33,8 +33,6 @@ data class CloudTtsUiState(
      */
     val voiceBatchMode: Boolean = false,
     val selectedVoiceIds: ImmutableSet<String> = persistentSetOf(),
-    /** 「添加到声音池」弹层：非空 = 打开，带着要加进去的音色 id。 */
-    val poolPicker: VoicePoolPickerUi? = null,
     /**
      * 被用户排除的音色数（源自带目录里不想用的那些）。
      *
@@ -43,7 +41,7 @@ data class CloudTtsUiState(
     val excludedVoiceCount: Int = 0,
     /** Fish Audio 快捷配置卡状态（引擎配置 Tab 恒常显示，不依赖引擎列表是否为空）。 */
     val fishAudio: FishAudioQuickConfigUi = FishAudioQuickConfigUi(),
-    /** 已入池的 Fish 在线音色 speakerId 集合，供在线音色选择器显示「已加入」。 */
+    /** 已加入我的音色库的 Fish 在线音色 speakerId 集合，供在线音色选择器显示「已加入」。 */
     val fishAudioVoiceIds: ImmutableSet<String> = persistentSetOf(),
 )
 
@@ -288,22 +286,6 @@ internal fun FishAudioQuickConfigUi.afterConnectionTestFailure(
     }
 }
 
-/** 把音色加进角色声音池的弹层内容：待加的音色 + 可选的池列表。 */
-@Stable
-data class VoicePoolPickerUi(
-    val voiceIds: ImmutableList<String>,
-    val voiceLabel: String,
-    val pools: ImmutableList<VoicePoolOptionUi>,
-)
-
-@Stable
-data class VoicePoolOptionUi(
-    val id: String,
-    val name: String,
-    val groupName: String,
-    val memberCount: Int,
-)
-
 enum class CloudTtsTab { Voices, Engines }
 
 @Stable
@@ -401,10 +383,6 @@ sealed interface CloudTtsIntent {
     data object ConfirmDeleteSelectedVoices : CloudTtsIntent
     /** 把排除掉的音色全部放回来（源自带目录的那些）。 */
     data object RestoreExcludedVoices : CloudTtsIntent
-    /** 打开「添加到声音池」弹层；[ids] 为空时按批量勾选的那一批处理。 */
-    data class RequestAddToPool(val ids: List<String>) : CloudTtsIntent
-    data object DismissPoolPicker : CloudTtsIntent
-    data class ConfirmAddToPool(val poolId: String) : CloudTtsIntent
     data class EditVoice(val id: String) : CloudTtsIntent
     data class UpdateEngineEditor(val editor: CloudTtsEngineEditorUi) : CloudTtsIntent
     data class UpdateVoiceEditor(val editor: TtsVoicePresetEditorUi) : CloudTtsIntent

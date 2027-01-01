@@ -45,10 +45,10 @@
     <string name="fish_tts_filter_female">女声</string>
     <string name="fish_tts_filter_selected">已选择</string>
     <string name="fish_tts_filter_unselected">未选择</string>
-    <string name="fish_tts_voice_add_to_pool">加入音色池</string>
+    <string name="fish_tts_voice_add_to_pool">加入我的音色</string>
     <string name="fish_tts_voice_added">已加入</string>
     <string name="fish_tts_voice_select_and_lock">选用并锁定</string>
-    <string name="fish_tts_voice_added_toast">已加入音色池</string>
+    <string name="fish_tts_voice_added_toast">已加入我的音色</string>
     <string name="fish_tts_voice_locked_toast">已选用并锁定该音色</string>
     <string name="fish_tts_preview_play">试听</string>
     <string name="fish_tts_preview_pause">暂停试听</string>

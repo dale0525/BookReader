@@ -56,7 +56,7 @@ interface BgmPoolDao {
      * 场景标记 [io.legado.app.data.entities.BgmSceneMark] 记的是 `poolName` + `trackName`
      * 两个**名字**而不是 id，所以改配乐名必须连带把引用它的场景一起改掉，
      * 而且只能限在这些池里改——别的池可能正好也有一条同名的。
-     * 消费方：BgmPoolStore.renameTrack。
+     * 消费方：旧版配乐池业务（R1b 已移除）。
      */
     @Query("SELECT p.name FROM bgm_pools p JOIN bgm_pool_members m ON m.poolId = p.id WHERE m.trackId = :trackId")
     suspend fun getPoolNamesOfTrack(trackId: String): List<String>

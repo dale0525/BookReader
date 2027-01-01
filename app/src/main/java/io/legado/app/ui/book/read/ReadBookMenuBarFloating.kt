@@ -51,7 +51,6 @@ internal fun FloatingIconRow(
         state.isAutoPage,
         state.useReplaceRule,
         state.useMultiSpeaker,
-        state.multiRoleCast,
         eyeProtectionActive,
     ) {
         loadFloatingIcons(

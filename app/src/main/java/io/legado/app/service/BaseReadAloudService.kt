@@ -72,10 +72,8 @@ import io.legado.app.help.MediaHelp
 import io.legado.app.help.config.AppConfigStore
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.glide.ImageLoader
-import io.legado.app.help.readaloud.cast.CastAssignmentStore
 import io.legado.app.help.readaloud.cast.CastSpeechOverlay
-import io.legado.app.help.readaloud.cast.RegexCastRuleStore
-import io.legado.app.help.readaloud.cast.RegexCastSplitter
+import io.legado.app.help.readaloud.cast.LegacyVoiceBindingBackfill
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.model.ReadAloud
@@ -509,9 +507,6 @@ abstract class BaseReadAloudService : BaseService(),
         )
         capsuleOverlayWindow?.close()
         capsuleOverlayWindow = null
-        // 配乐是第二条音轨：服务销毁前必须自己收掉，否则留下停不下来的音乐
-        readAloudBgm.release()
-        readAloudEffect.release()
         bookSession.upReadTime()
         bookSession.updateProgress(currentProgress, forceSave = true, expectedChapterIndex = currentChapterIndex)
         super.onDestroy()
@@ -594,9 +589,6 @@ abstract class BaseReadAloudService : BaseService(),
         aiPlanJob?.cancel()
         pendingRefinedSpeechPlan = null
         bookSession.invalidatePlayback()
-        // 配乐是第二条 MediaPlayer，不受朗读停止意图影响：这里先按停，
-        // 不然 onDestroy 之前那一小段还在放，用户看到的就是「朗读停了 BGM 还在播」
-        readAloudBgm.pause()
         stopSelf()
     }
 
@@ -732,9 +724,6 @@ abstract class BaseReadAloudService : BaseService(),
                         "pageIndex=$pageIndex startPos=$startPos"
                 )
             }
-            // 变声器快照：每章准备时刷一次，写库后版本号变了才真的重取
-            io.legado.app.help.readaloud.effect.VoiceEffectStore.refresh()
-            val bgmPositions = io.legado.app.help.readaloud.cast.BgmSceneStore.positionsToOrdinals(input.source)
             withContext(Main) {
                 if (generation != prepareReadAloudGeneration || stopRequested ||
                     prepared.generation != bookSession.state.value.generation
@@ -744,7 +733,6 @@ abstract class BaseReadAloudService : BaseService(),
                 preparedBookGeneration = prepared.generation
                 this@BaseReadAloudService.pageIndex = pageIndex
                 readerReadAloudChapter = preparedChapter
-                readAloudBgm.onChapter(prepared.book?.bookUrl.orEmpty(), preparedChapter.chapterIndex, bgmPositions)
                 contentList = preparedContentList
                 contentChapterPositions = preparedContentChapterPositions
                 speechPlan = preparedSpeechPlan
@@ -819,21 +807,12 @@ abstract class BaseReadAloudService : BaseService(),
             bookSession.resetDegrade(chapterIndex, sessionGeneration, bookUrl)
         }
         // 老用户一次性无损回填：常规构建计划路径也触发（幂等、不覆盖 locked=true）
-        runCatching { CastAssignmentStore.backfillVoiceBindings(bookUrl) }
+        runCatching { LegacyVoiceBindingBackfill.backfill(bookUrl) }
         val multiSpeakerOn = ReadConfig.useMultiSpeaker
         // 「多角色朗读」是唯一的发声开关：关掉就没有任何计划，整章回到用户在朗读设置里
-        // 选的默认引擎。「多角色分配」只管正文胶囊，不参与决定用谁的声音念。
-        //
-        // 正则角色不跟这个开关：它只被自己那条规则的启用状态管。正则必须落在播放计划上
-        // 才能只换命中那几个字的声音，所以这本书只要有生效的正则角色就照样生成计划
-        // （所有段用默认音色）。生效判定在 RegexCastRuleStore.hasRulesFor。
-        val regexOn = runCatching { RegexCastRuleStore.hasRulesFor(bookUrl) }.getOrDefault(false)
-        if (!multiSpeakerOn && !regexOn) return emptyList()
-        val aiMode = if (multiSpeakerOn) {
-            SpeechAnalysisMode.fromStorage(ReadConfig.speechAnalysisMode)
-        } else {
-            SpeechAnalysisMode.Rule
-        }
+        // 选的默认引擎。
+        if (!multiSpeakerOn) return emptyList()
+        val aiMode = SpeechAnalysisMode.fromStorage(ReadConfig.speechAnalysisMode)
         val reasoningLevel = AiReasoningLevel.fromStorage(
             ReadConfig.speechAnalysisReasoningLevel,
             AiReasoningLevel.OFF,
@@ -1230,7 +1209,6 @@ abstract class BaseReadAloudService : BaseService(),
 
     @SuppressLint("WakelockTimeout")
     open fun play() {
-        readAloudBgm.resume()
         if (stopRequested) return
         if (useWakeLock) {
             wakeLock.acquire()
@@ -1253,7 +1231,6 @@ abstract class BaseReadAloudService : BaseService(),
     @CallSuper
     open fun pauseReadAloud(abandonFocus: Boolean = true) {
         if (playAfterPreparation != null) playAfterPreparation = false
-        readAloudBgm.pause()
         bookSession.upReadTime()
         bookSession.updateProgress(currentProgress, forceSave = true, expectedChapterIndex = currentChapterIndex)
         if (useWakeLock) {
@@ -1346,66 +1323,6 @@ abstract class BaseReadAloudService : BaseService(),
         if (event != null) postEvent(EventBus.TTS_PROGRESS, event)
     }
 
-    /**
-     * 背景配乐轨：与 TTS 并行的第二条 MediaPlayer，只读正文场景标记，不参与朗读内容。
-     * 开关关闭时只 pause 不 release——用户随时可能再打开。
-     */
-    protected val readAloudBgm: io.legado.app.help.readaloud.playback.ReadAloudBgmPlayer by lazy {
-        io.legado.app.help.readaloud.playback.ReadAloudBgmPlayer(applicationContext)
-    }
-
-    /**
-     * 第三条音轨：正则角色里「命中不念、改放音频」那一种放的那一下。
-     * 与朗读、背景音乐并行，不抢音频焦点。
-     */
-    protected val readAloudEffect: io.legado.app.help.readaloud.playback.ReadAloudEffectPlayer by lazy {
-        io.legado.app.help.readaloud.playback.ReadAloudEffectPlayer(applicationContext)
-    }
-
-    /** 同一个音效单元只响一次的判据（[takeCueSounds] 消费这里）。 */
-    private var soundedCue: io.legado.app.domain.model.readaloud.ReadAloudPlaybackCue? = null
-
-    /**
-     * 解析这一朗读单元身上挂的音效串，取出 `(路径, 延迟千分位)`；同一个单元只给一次。
-     *
-     * 串的格式契约在 [io.legado.app.help.readaloud.cast.RegexCastSplitter] 底部
-     * （SOUND_SEPARATOR / OFFSET_SEPARATOR）：生产方 RegexCastSplitter.split →
-     * SpeechPlanItem.soundEffect → ReadAloudPlaybackCue.soundEffect，本函数是唯一解析端，
-     * 分隔符必须与那边一致。
-     *
-     * 音效**不另起朗读单元**：一个单元就是一次串行的 TTS 合成请求，多一个单元多一次串行等待。
-     * 因此千分位只能按命中字符在单元内的占比估算，不是精确时长。
-     * 消费方：Http 路由子类 scheduleCueSounds（媒体时钟定位）；系统 TTS 直读走 [playCueSounds]。
-     */
-    protected fun takeCueSounds(index: Int): List<Pair<String, Int>> {
-        val cue = playbackQueue.cues.getOrNull(index) ?: return emptyList()
-        if (cue.soundEffect.isBlank() || cue === soundedCue) return emptyList()
-        soundedCue = cue
-        return cue.soundEffect
-            .split(RegexCastSplitter.SOUND_SEPARATOR)
-            .filter { it.isNotBlank() }
-            .map { entry ->
-                val at = entry.indexOf(RegexCastSplitter.OFFSET_SEPARATOR)
-                val path = if (at > 0) entry.substring(0, at) else entry
-                val permille = if (at > 0) entry.substring(at + 1).toIntOrNull() ?: 0 else 0
-                path to permille
-            }
-    }
-
-    /** 系统 TTS 直读那条路没有文件时长可依据，命中就立刻响。 */
-    protected fun playCueSounds(index: Int) {
-        takeCueSounds(index).forEach { (path, _) -> readAloudEffect.play(path) }
-    }
-
-    private fun syncBgmToProgress(chapterPosition: Int) {
-        if (!io.legado.app.ui.config.readConfig.ReadConfig.bgmAssign) {
-            readAloudBgm.pause()
-            return
-        }
-        readAloudBgm.syncTo(chapterPosition, onTitle = isChapterTitleAt(nowSpeak))
-    }
-
-
     protected fun updateReadAloudProgressSnapshot(progress: Int) {
         currentChapterIndex = readerReadAloudChapter?.chapterIndex ?: currentChapterIndex
         val newProgress = progress.coerceAtLeast(0)
@@ -1414,9 +1331,6 @@ abstract class BaseReadAloudService : BaseService(),
             lastMediaSessionPositionMs = -1L
 
         }
-        // 背景配乐轨跟着朗读位置走：标题段静音，正文段按场景换曲（第二条音轨，不抢焦点）。
-        // 只能在进度前进时生效，所以不能塞进上面的回退分支里。
-        syncBgmToProgress(newProgress)
         currentProgress = newProgress
         bookSession.updateProgress(newProgress, expectedChapterIndex = currentChapterIndex)
     }

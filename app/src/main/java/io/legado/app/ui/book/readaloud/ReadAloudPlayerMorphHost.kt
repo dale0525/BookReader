@@ -21,7 +21,6 @@ import io.legado.app.R
 import io.legado.app.core.ui.player.PlayerMorphAppearance
 import io.legado.app.core.ui.player.PlayerMorphHost
 import io.legado.app.help.IntentHelp
-import io.legado.app.ui.book.read.ReadAloudSubPage
 import io.legado.app.ui.book.read.sheet.ReadAloudConfigContent
 import io.legado.app.model.ReadAloud
 import io.legado.app.ui.book.read.sheet.ReadAloudNumberConfigSheet
@@ -91,7 +90,6 @@ fun ReadAloudPlayerMorphHost(
         initialParagraphIndex: Int?,
     ) -> Unit = { _, _, _, _ -> },
     onOpenAiSettings: () -> Unit = {},
-    onOpenReadAloudSubPage: (ReadAloudSubPage) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -133,7 +131,6 @@ fun ReadAloudPlayerMorphHost(
     val currentOpenBookVoiceCasting by rememberUpdatedState(onOpenBookVoiceCasting)
     val currentOpenChapterSpeechPreview by rememberUpdatedState(onOpenChapterSpeechPreview)
     val currentOpenAiSettings by rememberUpdatedState(onOpenAiSettings)
-    val currentOpenReadAloudSubPage by rememberUpdatedState(onOpenReadAloudSubPage)
 
     suspend fun collapsePlayer() {
         configVisible = false
@@ -207,18 +204,6 @@ fun ReadAloudPlayerMorphHost(
 
             ReadAloudPlayerConfigHostAction.OpenAiSettings -> navigateFromPlayer {
                 currentOpenAiSettings()
-            }
-
-            ReadAloudPlayerConfigHostAction.OpenVoicePool -> navigateFromPlayer {
-                currentOpenReadAloudSubPage(ReadAloudSubPage.VoicePool)
-            }
-
-            ReadAloudPlayerConfigHostAction.OpenBgmPool -> navigateFromPlayer {
-                currentOpenReadAloudSubPage(ReadAloudSubPage.BgmPool)
-            }
-
-            ReadAloudPlayerConfigHostAction.OpenCapsuleStyle -> navigateFromPlayer {
-                currentOpenReadAloudSubPage(ReadAloudSubPage.CapsuleStyle)
             }
 
             ReadAloudPlayerConfigHostAction.OpenPreDownloadNumPicker,
@@ -334,8 +319,6 @@ fun ReadAloudPlayerMorphHost(
             onPlayerIntent = playerViewModel::onIntent,
             selectedTab = configTab,
             onTabSelected = { configTab = it },
-            // 正文内配乐浮层由阅读器宿主承载，播放页没有这套 ViewModel
-            bgmSceneActionsEnabled = false,
             aiReadiness = rememberReadAloudAiReadiness(playerState.bookUrl),
         )
     }

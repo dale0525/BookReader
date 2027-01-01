@@ -68,7 +68,6 @@ class BookVoiceCastingListTest {
                 poolLabel = character.poolLabel,
                 voiceId = character.voiceId,
                 voiceName = "",
-                voiceEffect = character.voiceEffect,
                 sortOrder = character.sortOrder,
                 chapterCount = spoken.map { it.chapterIndex }.distinct().size,
                 lineCount = spoken.size,

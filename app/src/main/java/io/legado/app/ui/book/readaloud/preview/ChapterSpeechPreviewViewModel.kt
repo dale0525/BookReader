@@ -39,8 +39,6 @@ import io.legado.app.feature.reader.core.source.ReaderChapterSourceParser
 import io.legado.app.feature.reader.platform.AndroidReaderHtmlSemanticTextResolver
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
-import io.legado.app.help.readaloud.cast.BgmSceneStore
-import io.legado.app.help.readaloud.cast.CastAssignmentStore
 import io.legado.app.help.readaloud.cast.VoiceAudition
 import io.legado.app.help.readaloud.playback.CloudTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.PreviewAudioPlayer
@@ -589,16 +587,6 @@ class ChapterSpeechPreviewViewModel(
             includeTitle = false,
             adaptSpecialStyle = readSettings.adaptSpecialStyle,
             htmlSemanticTextResolver = AndroidReaderHtmlSemanticTextResolver,
-            castLabels = if (settings.multiRoleCast) {
-                CastAssignmentStore.labelsForChapter(book.bookUrl, chapter.index)
-            } else {
-                emptyMap()
-            },
-            bgmScenes = if (settings.bgmAssign) {
-                BgmSceneStore.labelsForChapter(book.bookUrl, chapter.index)
-            } else {
-                emptyMap()
-            },
         )
         val splitMode = ContentSplitPolicies.resolve(
             mode = ReadAloudContentSplitMode.fromStorage(settings.contentSplitMode),

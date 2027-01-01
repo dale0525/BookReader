@@ -145,19 +145,6 @@ class CastSpeechOverlayPieceSplitTest {
         assertEquals(marker.length, CastMarkers.blank(marked).length - "“你好我是某某某”".length)
     }
 
-    /**
-     * 段级变声器存在分配表里，靠章内开引号序号认领：给第 1、3 句设预设，只有那两句带得到。
-     */
-    @Test
-    fun `段级变声器按引号序号认领`() {
-        val chapter = chapter()
-        val spans = CastSpeechOverlay.spansOf(chapter, mapOf(1 to "魔王", 3 to "机器人"))
-
-        assertEquals(
-            listOf("", "魔王", "", "机器人"),
-            spans.sortedBy { it.ordinal }.map { it.effect },
-        )
-    }
 
     /**
      * 引擎回传的下标是「去掉标记之后」的那一份，必须能换回正文（含标记）的绝对下标，

@@ -45,10 +45,10 @@
     <string name="fish_tts_filter_female">Female</string>
     <string name="fish_tts_filter_selected">Selected</string>
     <string name="fish_tts_filter_unselected">Not selected</string>
-    <string name="fish_tts_voice_add_to_pool">Add to pool</string>
+    <string name="fish_tts_voice_add_to_pool">Add to my voices</string>
     <string name="fish_tts_voice_added">Added</string>
     <string name="fish_tts_voice_select_and_lock">Use and lock</string>
-    <string name="fish_tts_voice_added_toast">Added to voice pool</string>
+    <string name="fish_tts_voice_added_toast">Added to my voices</string>
     <string name="fish_tts_voice_locked_toast">Voice selected and locked</string>
     <string name="fish_tts_preview_play">Preview</string>
     <string name="fish_tts_preview_pause">Pause preview</string>

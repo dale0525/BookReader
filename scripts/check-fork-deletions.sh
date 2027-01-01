@@ -66,6 +66,53 @@ DELETED_PATHS=(
   "app/src/main/java/io/legado/app/ui/association/ImportHttpTtsViewModel.kt"
   "app/src/main/assets/defaultData/httpTTS.json"
   "app/src/main/res/xml/pref_config_aloud.xml"
+  # R1b：变声器、BGM、老式符号/正则角色/胶囊皮肤与冗余声音池已删除
+  "app/src/main/java/io/legado/app/help/readaloud/cast/AiSceneAssignUseCase.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/BgmPoolStore.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/BgmPoolTransfer.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/BgmSceneStore.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/CastCapsuleStyleStore.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/CastPoolModels.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/CastRenderOptions.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/CastSyntaxStore.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/RegexCastRuleStore.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/RegexCastSplitter.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/RegexCastTransfer.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/VoicePoolStore.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/VoicePoolTransfer.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/cast/CastAvatarCache.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/effect"
+  "app/src/main/java/io/legado/app/help/readaloud/playback/ReadAloudBgmPlayer.kt"
+  "app/src/main/java/io/legado/app/help/readaloud/playback/ReadAloudEffectPlayer.kt"
+  "app/src/main/java/io/legado/app/feature/reader/core/cast/CastCapsuleGeometry.kt"
+  "app/src/main/java/io/legado/app/feature/reader/core/cast/CastCapsuleStyle.kt"
+  "app/src/main/java/io/legado/app/domain/model/readaloud/VoicePool.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/BgmPoolContract.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/BgmPoolScreen.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/BgmPoolViewModel.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/CastCapsuleStyleScreen.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/CastPoolTree.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/CastPoolWidgets.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/MultiRoleRecognitionScreen.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/MultiRoleRecognitionViewModel.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/MultiRoleRuleContract.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/MultiRoleRuleViewModel.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/RegexCastRuleContract.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/RegexCastRuleScreen.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/RegexCastRuleViewModel.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/VoiceEffectContract.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/VoiceEffectScreen.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/VoiceEffectViewModel.kt"
+  "app/src/main/java/io/legado/app/ui/book/readaloud/cast/VoicePoolScreen.kt"
+  "app/src/main/java/io/legado/app/ui/book/read/sheet/BgmSceneSheet.kt"
+  "app/src/main/java/io/legado/app/ui/book/read/sheet/BgmSceneTableSheet.kt"
+  "app/src/main/java/io/legado/app/ui/book/read/sheet/ReadAloudCastSheet.kt"
+  "app/src/test/java/io/legado/app/feature/reader/core/cast/CastCapsuleGeometryTest.kt"
+  "app/src/test/java/io/legado/app/help/readaloud/cast/RegexCastRuleStoreCompileTest.kt"
+  "app/src/test/java/io/legado/app/help/readaloud/cast/RegexCastSplitterTest.kt"
+  "app/src/test/java/io/legado/app/help/readaloud/cast/VoicePoolTransferMultiTtsTest.kt"
+  "app/src/test/java/io/legado/app/help/readaloud/cast/VoicePoolTransferTtsServerTest.kt"
+  "app/src/test/java/io/legado/app/help/readaloud/effect/VoiceEffectAudioSpeedLimitTest.kt"
 )
 
 for p in "${DELETED_PATHS[@]}"; do
@@ -75,16 +122,39 @@ done
 echo "== 2. 已删除功能的特征关键词是否有新命中 =="
 # 关键词 -> 说明。命中即说明钩子被静默合并回来。
 # 排除清单里保留的自有功能（听书角色分配用 AiCast*，段评气泡用 Bubble*）。
-# 默认排除两类合法引用：数据库迁移里的 DeleteTable 删除语句，以及注释行。
-DEFAULT_EXCLUDE='DeleteTable|:[0-9]+:[[:space:]]*(\*|//|/\*)'
+# 默认排除数据库迁移里的 DeleteTable 删除语句；注释行与行尾注释在 filter_hits 里剥离，
+# 避免「代码本身删了、只在注释里提了一句」被误报为回流。
+DEFAULT_EXCLUDE='DeleteTable'
+
+# 从 grep 的 `path:line:content` 结果里剥掉注释后再匹配关键词：
+# - 整行注释（//、/*、* 续行）跳过；
+# - 行尾 // 或单行 /* ... */ 注释不参与匹配，但同一行注释前的真实代码仍会命中。
+filter_hits() {
+  local kw="$1" mode="$2" hit content trimmed code
+  while IFS= read -r hit; do
+    [ -z "$hit" ] && continue
+    content="${hit#*:*:}"
+    trimmed="${content#"${content%%[![:space:]]*}"}"
+    case "$trimmed" in
+      '*'*|'/*'*|'//'*) continue ;;
+    esac
+    code=$(printf '%s\n' "$content" | sed -E 's#/\*([^*]|\*+[^*/])*\*/##g; s#//.*$##')
+    if [ "$mode" = "ere" ]; then
+      printf '%s\n' "$code" | grep -qE -- "$kw" || continue
+    else
+      printf '%s\n' "$code" | grep -qF -- "$kw" || continue
+    fi
+    printf '%s\n' "$hit"
+  done
+}
 
 check_keyword() {
   local kw="$1" why="$2" extra_exclude="$3"
   local exclude="$DEFAULT_EXCLUDE"
   [ -n "$extra_exclude" ] && exclude="$DEFAULT_EXCLUDE|$extra_exclude"
   local hits
-  hits=$(grep -rn --include=*.kt --include=*.xml "$kw" app/src 2>/dev/null \
-         | grep -vE "$exclude" | head -5)
+  hits=$(grep -rnF --include=*.kt --include=*.xml -- "$kw" app/src 2>/dev/null \
+         | grep -vE "$exclude" | filter_hits "$kw" fixed | head -5)
   [ -n "$hits" ] && { report "${why}（关键词 ${kw}）"; printf '%s\n' "$hits" | sed 's/^/    /'; }
 }
 
@@ -94,8 +164,8 @@ check_keyword_ere() {
   local exclude="$DEFAULT_EXCLUDE"
   [ -n "$extra_exclude" ] && exclude="$DEFAULT_EXCLUDE|$extra_exclude"
   local hits
-  hits=$(grep -rnE --include=*.kt --include=*.xml "$kw" app/src 2>/dev/null \
-         | grep -vE "$exclude" | head -5)
+  hits=$(grep -rnE --include=*.kt --include=*.xml -- "$kw" app/src 2>/dev/null \
+         | grep -vE "$exclude" | filter_hits "$kw" ere | head -5)
   [ -n "$hits" ] && { report "${why}（关键词 ${kw}）"; printf '%s\n' "$hits" | sed 's/^/    /'; }
 }
 
@@ -146,6 +216,28 @@ check_keyword "AlibabaCloud"                 "阿里云 TTS 供应商枚举被�
 check_keyword "AwsPolly"                     "AWS Polly 云 TTS 供应商枚举被加回" ""
 check_keyword "Volcengine"                   "火山云 TTS 供应商枚举被加回" ""
 check_keyword "pref_config_aloud"            "朗读旧 XML 偏好页被加回" ""
+# R1b：变声器 / BGM / 老式符号与正则角色 / 胶囊皮肤 / 冗余声音池不得回流。
+# 旧表实体、DAO 与 AppDatabase 注册保留（零 Room 升版），所以只排除 data 下的旧表兼容定义。
+R1B_DATA_EXCLUDE='app/src/main/java/io/legado/app/data/entities/|app/src/main/java/io/legado/app/data/dao/|app/src/main/java/io/legado/app/data/AppDatabase.kt'
+check_keyword "VoiceEffect" "变声器模块被加回" "$R1B_DATA_EXCLUDE"
+check_keyword "ReadAloudEffectPlayer" "变声器播放器被加回" ""
+check_keyword "BgmPool" "BGM 池业务被加回" "$R1B_DATA_EXCLUDE"
+check_keyword "BgmScene" "BGM 场景业务被加回" "$R1B_DATA_EXCLUDE"
+check_keyword "ReadAloudBgmPlayer" "BGM 播放器被加回" ""
+check_keyword "AiSceneAssignUseCase" "AI 配乐分配用例被加回" ""
+check_keyword "RegexCastRule" "正则角色规则业务被加回" "$R1B_DATA_EXCLUDE"
+check_keyword "RegexCastSplitter" "正则角色切分器被加回" ""
+check_keyword "CastCapsuleStyle" "胶囊自定义皮肤被加回" ""
+check_keyword "CastCapsuleGeometry" "胶囊自定义几何被加回" ""
+check_keyword "CastSyntaxStore" "自定义标记符号配置被加回" ""
+check_keyword "MultiRoleRecognition" "老式多角色识别被加回" ""
+check_keyword "VoicePool" "角色声音池被加回" "$R1B_DATA_EXCLUDE|app/src/test/"
+R1B_LEGACY_SWITCH_EXCLUDE='app/src/main/java/io/legado/app/constant/PreferKey.kt|app/src/main/java/io/legado/app/help/storage/BackupConfig.kt|app/src/test/java/io/legado/app/help/storage/BackupConfigSecurityTest.kt'
+check_keyword "multiRoleCast" "multiRoleCast 开关被加回" "$R1B_LEGACY_SWITCH_EXCLUDE"
+check_keyword "bgmAssign" "bgmAssign 开关被加回" "$R1B_LEGACY_SWITCH_EXCLUDE"
+check_keyword "CastRenderOptions" "角色渲染配置被加回" ""
+check_keyword "CastPoolModels" "旧声音池模型被加回" ""
+check_keyword "CastAvatarCache" "角色头像缓存被加回" ""
 # 系统 TTS API 本身不得被直接引入/构造（注释行已由 DEFAULT_EXCLUDE 排除，本脚本不在 app/src 内）。
 check_keyword_ere 'android\.speech\.tts\.TextToSpeech' "直接依赖 Android 系统 TTS API 被加回" ""
 check_keyword_ere '(^|[^[:alnum:]_])TextToSpeech[[:space:]]*[(]' "直接构造系统 TextToSpeech 被加回" ""

@@ -99,7 +99,6 @@ import org.koin.compose.koinInject
 @Composable
 fun AiCastDialogSheet(
     show: Boolean,
-    sceneOnly: Boolean = false,
     onDismissRequest: () -> Unit,
     onIntent: (ReadBookIntent) -> Unit,
 ) {
@@ -110,18 +109,16 @@ fun AiCastDialogSheet(
     val chapterTotal = book?.totalChapterNum ?: 0
     val progress by AiCastProgress.state.collectAsStateWithLifecycle()
 
-    // 当前章一律每次重组重读（与 `BgmSceneSheet`/`ReadAloudCastSheet` 同一口径）：
+    // 当前章一律每次重组重读：
     // 这个弹层常挂在阅读界面上，`show` 只是开关，用 remember 存快照就会把章号钉在进阅读器
     // 那一章，切章后「删除分配」和发给 AI 的 currentChapter 都会打到错的章。
     val chapterIndex = ReadBook.durChapterIndex
     val chapterTitle = book?.durChapterTitle.orEmpty()
     var assignedCount by remember(chapterIndex) { mutableIntStateOf(-1) }
     var dialogueCount by remember(chapterIndex) { mutableIntStateOf(-1) }
-    var sceneCount by remember(chapterIndex) { mutableIntStateOf(-1) }
     var reassign by remember { mutableStateOf(false) }
     // 思考过程永远回显，只是默认收起（见 thinkingOpen）；这一行才是真的决定模型想多久
     var reasoningLevel by remember { mutableStateOf(AiReasoningLevel.AUTO) }
-    var assignScene by remember { mutableStateOf(sceneOnly) }
     var extraChapters by remember { mutableIntStateOf(0) }
     // 范围模式：起止章直接选（章号从 1 开始填，与听书下载同一套口径），关掉就是「当前章 + 追加章节数」
     var byRange by remember { mutableStateOf(false) }
@@ -272,8 +269,6 @@ fun AiCastDialogSheet(
                     presetId = selectedPresetId.orEmpty(),
                     temporaryInstruction = temporary.trim(),
                     reasoningLevel = reasoningLevel,
-                    assignScene = assignScene || sceneOnly,
-                    rolesPass = !sceneOnly,
                 ),
             )
         }
@@ -285,12 +280,10 @@ fun AiCastDialogSheet(
     val title = stringResource(
         when {
             page == 1 -> R.string.ai_cast_presets
-            sceneOnly -> R.string.ai_cast_scene_only
             else -> R.string.ai_cast_roles
         },
     )
-    // 这一章有没有东西可删（纯场景入口只数配乐段）
-    val deletable = if (sceneOnly) sceneCount > 0 else assignedCount > 0
+    val deletable = assignedCount > 0
     // 预设管理是子页：左上角给返回；主面板的左上角给「删除分配」
     val startAction: @Composable () -> Unit = if (page == 1) {
         {
@@ -305,15 +298,9 @@ fun AiCastDialogSheet(
             MediumTonalButton(
                 onClick = {
                     onIntent(
-                        ReadBookIntent.DeleteChapterCastAssignments(
-                            chapterIndex,
-                            // 这次分配里带了配乐，删除就必须连配乐一起删；
-                            // 纯场景入口更是只有配乐可删
-                            alsoScenes = sceneOnly || assignScene,
-                        ),
+                        ReadBookIntent.DeleteChapterCastAssignments(chapterIndex),
                     )
                     assignedCount = 0
-                    sceneCount = 0
                 },
                 icon = AppIcons.Delete,
                 contentDescription = stringResource(R.string.ai_cast_delete),
@@ -368,46 +355,29 @@ fun AiCastDialogSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (sceneOnly) {
-                            AppText(
-                                text = if (sceneCount < 0) {
-                                    stringResource(R.string.ai_cast_status_loading)
-                                } else {
-                                    stringResource(R.string.ai_cast_scene_status, sceneCount)
-                                },
-                                style = LegadoTheme.typography.bodyMedium,
-                                color = LegadoTheme.colorScheme.onSurfaceVariant,
-                            )
-                            AppText(
-                                text = stringResource(R.string.ai_cast_scene_only_hint),
-                                style = LegadoTheme.typography.bodySmall,
-                                color = LegadoTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            AppText(
-                                text = if (assignedCount < 0) {
-                                    stringResource(R.string.ai_cast_status_loading)
-                                } else {
-                                    stringResource(
-                                        R.string.ai_cast_status,
-                                        assignedCount,
-                                        dialogueCount
-                                    )
-                                },
-                                style = LegadoTheme.typography.bodyMedium,
-                                color = if (allDone) {
-                                    LegadoTheme.colorScheme.primary
-                                } else {
-                                    LegadoTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                            if (allDone) {
-                                AppText(
-                                    text = stringResource(R.string.ai_cast_all_done),
-                                    style = LegadoTheme.typography.bodySmall,
-                                    color = LegadoTheme.colorScheme.primary,
+                        AppText(
+                            text = if (assignedCount < 0) {
+                                stringResource(R.string.ai_cast_status_loading)
+                            } else {
+                                stringResource(
+                                    R.string.ai_cast_status,
+                                    assignedCount,
+                                    dialogueCount
                                 )
-                            }
+                            },
+                            style = LegadoTheme.typography.bodyMedium,
+                            color = if (allDone) {
+                                LegadoTheme.colorScheme.primary
+                            } else {
+                                LegadoTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        if (allDone) {
+                            AppText(
+                                text = stringResource(R.string.ai_cast_all_done),
+                                style = LegadoTheme.typography.bodySmall,
+                                color = LegadoTheme.colorScheme.primary,
+                            )
                         }
                     }
                     if (running || hasLog) {
@@ -599,7 +569,7 @@ fun AiCastDialogSheet(
                 }
 
                 // 提示词预设 + 临时要求：只作用于角色那趟，纯场景入口里它们是死控件
-                if (!sceneOnly) {
+                run {
                     AiCastSection(
                         title = stringResource(R.string.ai_cast_preset_instruction),
                         trailing = {
@@ -653,7 +623,7 @@ fun AiCastDialogSheet(
                 }
 
                 // 本书角色记忆：默认折叠，展开才占高度
-                if (!sceneOnly) {
+                run {
                     CollapsibleHeader(
                         isCollapsed = !memoryOpen,
                         onToggle = { memoryOpen = !memoryOpen },
@@ -664,7 +634,7 @@ fun AiCastDialogSheet(
                             ?: stringResource(R.string.ai_cast_memory_hint),
                     )
                 }
-                if (!sceneOnly && memoryOpen) {
+                if (memoryOpen) {
                     AiCastSection {
                         // 组合期读好文案：在点击回调里 context.getString 不是配置感知的，
                         // Compose lint 会以 LocalContextGetResourceValueCall 报错。
@@ -766,22 +736,6 @@ fun AiCastDialogSheet(
                         }
                         AppText(
                             text = stringResource(R.string.ai_cast_reasoning_level_hint),
-                            style = LegadoTheme.typography.bodySmall,
-                            color = LegadoTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (!sceneOnly) {
-                        TinySwitchSettingItem(
-                            title = stringResource(R.string.ai_cast_assign_scene),
-                            checked = assignScene,
-                            enabled = !running,
-                            color = Color.Transparent,
-                            onCheckedChange = { assignScene = it },
-                        )
-                    }
-                    if (assignScene && !sceneOnly) {
-                        AppText(
-                            text = stringResource(R.string.ai_cast_assign_scene_hint),
                             style = LegadoTheme.typography.bodySmall,
                             color = LegadoTheme.colorScheme.onSurfaceVariant,
                         )
@@ -895,19 +849,12 @@ fun AiCastDialogSheet(
         }
     }
 
-    // 本章分配状态：已分配行数 vs 一级对话锚点数（与渲染同一套计数）；纯场景入口数配乐段
+    // 本章分配状态：已分配行数 vs 一级对话锚点数（与渲染同一套计数）
     LaunchedEffect(chapterIndex) {
         val currentBook = ReadBook.book ?: return@LaunchedEffect
-        if (sceneOnly) {
-            sceneCount = withContext(Dispatchers.IO) {
-                io.legado.app.help.readaloud.cast.BgmSceneStore
-                    .marks(currentBook.bookUrl, chapterIndex).size
-            }
-        } else {
-            io.legado.app.help.readaloud.cast.AiCastDialogStats
-                .load(currentBook.bookUrl, chapterIndex)
-                .let { assignedCount = it.first; dialogueCount = it.second }
-        }
+        io.legado.app.help.readaloud.cast.AiCastDialogStats
+            .load(currentBook.bookUrl, chapterIndex)
+            .let { assignedCount = it.first; dialogueCount = it.second }
     }
 }
 

@@ -11,14 +11,14 @@ import org.junit.Test
 class ReadAloudSettingsMappingTest {
 
     @Test
-    fun `朗读设置 29 键写映射逐字段对应`() {
+    fun `朗读设置写映射逐字段对应`() {
         readAloudMappingSamples().forEach { settings ->
             assertEquals(settings.expectedPrefMap(), settings.toPrefMap())
         }
     }
 
     @Test
-    fun `朗读设置 29 键读映射逐字段对应`() {
+    fun `朗读设置读映射逐字段对应`() {
         readAloudMappingSamples().forEach { expected ->
             assertEquals(expected, expected.expectedPrefMap().toTestPreferences().toReadAloudSettings())
         }
@@ -195,8 +195,6 @@ private fun ReadAloudSettings.expectedPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.speechAnalysisReasoningLevel to speechAnalysisReasoningLevel,
     PreferKey.enableSpeechEmotion to enableSpeechEmotion,
     PreferKey.useMultiSpeaker to useMultiSpeaker,
-    PreferKey.multiRoleCast to multiRoleCast,
-    PreferKey.bgmAssign to bgmAssign,
     PreferKey.readAloudChapterTitle to readChapterTitle,
     PreferKey.defaultReadAloudInterface to defaultInterface,
     PreferKey.contentSelectSpeakMod to contentSelectSpeakMode,
