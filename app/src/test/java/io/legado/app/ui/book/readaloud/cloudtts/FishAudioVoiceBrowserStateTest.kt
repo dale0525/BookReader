@@ -595,7 +595,6 @@ class FishAudioVoiceBrowserStateTest {
                 sortOrder = 0,
                 chapterCount = 0,
                 lineCount = 0,
-                bubbleRuleJson = "",
             )
         )
         val voiceId = persistFishAudioVoiceAndLock(
@@ -647,7 +646,6 @@ class FishAudioVoiceBrowserStateTest {
                                 sortOrder = 0,
                         chapterCount = 0,
                         lineCount = 0,
-                        bubbleRuleJson = "",
                     )
                 ),
                 now = 100L,

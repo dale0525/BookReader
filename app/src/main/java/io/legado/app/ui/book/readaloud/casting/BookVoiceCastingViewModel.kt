@@ -6,7 +6,6 @@ import io.legado.app.R
 import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.domain.gateway.BookKnowledgeGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
-import io.legado.app.domain.gateway.ReadStyleGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -33,8 +32,6 @@ class BookVoiceCastingViewModel(
     private val bookUrl: String,
     private val bookKnowledgeGateway: BookKnowledgeGateway,
     private val voiceGateway: ReadAloudVoiceGateway,
-    /** 只为拿排版配置名列表：角色气泡弹层里「应用排版」那一节与高亮规则用同一份候选。 */
-    private val styleGateway: ReadStyleGateway,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BookVoiceCastingUiState(bookUrl = bookUrl))
@@ -152,10 +149,6 @@ class BookVoiceCastingViewModel(
                 isLoading = false,
                 items = items.toImmutableList(),
                 voices = voiceOptions.toImmutableList(),
-                configNames = styleGateway.currentState.items
-                    .map { config -> config.name }
-                    .filter { it.isNotBlank() }
-                    .toImmutableList(),
             )
         }
     }
@@ -189,7 +182,6 @@ class BookVoiceCastingViewModel(
             chapterCount = row?.chapterCount ?: 0,
             lineCount = row?.lineCount ?: 0,
             sortOrder = row?.sortOrder ?: 0,
-            bubbleRuleJson = row?.bubbleRuleJson.orEmpty(),
         )
     }
 

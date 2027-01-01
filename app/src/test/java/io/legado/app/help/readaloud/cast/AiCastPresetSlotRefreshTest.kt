@@ -87,6 +87,27 @@ class AiCastPresetSlotRefreshTest {
         assertEquals(edited, db.aiPromptPresetDao.getSync(AiCastPresetStore.RULE_SLOT_ID)?.instruction)
     }
 
+    @Test fun `旧背景音乐场景预设不再播种也不再展示但不删库`() {
+        seedSlot("scene_output_format", "旧的背景音乐场景提示词")
+        seedSlot("normal_preset", "普通分配要求")
+
+        val presets = AiCastPresetStore.loadPresets()
+        val slots = AiCastPresetStore.loadFixedSlots()
+
+        assertEquals(listOf("normal_preset"), presets.map { it.id })
+        assertEquals(
+            setOf(AiCastPresetStore.ROLE_SLOT_ID, AiCastPresetStore.RULE_SLOT_ID, AiCastPresetStore.FORMAT_CONTRACT_ID),
+            slots.map { it.id }.toSet(),
+        )
+        // 旧行仍留在库里（不 DROP 数据），只是不进入预设列表/固定槽位
+        assertEquals("旧的背景音乐场景提示词", db.aiPromptPresetDao.getSync("scene_output_format")?.instruction)
+    }
+
+    @Test fun `全新安装不再播种背景音乐场景预设`() {
+        AiCastPresetStore.loadFixedSlots()
+        assertEquals(null, db.aiPromptPresetDao.getSync("scene_output_format"))
+    }
+
     @Test fun `契约行同样刷新且幂等`() {
         seedSlot(AiCastPresetStore.FORMAT_CONTRACT_ID, AiCastPresetStore.LEGACY_SLOT_CONTRACT)
 

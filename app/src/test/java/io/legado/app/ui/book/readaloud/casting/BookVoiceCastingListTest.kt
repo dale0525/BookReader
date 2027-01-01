@@ -71,7 +71,6 @@ class BookVoiceCastingListTest {
                 sortOrder = character.sortOrder,
                 chapterCount = spoken.map { it.chapterIndex }.distinct().size,
                 lineCount = spoken.size,
-                bubbleRuleJson = character.bubbleRuleJson,
             )
         }
         val active = db.bookKnowledgeDao.getCharacterProfiles(bookUrl, 500)

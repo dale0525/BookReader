@@ -11,8 +11,6 @@ data class BookVoiceCastingUiState(
     val isLoading: Boolean = true,
     val items: ImmutableList<VoiceCastingItemUi> = persistentListOf(),
     val voices: ImmutableList<VoiceOptionUi> = persistentListOf(),
-    /** 排版配置名：角色气泡弹层里「应用排版」那一节的候选，与高亮规则编辑弹层同一份来源。 */
-    val configNames: ImmutableList<String> = persistentListOf(),
 )
 
 @Stable
@@ -29,8 +27,6 @@ data class VoiceCastingItemUi(
      */
     val role: String = "",
     val avatarUri: String? = null,
-    /** 这个角色自己的气泡（只填了气泡那几栏的高亮规则 JSON），空 = 没设。 */
-    val bubbleRuleJson: String = "",
     val hasBinding: Boolean = false,
     val voiceId: String = "",
     val voiceName: String = "",

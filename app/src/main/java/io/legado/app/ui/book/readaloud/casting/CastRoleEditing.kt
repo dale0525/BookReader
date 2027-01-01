@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.runtime.Composable
@@ -46,7 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 官方人物卡片行右侧的动作菜单：展开行内编辑、设这个角色自己的气泡、换头像、删除这个角色。
+ * 官方人物卡片行右侧的动作菜单：展开行内编辑、换头像、删除这个角色。
  *
  * 卡片本身点下去是官方的人物详情页。这里只补官方没有的几件事——改名字、
  * 不设进详情页就能换头像，以及把角色连同它的分配句一起删掉，样式沿用官方书源列表
@@ -58,9 +57,6 @@ fun CastRoleRowActions(
     onToggleEdit: () -> Unit,
     onDelete: () -> Unit,
     onSetAvatar: () -> Unit = {},
-    onSetBubble: () -> Unit = {},
-    hasBubble: Boolean = false,
-    onClearBubble: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val roleActions = buildList {
@@ -80,23 +76,6 @@ fun CastRoleRowActions(
         )
         add(
             AppAction(
-                id = "set_bubble",
-                label = stringResource(R.string.cast_bubble_menu),
-                icon = Icons.AutoMirrored.Filled.Chat,
-            )
-        )
-        // 弹层里已经没有「启用」那一栏了，撤掉气泡只能在菜单里做一次
-        if (hasBubble) {
-            add(
-                AppAction(
-                    id = "clear_bubble",
-                    label = stringResource(R.string.cast_bubble_clear),
-                    icon = AppIcons.Close,
-                )
-            )
-        }
-        add(
-            AppAction(
                 id = "delete",
                 label = stringResource(R.string.cast_delete_character),
                 icon = AppIcons.Delete,
@@ -112,8 +91,6 @@ fun CastRoleRowActions(
             when (id) {
                 "edit" -> onToggleEdit()
                 "set_avatar" -> onSetAvatar()
-                "set_bubble" -> onSetBubble()
-                "clear_bubble" -> onClearBubble()
                 "delete" -> onDelete()
             }
         },

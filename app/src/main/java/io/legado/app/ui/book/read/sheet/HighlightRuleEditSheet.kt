@@ -378,8 +378,8 @@ fun HighlightRuleEditSheet(
                     .verticalScroll(scrollState),
             ) {
                 // === Section 1: Rule Info ===
-                // 角色气泡复用这一整套编辑器，只是没有「规则信息」：哪一句归哪个角色由分配表
-                // 给定，不需要正则、作用域与停用开关（见 CastBubbleSheet）。
+                // 某些调用方复用这一整套编辑器但不需要「规则信息」：哪一句归哪个角色由分配表
+                // 给定，不需要正则、作用域与停用开关。
                 if (showRuleInfo) {
                     SectionTitle(stringResource(R.string.rule_info))
 

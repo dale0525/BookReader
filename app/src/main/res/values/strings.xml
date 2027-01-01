@@ -983,8 +983,6 @@
     <string name="highlight_line_spacing_below">Line Gap Below Match</string>
     <string name="highlight_bg_length_offset_left">Bubble Left Offset</string>
     <string name="highlight_bg_length_offset_right">Bubble Right Offset</string>
-    <string name="cast_bubble_menu">Set bubble</string>
-    <string name="cast_bubble_clear">No bubble</string>
     <string name="nine_slice_split_hint">Only the green band stretches: sideways to the text width. Vertically nothing is stretched at all — the whole image is scaled proportionally so that the band between the two horizontal lines covers exactly the line the glyphs sit on. The two vertical lines set how far it stretches sideways. The band between the two horizontal lines sets the scale: a narrow band blows the whole image (edges included) up, so the glyphs get more air above and below; a wide band shrinks it. All four lines go to 100%, which is how an off-centre pattern gets its stretch band moved wholly to one side. Left and right offset move the two ends of the stretched band apart, without touching the characters around it.</string>
     <string name="nine_slice_horizontal_hint">The two vertical lines: only the band between them is stretched sideways; the left and right edges keep their original thickness.</string>
     <string name="nine_slice_vertical_hint">The two horizontal lines: the region between them is where the text is displayed. The whole image scales to that line by one uniform factor — the top and bottom edges grow and shrink with it, no cell is ever stretched vertically.</string>
@@ -3280,8 +3278,6 @@
     <string name="cloud_tts_request_failed">TTS request failed</string>
     <string name="edit_menu_items">Edit Menu Items</string>
     <string name="edit_select_menu">Edit Selection Menu</string>
-    <string name="insert_bgm_before">Insert (before)</string>
-    <string name="insert_bgm_after">Insert (after)</string>
     <string name="primary_menu">Primary Menu</string>
     <string name="collapsed_menu">Collapsed Menu</string>
     <string name="hidden_items">Hidden Items</string>

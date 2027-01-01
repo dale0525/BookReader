@@ -53,7 +53,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import io.legado.app.R
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
-import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.ui.book.knowledge.CharacterAvatarCropDialog
 import io.legado.app.ui.book.knowledge.CharacterAvatarSourceSheet
 import io.legado.app.ui.book.knowledge.saveCharacterAvatar
@@ -181,12 +180,9 @@ private fun VoiceCastingList(
     // 卡片菜单里换头像：记下给谁换，选图/裁剪回来时还要靠这个 id 落库
     var avatarTargetId by remember { mutableStateOf<String?>(null) }
     var showAvatarSource by remember { mutableStateOf(false) }
-    // 卡片菜单里设气泡：记下给谁设，保存要落回这一行
-    var bubbleTarget by remember { mutableStateOf<VoiceCastingItemUi?>(null) }
     var pendingAvatarUri by rememberSaveable { mutableStateOf<String?>(null) }
     val avatarTarget = state.items.firstOrNull { it.subjectId == avatarTargetId }
     val avatarScope = rememberCoroutineScope()
-    val bubbleScope = rememberCoroutineScope()
     val fishScope = rememberCoroutineScope()
     val fishBrowserController = rememberFishAudioVoiceBrowserController(
         scope = fishScope,
@@ -337,15 +333,6 @@ private fun VoiceCastingList(
                                 avatarTargetId = item.subjectId
                                 showAvatarSource = true
                             },
-                            onSetBubble = { bubbleTarget = item },
-                            onClearBubble = {
-                                bubbleScope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        BookCastStore.updateBubble(state.bookUrl, item.subjectId, "")
-                                    }
-                                    onIntent(BookVoiceCastingIntent.Refresh)
-                                }
-                            },
                             onChanged = {
                                 editingId = null
                                 onIntent(BookVoiceCastingIntent.Refresh)
@@ -395,25 +382,6 @@ private fun VoiceCastingList(
             onDeleted = {
                 editingId = null
                 onIntent(BookVoiceCastingIntent.Refresh)
-            },
-        )
-        CastBubbleSheet(
-            show = bubbleTarget != null,
-            characterName = bubbleTarget?.name.orEmpty(),
-            initialJson = bubbleTarget?.bubbleRuleJson.orEmpty(),
-            configNames = state.configNames,
-            onDismissRequest = { bubbleTarget = null },
-            onSave = { json ->
-                val target = bubbleTarget
-                bubbleTarget = null
-                if (target != null) {
-                    bubbleScope.launch {
-                        withContext(Dispatchers.IO) {
-                            BookCastStore.updateBubble(state.bookUrl, target.subjectId, json)
-                        }
-                        onIntent(BookVoiceCastingIntent.Refresh)
-                    }
-                }
             },
         )
         FishAudioVoiceBrowserSheet(
@@ -509,8 +477,6 @@ private fun VoiceCastingCard(
     onToggleEdit: () -> Unit = {},
     onDelete: () -> Unit = {},
     onSetAvatar: () -> Unit = {},
-    onSetBubble: () -> Unit = {},
-    onClearBubble: () -> Unit = {},
     onChanged: () -> Unit = onToggleEdit,
     onBrowseFishVoice: (() -> Unit)? = null,
     dragModifier: Modifier = Modifier,
@@ -630,9 +596,6 @@ private fun VoiceCastingCard(
                             onToggleEdit = onToggleEdit,
                             onDelete = onDelete,
                             onSetAvatar = onSetAvatar,
-                            onSetBubble = onSetBubble,
-                            hasBubble = item.bubbleRuleJson.isNotBlank(),
-                            onClearBubble = onClearBubble,
                         )
                     }
                 }

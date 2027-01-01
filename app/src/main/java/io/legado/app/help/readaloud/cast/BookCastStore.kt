@@ -28,8 +28,6 @@ object BookCastStore {
         val sortOrder: Int,
         val chapterCount: Int,
         val lineCount: Int,
-        /** 这个角色自己的气泡（只填了气泡那几栏的高亮规则 JSON），空 = 没设。 */
-        val bubbleRuleJson: String,
     )
 
     suspend fun rowsForBook(bookUrl: String): List<BookCharacterRow> {
@@ -54,7 +52,6 @@ object BookCastStore {
                 chapterCount = rows.map { it.chapterIndex }.distinct().size,
                 lineCount = rows.size,
                 sortOrder = c.sortOrder,
-                bubbleRuleJson = c.bubbleRuleJson,
             )
         }
     }
@@ -143,25 +140,6 @@ object BookCastStore {
         if (updated.name != character.name || updated.poolLabel != character.poolLabel) {
             reloadReaderChapter(bookUrl)
         }
-        return true
-    }
-
-    /**
-     * 设 / 清这个角色的气泡（null = 清掉，回到只跟高亮规则）。
-     *
-     * 存成一条只填了气泡那几栏的 [HighlightRule] JSON：样式换算与九宫格参数复用正文那一份，
-     * 不另写一套。气泡归角色，命中哪一句归分配表，所以 pattern / targetScope 一律不参与。
-     */
-    suspend fun updateBubble(bookUrl: String, characterId: String, bubbleJson: String): Boolean {
-        val character = appDb.castCharacterDao.getById(characterId) ?: return false
-        if (character.bookUrl != bookUrl) return false
-        val json = bubbleJson.trim()
-        if (json == character.bubbleRuleJson) return true
-        appDb.castCharacterDao.update(
-            character.copy(bubbleRuleJson = json, updatedAt = System.currentTimeMillis()),
-        )
-        // 气泡画在分页出来的那一遍里，不重排就还是旧样子
-        reloadReaderChapter(bookUrl)
         return true
     }
 

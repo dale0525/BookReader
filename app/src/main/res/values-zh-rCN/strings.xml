@@ -951,8 +951,6 @@
     <string name="highlight_line_spacing_below">命中行行距（下）</string>
     <string name="highlight_bg_length_offset_left">九宫格左偏移</string>
     <string name="highlight_bg_length_offset_right">九宫格右偏移</string>
-    <string name="cast_bubble_menu">设置气泡</string>
-    <string name="cast_bubble_clear">不设气泡</string>
     <string name="nine_slice_split_hint">只有绿框那一段会被拉长：横向拉到文字宽度，纵向一概不拉伸，整张图按等比缩放变大小——上下两条线之间那一条带子对上行盒高，气泡因此跟着字号变大变小。左右两条线决定横着拉多长；上下两条线之间就是文字的显示区域，这条带子多宽决定缩放倍率：带子窄，整张图（连上下两条边）一起放大，字上下留白就多；带子宽，整张图一起缩小。四条线都能拉到 100%，图案不在正中间的图靠它把拉伸带整个推到一侧。左偏移、右偏移在字数不变的情况下把绿框那一段的左沿、右沿各自往外出或往里收，靠它把气泡两端分别对齐。</string>
     <string name="nine_slice_horizontal_hint">左右两条线：只有这两条线之间那一格会被横向拉长，左右两条边按原图厚度画。</string>
     <string name="nine_slice_vertical_hint">上下两条线：这两条线之间是文字的显示区域。整张图按同一个倍率等比缩放到盖住行盒，上下两条边跟着一起长缩，任何一格都不做纵向拉伸。</string>
@@ -3275,8 +3273,6 @@
     <string name="cloud_tts_request_failed">TTS 请求失败</string>
     <string name="edit_menu_items">编辑菜单项</string>
     <string name="edit_select_menu">编辑选择菜单</string>
-    <string name="insert_bgm_before">插入(前)</string>
-    <string name="insert_bgm_after">插入(后)</string>
     <string name="primary_menu">一级菜单</string>
     <string name="collapsed_menu">折叠菜单</string>
     <string name="hidden_items">已隐藏项目</string>

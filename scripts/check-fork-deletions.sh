@@ -122,30 +122,169 @@ done
 echo "== 2. 已删除功能的特征关键词是否有新命中 =="
 # 关键词 -> 说明。命中即说明钩子被静默合并回来。
 # 排除清单里保留的自有功能（听书角色分配用 AiCast*，段评气泡用 Bubble*）。
-# 默认排除数据库迁移里的 DeleteTable 删除语句；注释行与行尾注释在 filter_hits 里剥离，
-# 避免「代码本身删了、只在注释里提了一句」被误报为回流。
+# 默认排除数据库迁移里的 DeleteTable 删除语句；注释剥离由下面的整文件词法扫描完成：
+# 保留字符串字面量（含 https:// 与引号内 //）并跟踪跨行块注释，避免只在注释里提及被误报、
+# 也避免行尾注释吞掉同一行的真实代码。
 DEFAULT_EXCLUDE='DeleteTable'
 
-# 从 grep 的 `path:line:content` 结果里剥掉注释后再匹配关键词：
-# - 整行注释（//、/*、* 续行）跳过；
-# - 行尾 // 或单行 /* ... */ 注释不参与匹配，但同一行注释前的真实代码仍会命中。
-filter_hits() {
-  local kw="$1" mode="$2" hit content trimmed code
-  while IFS= read -r hit; do
-    [ -z "$hit" ] && continue
-    content="${hit#*:*:}"
-    trimmed="${content#"${content%%[![:space:]]*}"}"
-    case "$trimmed" in
-      '*'*|'/*'*|'//'*) continue ;;
-    esac
-    code=$(printf '%s\n' "$content" | sed -E 's#/\*([^*]|\*+[^*/])*\*/##g; s#//.*$##')
-    if [ "$mode" = "ere" ]; then
-      printf '%s\n' "$code" | grep -qE -- "$kw" || continue
-    else
-      printf '%s\n' "$code" | grep -qF -- "$kw" || continue
-    fi
-    printf '%s\n' "$hit"
-  done
+# 整文件扫描：在保留字符串的前提下剥离 Kotlin 行注释/跨行块注释（支持嵌套）与 XML 注释，
+# 再逐行匹配关键词。输出 `path:line:原始行`，每个关键词最多 5 条。
+scan_hits() {
+  local mode="$1" kw="$2" exclude="$3"
+  shift 3
+  python3 - "$mode" "$kw" "$exclude" "$@" <<'PY'
+import os
+import re
+import sys
+
+mode, kw, exclude = sys.argv[1], sys.argv[2], sys.argv[3]
+paths = sys.argv[4:]
+
+def posix_to_python(pattern):
+    return (pattern
+            .replace('[:alnum:]', 'A-Za-z0-9')
+            .replace('[:alpha:]', 'A-Za-z')
+            .replace('[:digit:]', '0-9')
+            .replace('[:space:]', r'\s'))
+
+rx = re.compile(posix_to_python(kw)) if mode == 'ere' else None
+exclude_rx = re.compile(exclude) if exclude else None
+
+def strip_kotlin(text):
+    out = []
+    i = 0
+    n = len(text)
+    state = 'normal'
+    depth = 0
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ''
+        if state == 'normal':
+            if c == '/' and nxt == '/':
+                state = 'line'
+                i += 2
+                continue
+            if c == '/' and nxt == '*':
+                state = 'block'
+                depth = 1
+                i += 2
+                continue
+            if c == '"':
+                if text.startswith('"""', i):
+                    out.append('"""')
+                    state = 'raw'
+                    i += 3
+                    continue
+                out.append(c)
+                state = 'string'
+                i += 1
+                continue
+            if c == "'":
+                out.append(c)
+                state = 'char'
+                i += 1
+                continue
+            out.append(c)
+            i += 1
+            continue
+        if state == 'line':
+            if c == '\n':
+                out.append('\n')
+                state = 'normal'
+            i += 1
+            continue
+        if state == 'block':
+            if c == '/' and nxt == '*':
+                depth += 1
+                i += 2
+                continue
+            if c == '*' and nxt == '/':
+                depth -= 1
+                i += 2
+                if depth == 0:
+                    state = 'normal'
+                continue
+            if c == '\n':
+                out.append('\n')
+            i += 1
+            continue
+        if state == 'raw':
+            if text.startswith('"""', i):
+                out.append('"""')
+                state = 'normal'
+                i += 3
+                continue
+            out.append(c)
+            i += 1
+            continue
+        # string / char 字面量：保留内容，处理转义引号
+        out.append(c)
+        i += 1
+        if c == '\\' and i < n:
+            out.append(text[i])
+            i += 1
+            continue
+        if (state == 'string' and c == '"') or (state == 'char' and c == "'"):
+            state = 'normal'
+    return ''.join(out)
+
+def strip_xml(text):
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith('<!--', i):
+            end = text.find('-->', i + 4)
+            if end == -1:
+                chunk = text[i:]
+                out.extend('\n' for ch in chunk if ch == '\n')
+                break
+            chunk = text[i:end + 3]
+            out.extend('\n' for ch in chunk if ch == '\n')
+            i = end + 3
+        else:
+            out.append(text[i])
+            i += 1
+    return ''.join(out)
+
+def iter_files():
+    for p in paths:
+        if os.path.isdir(p):
+            for root, dirs, files in os.walk(p):
+                dirs.sort()
+                files.sort()
+                for fn in files:
+                    if fn.endswith(('.kt', '.xml')):
+                        yield os.path.join(root, fn)
+        elif os.path.isfile(p):
+            yield p
+
+count = 0
+for path in iter_files():
+    try:
+        text = open(path, encoding='utf-8', errors='ignore').read()
+    except OSError:
+        continue
+    if mode == 'fixed' and kw not in text:
+        continue
+    code = strip_xml(text) if path.endswith('.xml') else strip_kotlin(text)
+    orig_lines = text.split('\n')
+    code_lines = code.split('\n')
+    for idx, line in enumerate(code_lines):
+        if mode == 'ere':
+            if rx.search(line) is None:
+                continue
+        elif kw not in line:
+            continue
+        orig = orig_lines[idx].rstrip('\r') if idx < len(orig_lines) else ''
+        hit = f'{path}:{idx + 1}:{orig}'
+        if exclude_rx and exclude_rx.search(hit):
+            continue
+        print(hit)
+        count += 1
+        if count >= 5:
+            sys.exit(0)
+PY
 }
 
 check_keyword() {
@@ -153,8 +292,7 @@ check_keyword() {
   local exclude="$DEFAULT_EXCLUDE"
   [ -n "$extra_exclude" ] && exclude="$DEFAULT_EXCLUDE|$extra_exclude"
   local hits
-  hits=$(grep -rnF --include=*.kt --include=*.xml -- "$kw" app/src 2>/dev/null \
-         | grep -vE "$exclude" | filter_hits "$kw" fixed | head -5)
+  hits=$(scan_hits fixed "$kw" "$exclude" app/src)
   [ -n "$hits" ] && { report "${why}（关键词 ${kw}）"; printf '%s\n' "$hits" | sed 's/^/    /'; }
 }
 
@@ -164,8 +302,7 @@ check_keyword_ere() {
   local exclude="$DEFAULT_EXCLUDE"
   [ -n "$extra_exclude" ] && exclude="$DEFAULT_EXCLUDE|$extra_exclude"
   local hits
-  hits=$(grep -rnE --include=*.kt --include=*.xml -- "$kw" app/src 2>/dev/null \
-         | grep -vE "$exclude" | filter_hits "$kw" ere | head -5)
+  hits=$(scan_hits ere "$kw" "$exclude" app/src)
   [ -n "$hits" ] && { report "${why}（关键词 ${kw}）"; printf '%s\n' "$hits" | sed 's/^/    /'; }
 }
 
@@ -235,6 +372,9 @@ check_keyword "VoicePool" "角色声音池被加回" "$R1B_DATA_EXCLUDE|app/src/
 R1B_LEGACY_SWITCH_EXCLUDE='app/src/main/java/io/legado/app/constant/PreferKey.kt|app/src/main/java/io/legado/app/help/storage/BackupConfig.kt|app/src/test/java/io/legado/app/help/storage/BackupConfigSecurityTest.kt'
 check_keyword "multiRoleCast" "multiRoleCast 开关被加回" "$R1B_LEGACY_SWITCH_EXCLUDE"
 check_keyword "bgmAssign" "bgmAssign 开关被加回" "$R1B_LEGACY_SWITCH_EXCLUDE"
+check_keyword "menu_insert_bgm" "阅读选择菜单 BGM 插入入口被加回" ""
+check_keyword "SCENE_CONTRACT_ID" "旧背景音乐场景预设常量被加回" ""
+check_keyword "RoleCast" "老式 RoleCast 行内渲染被加回" "$R1B_LEGACY_SWITCH_EXCLUDE"
 check_keyword "CastRenderOptions" "角色渲染配置被加回" ""
 check_keyword "CastPoolModels" "旧声音池模型被加回" ""
 check_keyword "CastAvatarCache" "角色头像缓存被加回" ""
@@ -243,10 +383,9 @@ check_keyword_ere 'android\.speech\.tts\.TextToSpeech' "直接依赖 Android 系
 check_keyword_ere '(^|[^[:alnum:]_])TextToSpeech[[:space:]]*[(]' "直接构造系统 TextToSpeech 被加回" ""
 check_keyword_ere 'android\.speech\.tts\.\*' "通配导入 Android 系统 TTS 包被加回" ""
 # 旧备份导出文件只允许出现在恢复侧注释/跳过说明里，Backup 导出侧不得再写出它们。
-backup_http_hits=$(grep -rnE '"httpTTS\.json"|"httpTtsVoices\.json"' \
+backup_http_hits=$(scan_hits ere '"httpTTS\.json"|"httpTtsVoices\.json"' '' \
   app/src/main/java/io/legado/app/help/storage/Backup.kt \
-  app/src/main/java/io/legado/app/help/storage/BackupConfig.kt 2>/dev/null \
-  | grep -vE ':[0-9]+:[[:space:]]*(\*|//|/\*)' | head -5)
+  app/src/main/java/io/legado/app/help/storage/BackupConfig.kt)
 [ -n "$backup_http_hits" ] && {
   report "旧备份 HTTP TTS 导出被加回"
   printf '%s\n' "$backup_http_hits" | sed 's/^/    /'

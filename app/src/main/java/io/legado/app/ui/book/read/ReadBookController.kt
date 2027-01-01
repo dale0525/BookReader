@@ -2232,18 +2232,6 @@ class ReadBookController(
                 )
             )
             items.add(ActionMenuItem(R.id.menu_search_content, activity.getString(R.string.search_content)))
-            items.add(
-                ActionMenuItem(
-                    R.id.menu_insert_bgm_before,
-                    activity.getString(R.string.insert_bgm_before),
-                )
-            )
-            items.add(
-                ActionMenuItem(
-                    R.id.menu_insert_bgm_after,
-                    activity.getString(R.string.insert_bgm_after),
-                )
-            )
 
             val thirdPartyItems = mutableListOf<ActionMenuItem>()
             runCatching {
@@ -3448,8 +3436,6 @@ data class ActionMenuItem(
                 R.id.menu_ai_rewrite -> "menu_ai_rewrite"
                 R.id.menu_extend_selection -> "menu_extend_selection"
                 R.id.menu_search_content -> "menu_search_content"
-                R.id.menu_insert_bgm_before -> "menu_insert_bgm_before"
-                R.id.menu_insert_bgm_after -> "menu_insert_bgm_after"
                 else -> id.toString()
             }
         }

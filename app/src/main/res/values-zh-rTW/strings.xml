@@ -3033,8 +3033,6 @@
     <string name="home_capsule_chapter">第 %d 章</string>
     <string name="explore_group_filter">篩選發現分組</string>
     <string name="explore_group_source_count">%1$d 個源</string>
-    <string name="cast_bubble_menu">設定氣泡</string>
-    <string name="cast_bubble_clear">不設氣泡</string>
     <string name="background_battery_optimization_title">背景保活與電池最佳化</string>
     <string name="background_battery_optimization_summary">設定無限制背景執行與自啟動，避免切背景或鎖定螢幕時朗讀/服務被系統終止</string>
     <string name="battery_optimization_dialog_title">背景保活與省電策略設定指引</string>
