@@ -154,78 +154,127 @@ def strip_kotlin(text):
     out = []
     i = 0
     n = len(text)
-    state = 'normal'
-    depth = 0
+    # 词法上下文栈：normal / string / raw / template；template 帧带花括号深度。
+    stack = [{'type': 'normal'}]
+    comment_mode = None  # 'line' | 'block'
+    block_depth = 0
+    in_char = False
     while i < n:
         c = text[i]
         nxt = text[i + 1] if i + 1 < n else ''
-        if state == 'normal':
+        if comment_mode == 'line':
+            if c == '\n':
+                out.append('\n')
+                comment_mode = None
+            i += 1
+            continue
+        if comment_mode == 'block':
+            if c == '/' and nxt == '*':
+                block_depth += 1
+                i += 2
+                continue
+            if c == '*' and nxt == '/':
+                block_depth -= 1
+                i += 2
+                if block_depth == 0:
+                    comment_mode = None
+                continue
+            if c == '\n':
+                out.append('\n')
+            i += 1
+            continue
+        if in_char:
+            out.append(c)
+            i += 1
+            if c == '\\' and i < n:
+                out.append(text[i])
+                i += 1
+                continue
+            if c == "'":
+                in_char = False
+            continue
+        ctx = stack[-1]['type']
+        if ctx in ('normal', 'template'):
             if c == '/' and nxt == '/':
-                state = 'line'
+                comment_mode = 'line'
                 i += 2
                 continue
             if c == '/' and nxt == '*':
-                state = 'block'
-                depth = 1
+                comment_mode = 'block'
+                block_depth = 1
                 i += 2
                 continue
             if c == '"':
                 if text.startswith('"""', i):
                     out.append('"""')
-                    state = 'raw'
+                    stack.append({'type': 'raw'})
                     i += 3
                     continue
                 out.append(c)
-                state = 'string'
+                stack.append({'type': 'string'})
                 i += 1
                 continue
             if c == "'":
                 out.append(c)
-                state = 'char'
+                in_char = True
                 i += 1
                 continue
+            if ctx == 'template' and c == '{':
+                stack[-1]['depth'] += 1
+                out.append(c)
+                i += 1
+                continue
+            if ctx == 'template' and c == '}':
+                out.append(c)
+                i += 1
+                stack[-1]['depth'] -= 1
+                if stack[-1]['depth'] == 0:
+                    stack.pop()
+                continue
             out.append(c)
             i += 1
             continue
-        if state == 'line':
-            if c == '\n':
-                out.append('\n')
-                state = 'normal'
-            i += 1
-            continue
-        if state == 'block':
-            if c == '/' and nxt == '*':
-                depth += 1
+        if ctx == 'string':
+            if c == '\\' and i + 1 < n:
+                out.append(c)
+                out.append(text[i + 1])
                 i += 2
                 continue
-            if c == '*' and nxt == '/':
-                depth -= 1
-                i += 2
-                if depth == 0:
-                    state = 'normal'
+            if c == '"':
+                out.append(c)
+                stack.pop()
+                i += 1
                 continue
-            if c == '\n':
-                out.append('\n')
+            if c == '$' and nxt == '{':
+                out.append('${')
+                stack.append({'type': 'template', 'depth': 1})
+                i += 2
+                continue
+            out.append(c)
             i += 1
             continue
-        if state == 'raw':
-            if text.startswith('"""', i):
+        # raw 字符串：支持模板，并按「连续 >=3 个引号时前 run-3 个作内容、后 3 个闭串」处理结束引号串。
+        if c == '$' and nxt == '{':
+            out.append('${')
+            stack.append({'type': 'template', 'depth': 1})
+            i += 2
+            continue
+        if c == '"':
+            run = 1
+            while i + run < n and text[i + run] == '"':
+                run += 1
+            if run >= 3:
+                content = run - 3
+                if content:
+                    out.append('"' * content)
                 out.append('"""')
-                state = 'normal'
-                i += 3
-                continue
-            out.append(c)
-            i += 1
+                stack.pop()
+            else:
+                out.append('"' * run)
+            i += run
             continue
-        # string / char 字面量：保留内容，处理转义引号
         out.append(c)
         i += 1
-        if c == '\\' and i < n:
-            out.append(text[i])
-            i += 1
-            continue
-        if (state == 'string' and c == '"') or (state == 'char' and c == "'"):
-            state = 'normal'
     return ''.join(out)
 
 def strip_xml(text):
@@ -250,7 +299,10 @@ def strip_xml(text):
 def iter_files():
     for p in paths:
         if os.path.isdir(p):
-            for root, dirs, files in os.walk(p):
+            def on_walk_error(exc, root=p):
+                sys.stderr.write(f'错误：遍历目录失败：{root}: {exc}\n')
+                sys.exit(2)
+            for root, dirs, files in os.walk(p, onerror=on_walk_error):
                 dirs.sort()
                 files.sort()
                 for fn in files:
@@ -258,13 +310,18 @@ def iter_files():
                         yield os.path.join(root, fn)
         elif os.path.isfile(p):
             yield p
+        else:
+            sys.stderr.write(f'错误：扫描路径不存在：{p}\n')
+            sys.exit(2)
 
 count = 0
 for path in iter_files():
     try:
-        text = open(path, encoding='utf-8', errors='ignore').read()
-    except OSError:
-        continue
+        with open(path, encoding='utf-8', errors='ignore') as f:
+            text = f.read()
+    except OSError as exc:
+        sys.stderr.write(f'错误：读取文件失败：{path}: {exc}\n')
+        sys.exit(2)
     if mode == 'fixed' and kw not in text:
         continue
     code = strip_xml(text) if path.endswith('.xml') else strip_kotlin(text)
@@ -291,8 +348,13 @@ check_keyword() {
   local kw="$1" why="$2" extra_exclude="$3"
   local exclude="$DEFAULT_EXCLUDE"
   [ -n "$extra_exclude" ] && exclude="$DEFAULT_EXCLUDE|$extra_exclude"
-  local hits
+  local hits status
   hits=$(scan_hits fixed "$kw" "$exclude" app/src)
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    printf '错误：扫描关键词 %s 失败（退出码 %s）。\n' "$kw" "$status" >&2
+    exit "$status"
+  fi
   [ -n "$hits" ] && { report "${why}（关键词 ${kw}）"; printf '%s\n' "$hits" | sed 's/^/    /'; }
 }
 
@@ -301,8 +363,13 @@ check_keyword_ere() {
   local kw="$1" why="$2" extra_exclude="$3"
   local exclude="$DEFAULT_EXCLUDE"
   [ -n "$extra_exclude" ] && exclude="$DEFAULT_EXCLUDE|$extra_exclude"
-  local hits
+  local hits status
   hits=$(scan_hits ere "$kw" "$exclude" app/src)
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    printf '错误：扫描关键词 %s 失败（退出码 %s）。\n' "$kw" "$status" >&2
+    exit "$status"
+  fi
   [ -n "$hits" ] && { report "${why}（关键词 ${kw}）"; printf '%s\n' "$hits" | sed 's/^/    /'; }
 }
 
@@ -386,6 +453,11 @@ check_keyword_ere 'android\.speech\.tts\.\*' "通配导入 Android 系统 TTS �
 backup_http_hits=$(scan_hits ere '"httpTTS\.json"|"httpTtsVoices\.json"' '' \
   app/src/main/java/io/legado/app/help/storage/Backup.kt \
   app/src/main/java/io/legado/app/help/storage/BackupConfig.kt)
+backup_http_status=$?
+if [ "$backup_http_status" -ne 0 ]; then
+  printf '错误：旧备份导出扫描失败（退出码 %s）。\n' "$backup_http_status" >&2
+  exit "$backup_http_status"
+fi
 [ -n "$backup_http_hits" ] && {
   report "旧备份 HTTP TTS 导出被加回"
   printf '%s\n' "$backup_http_hits" | sed 's/^/    /'
