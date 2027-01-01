@@ -28,13 +28,13 @@ class CloudTtsChoiceMenuContractTest {
     fun pureSelectorsUseCompactAppChoiceDropdown() {
         val source = sourceOf(SCREEN)
         assertEquals(
-            "纯单选菜单数量（服务商 / 模型 / 风格 / 角色 / 格式）",
-            5,
+            "纯单选菜单数量（模型 / 风格 / 角色 / 格式）",
+            4,
             Regex("AppChoiceDropdown\\(").findAll(source).count(),
         )
-        assertEquals(5, Regex("selectedId =").findAll(source).count())
-        assertEquals(5, Regex("onSelect =").findAll(source).count())
-        assertEquals(5, Regex("compact = true").findAll(source).count())
+        assertEquals(4, Regex("selectedId =").findAll(source).count())
+        assertEquals(4, Regex("onSelect =").findAll(source).count())
+        assertEquals(4, Regex("compact = true").findAll(source).count())
     }
 
     @Test
@@ -46,8 +46,8 @@ class CloudTtsChoiceMenuContractTest {
         )
         val displayTriggers = Regex("onClick = null").findAll(source).count()
         assertEquals(
-            "纯展示 trigger 数量（5 处纯单选 + 区域混合菜单）",
-            6,
+            "纯展示 trigger 数量（4 处纯单选）",
+            4,
             displayTriggers,
         )
         assertEquals(
@@ -65,22 +65,16 @@ class CloudTtsChoiceMenuContractTest {
         }
     }
 
-    /**
-     * 区域菜单是「预设单选 + 自定义区域命令 + 随后输入框」的混合菜单：第十七轮因
-     * `AppChoiceDropdown` 只能选、不能带命令项而刻意保留；第二十一轮改用能同组承载
-     * `checked` 项与命令项的 `AppActionMenu`，因此该文件手画菜单归零。
-     */
     @Test
-    fun mixedRegionMenuMigratedToActionMenu() {
+    fun removedLegacyMenusDoNotReturn() {
         val source = sourceOf(SCREEN)
         assertEquals(
             "CloudTtsScreen 应不再有手画 RoundDropdownMenu",
             0,
             Regex("RoundDropdownMenu\\(").findAll(source).count(),
         )
-        assertFalse("仍自带区域菜单开合状态", source.contains("regionMenu"))
-        assertTrue("区域自定义命令丢失", source.contains("R.string.cloud_tts_custom_region_action"))
-        assertTrue("区域项未表达勾选态", source.contains("checked = editor.region == region"))
+        assertFalse("旧 HTTP TTS 编辑面板被加回", source.contains("HttpTtsEditorSheet"))
+        assertFalse("旧服务商菜单被加回", source.contains("providerMenu"))
     }
 
     private fun sourceOf(path: String): String {

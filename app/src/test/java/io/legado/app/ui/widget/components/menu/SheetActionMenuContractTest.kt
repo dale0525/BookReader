@@ -91,12 +91,6 @@ class SheetActionMenuContractTest {
             Target("io/legado/app/ui/login/SourceLoginSheets.kt"),
             Target("io/legado/app/ui/main/bookshelf/GroupManageSheet.kt"),
             Target("io/legado/app/ui/book/read/sheet/HighlightRuleConfigSheet.kt"),
-            Target(
-                CLOUD_TTS,
-                // `speak_engine` 标题在同文件另一个 Sheet 也出现，用编辑器独有的 dismiss intent 定位。
-                regionStart = "onDismissRequest = { onIntent(CloudTtsIntent.DismissHttpTtsEditor) }",
-                regionEnd = "endAction = {",
-            ),
         )
 
         val ACTIONS = mapOf(
@@ -106,7 +100,6 @@ class SheetActionMenuContractTest {
                 listOf("group_add", "ai_auto_group", "tag_group_add_rule", "tag_group_sync"),
             "io/legado/app/ui/book/read/sheet/HighlightRuleConfigSheet.kt" to
                 listOf("highlight_rule_presets", "import_action", "export", "copy_url"),
-            CLOUD_TTS to listOf("copy_text", "paste_source"),
         )
     }
 }

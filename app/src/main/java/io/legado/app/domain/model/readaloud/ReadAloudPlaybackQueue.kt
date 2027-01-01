@@ -17,7 +17,7 @@ data class ReadAloudPlaybackCue(
      * 由 [from] 从 SpeechPlanItem.soundEffect 原样带下，格式契约见
      * [io.legado.app.help.readaloud.cast.RegexCastSplitter]。
      * 解析端 BaseReadAloudService.takeCueSounds；消费方 HttpReadAloudService.scheduleCueSounds
-     * （媒体时钟定位）与 TTSReadAloudService.playCueSounds（立即响），第三条音轨不抢焦点。
+     * （媒体时钟定位），第三条音轨不抢焦点。
      * 空 = 不放。
      */
     val soundEffect: String = "",

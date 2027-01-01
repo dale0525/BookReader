@@ -195,7 +195,7 @@ fun String.isBlankReadAloudUnit(): Boolean {
 /**
  * 送进引擎的文本：整段没有可发音字符时送空（由调用方换成无声占位），其余原样送。
  *
- * 跨文件依赖：调用方是 `HttpReadAloudService`（合成与流式两条循环、预合成）与 `TTSReadAloudService`；
+ * 跨文件依赖：调用方是 `HttpReadAloudService`（合成与流式两条循环、预合成）；
  * 判空口径与本文件的 [isBlankReadAloudUnit] 同源，也就是与朗读单元集合的剔除口径同源。
  */
 fun String.readAloudSpeechText(): String = if (isBlankReadAloudUnit()) "" else this

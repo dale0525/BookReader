@@ -2,10 +2,15 @@ package io.legado.app.service.readaloud
 
 import android.app.Application
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.text.TextPaint
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.gateway.AppShellSettingsGateway
 import io.legado.app.domain.gateway.ThemeSettingsGateway
@@ -14,6 +19,8 @@ import io.legado.app.domain.gateway.ReadSettingsGateway
 import io.legado.app.domain.model.settings.OtherSettings
 import io.legado.app.domain.model.settings.AppShellSettings
 import io.legado.app.domain.model.settings.ThemeSettings
+import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
+import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadSettings
 import io.legado.app.feature.reader.core.model.ReaderTextStyle
@@ -28,6 +35,7 @@ import io.legado.app.model.ReadBook
 import io.legado.app.model.ReaderPaginationEnvironment
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.support.InMemoryAppDatabaseFixture
+import io.legado.app.utils.GSON
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +43,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -52,7 +61,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import splitties.init.injectAsAppCtx
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The reader and playback deliberately use the same chapter number in different books. */
 @RunWith(RobolectricTestRunner::class)
@@ -65,6 +76,7 @@ class ReadAloudBookSessionTest {
     private lateinit var a: Book
     private lateinit var b: Book
     private lateinit var service: PlaybackService
+    private val aloudSettings = AloudSettings()
 
     @Before
     fun setUp() {
@@ -73,9 +85,24 @@ class ReadAloudBookSessionTest {
         RuntimeEnvironment.getApplication().injectAsAppCtx()
         AppConfigStore.init(RuntimeEnvironment.getApplication())
         database = InMemoryAppDatabaseFixture(RuntimeEnvironment.getApplication())
+        runBlocking {
+            appDb.cloudTtsEngineDao.upsert(
+                CloudTtsEngineEntity(
+                    id = "fish-session", name = "Fish", provider = "fish_audio",
+                    createdAt = 1L, updatedAt = 1L,
+                ),
+            )
+        }
+        aloudSettings.settings.value = ReadAloudSettings(
+            ttsEngine = GSON.toJson(
+                ReadAloudEngineSelection(
+                    ReadAloudVoice.ENGINE_CLOUD, "fish-session", "speaker", "Fish",
+                ),
+            ),
+        )
         startKoin { modules(module {
             single { sessions }
-            single<ReadAloudSettingsGateway> { AloudSettings() }
+            single<ReadAloudSettingsGateway> { aloudSettings }
             single<ReadSettingsGateway> { ReadingSettings() }
             single<OtherSettingsGateway> { OtherPreferences() }
             single<AppShellSettingsGateway> { ShellSettings() }
@@ -198,8 +225,8 @@ class ReadAloudBookSessionTest {
             flag("isAlive", true)
             ReadAloud.playRequest(RuntimeEnvironment.getApplication(),
                 ReadAloudBookSession.Snapshot(book = b, chapterIndex = 5), chapterPosition = 20)
-            runCurrent()
-            assertFalse(BaseReadAloudService.isRun)
+            // 路由解析已切到 IO；等待旧服务收到停止请求后再断言代次等待。
+            awaitCondition { !BaseReadAloudService.isRun }
             assertEquals(a.bookUrl, ReadAloud.bookSession.book?.bookUrl)
             advanceTimeBy(100)
             runCurrent()
@@ -214,6 +241,64 @@ class ReadAloudBookSessionTest {
         } finally {
             flag("isAlive", false)
         }
+    }
+
+    @Test
+    fun slowPlayRequestDoesNotStopNewerBookPlayback() = runTest(mainDispatcher) {
+        val context = RecordingContext(RuntimeEnvironment.getApplication())
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        aloudSettings.onRead = {
+            if (calls.getAndIncrement() == 0) {
+                firstEntered.countDown()
+                releaseFirst.await(5, TimeUnit.SECONDS)
+            }
+        }
+        try {
+            flag("isAlive", true)
+            flag("isRun", true)
+            flag("stopRequested", false)
+            ReadAloud.bookSession.adopt(ReadAloudBookSession.Snapshot(book = b, chapterIndex = 5))
+            // A 的路由解析被阻塞在 IO；B 随后完成解析并起播。
+            val slowRequestA = ReadAloud.playRequest(
+                context,
+                ReadAloudBookSession.Snapshot(book = a, chapterIndex = 5),
+                chapterPosition = 20,
+            )
+            awaitCondition { firstEntered.count == 0L }
+            ReadAloud.playRequest(
+                context,
+                ReadAloudBookSession.Snapshot(book = b, chapterIndex = 5),
+                chapterPosition = 20,
+            )
+            awaitCondition { context.startedServices.isNotEmpty() }
+            releaseFirst.countDown()
+            awaitCondition { slowRequestA.isCompleted }
+            slowRequestA.join()
+            runCurrent()
+            assertEquals(1, context.startedServices.size)
+            assertTrue("slow A must not stop newer B", context.stoppedServices.isEmpty())
+            assertTrue(BaseReadAloudService.isRun)
+            assertEquals(b.bookUrl, ReadAloud.bookSession.book?.bookUrl)
+        } finally {
+            releaseFirst.countDown()
+            aloudSettings.onRead = null
+            flag("isAlive", false)
+        }
+    }
+
+    private fun TestScope.awaitCondition(
+        timeoutMs: Long = 5_000,
+        condition: () -> Boolean,
+    ) {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000
+        while (!condition() && System.nanoTime() < deadline) {
+            runCurrent()
+            Thread.sleep(10)
+        }
+        runCurrent()
+        assertTrue("condition not met before timeout", condition())
     }
 
     private fun environment(): ReaderPaginationEnvironment {
@@ -240,10 +325,32 @@ class ReadAloudBookSessionTest {
     }
 
     private class AloudSettings : ReadAloudSettingsGateway {
+        @Volatile var onRead: (() -> Unit)? = null
         override val settings = MutableStateFlow(ReadAloudSettings())
-        override val currentSettings get() = settings.value
+        override val currentSettings get(): ReadAloudSettings {
+            onRead?.invoke()
+            return settings.value
+        }
         override suspend fun update(transform: (ReadAloudSettings) -> ReadAloudSettings) {
             settings.value = transform(settings.value)
+        }
+    }
+
+    private class RecordingContext(base: Application) : ContextWrapper(base) {
+        val startedServices = mutableListOf<Intent>()
+        val stoppedServices = mutableListOf<Intent>()
+        override fun getApplicationContext(): Context = this
+        override fun startService(service: Intent): ComponentName? {
+            startedServices.add(service)
+            return service.component
+        }
+        override fun startForegroundService(service: Intent): ComponentName? {
+            startedServices.add(service)
+            return service.component
+        }
+        override fun stopService(name: Intent): Boolean {
+            stoppedServices.add(name)
+            return true
         }
     }
     private class ReadingSettings : ReadSettingsGateway {

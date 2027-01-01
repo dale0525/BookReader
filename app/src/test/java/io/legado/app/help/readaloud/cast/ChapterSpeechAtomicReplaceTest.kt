@@ -17,6 +17,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.data.entities.BookVoiceBindingEntity
 import io.legado.app.data.entities.CastCharacter
+import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.data.entities.ChapterRoleAssignment
 import io.legado.app.data.entities.ReadAloudVoiceEntity
 import io.legado.app.domain.gateway.AiProfileGateway
@@ -385,6 +386,12 @@ class ChapterSpeechAtomicReplaceTest {
                     poolLabel = "男青年", voiceId = "v-old",
                 ),
             )
+            db.cloudTtsEngineDao.upsert(
+                CloudTtsEngineEntity(
+                    id = "e", name = "Fish Engine", provider = "fish_audio",
+                    createdAt = 1L, updatedAt = 1L,
+                ),
+            )
             db.readAloudVoiceDao.upsertVoice(
                 ReadAloudVoiceEntity(
                     id = "v-old", engineType = "cloud_tts", engineId = "e", speakerId = "s",
@@ -496,6 +503,12 @@ class ChapterSpeechAtomicReplaceTest {
             ),
         )
         db.bookCastMemoryDao.upsert(BookCastMemory(bookUrl = bookUrl, memory = "旧记忆"))
+        db.cloudTtsEngineDao.upsert(
+            CloudTtsEngineEntity(
+                id = "e", name = "Fish Engine", provider = "fish_audio",
+                createdAt = 1L, updatedAt = 1L,
+            ),
+        )
         db.readAloudVoiceDao.upsertVoice(
             ReadAloudVoiceEntity(
                 id = "v-old", engineType = "cloud_tts", engineId = "e", speakerId = "s",

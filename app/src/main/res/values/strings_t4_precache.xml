@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="t4_precache_system_tts_running">System TTS is reading aloud. Stop it before pre-caching audio</string>
     <string name="t4_precache_downloading_pending_play">Downloading audio; reading will start when finished</string>
     <string name="t4_precache_start_label">Start pre-caching</string>
     <string name="t4_precache_cancel_label">Cancel pre-caching</string>

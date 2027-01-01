@@ -36,7 +36,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,7 +51,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
-import io.legado.app.data.entities.HttpTTS
 import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -67,11 +65,8 @@ import io.legado.app.ui.widget.components.FabMenuItem
 import io.legado.app.ui.widget.components.SearchBar
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.button.series.MediumTonalButton
-import io.legado.app.ui.widget.components.filePicker.FilePickerSheet
 import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.icon.AppIcons
-import io.legado.app.ui.widget.components.importComponents.BatchImportDialog
-import io.legado.app.ui.widget.components.importComponents.SourceInputDialog
 import io.legado.app.ui.widget.components.menu.AppAction
 import io.legado.app.ui.widget.components.menu.AppActionGroup
 import io.legado.app.ui.widget.components.menu.AppActionMenu
@@ -82,7 +77,6 @@ import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.modalBottomSheet.OptionCard
 import io.legado.app.ui.widget.components.modalBottomSheet.OptionSheet
 import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
-import io.legado.app.ui.widget.components.settingItem.TinySliderSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySwitchSettingItem
 import io.legado.app.ui.widget.components.tabRow.AppTabRow
 import io.legado.app.ui.widget.components.tabRow.rememberTabPagerState
@@ -133,8 +127,6 @@ fun CloudTtsScreen(
         }
     }
     var showAddEngineSheet by remember { mutableStateOf(false) }
-    var showHttpTtsImportSheet by remember { mutableStateOf(false) }
-    var showHttpTtsUrlInput by remember { mutableStateOf(false) }
     // 行尾试听按钮长按：弹出试听文本悬浮窗（改默认文本 / 直接试听草稿）
     var previewTextVoice by remember { mutableStateOf<CloudTtsVoiceItemUi?>(null) }
     // 常驻组合 + show：miuix 的窗口靠 show 驱动退场动画，条件组合会直接丢动画
@@ -173,9 +165,6 @@ fun CloudTtsScreen(
                 }.onFailure { onIntent(CloudTtsIntent.ReportError(
                     "$previewPlaybackFailed\n\n${it::class.java.simpleName}: ${it.localizedMessage.orEmpty()}"
                 )) }
-                CloudTtsEffect.OpenHttpTtsImportPicker,
-                CloudTtsEffect.OpenHttpTtsExportPicker,
-                is CloudTtsEffect.OpenHttpTtsLogin -> Unit
                 is CloudTtsEffect.ShowFishAudioVoiceBrowser -> {
                     fishBrowserController.updateAddedVoiceIds(latestState.fishAudioVoiceIds)
                     fishBrowserController.open(
@@ -224,18 +213,6 @@ fun CloudTtsScreen(
                                     id = "cloud_tts_engines_menu",
                                     actions = persistentListOf(
                                         AppAction(
-                                            id = "import_tts",
-                                            label = stringResource(R.string.import_tts),
-                                        ),
-                                        AppAction(
-                                            id = "export_tts_file",
-                                            label = stringResource(R.string.export),
-                                        ),
-                                        AppAction(
-                                            id = "copy_tts_url",
-                                            label = stringResource(R.string.copy_url),
-                                        ),
-                                        AppAction(
                                             id = "clear_tts_cache",
                                             label = stringResource(R.string.clear_cache),
                                         ),
@@ -244,9 +221,6 @@ fun CloudTtsScreen(
                             ),
                             onAction = { id ->
                                 when (id) {
-                                    "import_tts" -> showHttpTtsImportSheet = true
-                                    "export_tts_file" -> onIntent(CloudTtsIntent.ExportHttpTtsFile)
-                                    "copy_tts_url" -> onIntent(CloudTtsIntent.ExportHttpTtsUrl)
                                     "clear_tts_cache" -> onIntent(CloudTtsIntent.ClearTtsCache)
                                 }
                             },
@@ -339,7 +313,14 @@ fun CloudTtsScreen(
                 ),
             ) {
                 if (page == CloudTtsTab.Voices.ordinal) {
-                if (state.voices.isEmpty() && !state.loading) {
+                if (state.engines.isEmpty() && !state.loading) {
+                    item {
+                        AppText(
+                            stringResource(R.string.cloud_tts_configure_fish_first),
+                            Modifier.padding(24.dp),
+                        )
+                    }
+                } else if (state.voices.isEmpty() && !state.loading) {
                     item { AppText(stringResource(R.string.cloud_tts_no_saved_voices), Modifier.padding(24.dp)) }
                 }
                 items(state.voices, key = { "voice:${it.id}" }) { voice ->
@@ -462,59 +443,6 @@ fun CloudTtsScreen(
                         },
                     )
                 }
-                    item { EngineSectionTitle(R.string.cloud_tts_http_engines) }
-                    items(state.httpEngines, key = { "http:${it.engineId}" }) { engine ->
-                        TinyClickableSettingItem(
-                            title = engine.title,
-                            description = listOf(
-                                engine.summary,
-                                stringResource(R.string.read_aloud_current_default_summary).takeIf { engine.selected },
-                            ).filterNotNull().filter(String::isNotBlank).joinToString(" | "),
-                            onClick = {
-                                onIntent(
-                                    CloudTtsIntent.SetDefaultEngine(
-                                        engine.engineType,
-                                        engine.engineId
-                                    )
-                                )
-                            },
-                            onLongClick = engine.loginUrl.takeIf(String::isNotBlank)?.let {
-                                { onIntent(CloudTtsIntent.OpenHttpTtsLogin(engine.engineId)) }
-                            },
-                            trailingContent = {
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    MediumTonalButton(
-                                        onClick = { onIntent(CloudTtsIntent.EditHttpTts(engine.engineId)) },
-                                        icon = Icons.Default.Edit,
-                                        contentDescription = stringResource(R.string.edit),
-                                    )
-                                    MediumTonalButton(
-                                        onClick = { onIntent(CloudTtsIntent.DeleteHttpTts(engine.engineId)) },
-                                        icon = Icons.Default.Delete,
-                                        contentDescription = stringResource(R.string.delete),
-                                    )
-                                }
-                        },
-                    )
-                }
-                    item { EngineSectionTitle(R.string.cloud_tts_system_engines) }
-                    items(state.systemEngines, key = { "system:${it.engineId}" }) { engine ->
-                    TinyClickableSettingItem(
-                        title = engine.title,
-                        description = listOf(
-                            engine.summary,
-                            stringResource(R.string.read_aloud_current_default_summary).takeIf { engine.selected },
-                        ).filterNotNull().filter(String::isNotBlank).joinToString(" | "),
-                        onClick = {
-                            onIntent(
-                                CloudTtsIntent.SetDefaultEngine(
-                                    engine.engineType,
-                                    engine.engineId
-                                )
-                            )
-                        },
-                    )
-                }
             }
             }
         }
@@ -532,55 +460,10 @@ fun CloudTtsScreen(
                 onIntent(CloudTtsIntent.AddEngine)
             },
         )
-        OptionCard(
-            icon = Icons.Default.RecordVoiceOver,
-            text = stringResource(R.string.cloud_tts_add_http_engine),
-            onClick = {
-                showAddEngineSheet = false
-                onIntent(CloudTtsIntent.EditHttpTts())
-            },
-        )
     }
     CloudTtsEngineEditorSheet(state, state.engineEditor, onIntent)
     VoiceEnginePickerSheet(state.showVoiceEnginePicker, state, onIntent)
     TtsVoicePresetEditorSheet(state, state.voiceEditor, onIntent)
-    HttpTtsEditorSheet(state.httpTtsEditor, onIntent)
-    FilePickerSheet(
-        show = showHttpTtsImportSheet,
-        onDismissRequest = { showHttpTtsImportSheet = false },
-        title = stringResource(R.string.import_tts),
-        onSelectSysFile = {
-            showHttpTtsImportSheet = false; onIntent(CloudTtsIntent.ImportHttpTtsFile)
-        },
-        onManualInput = { showHttpTtsImportSheet = false; showHttpTtsUrlInput = true },
-        allowExtensions = arrayOf("json", "txt"),
-    )
-    SourceInputDialog(
-        show = showHttpTtsUrlInput,
-        title = stringResource(R.string.import_on_line),
-        onDismissRequest = { showHttpTtsUrlInput = false },
-        onConfirm = {
-            showHttpTtsUrlInput = false; onIntent(CloudTtsIntent.ImportHttpTtsSource(it))
-        },
-    )
-    BatchImportDialog(
-        title = stringResource(R.string.import_tts),
-        importState = state.httpTtsImportState,
-        onDismissRequest = { onIntent(CloudTtsIntent.CancelHttpTtsImport) },
-        onToggleItem = { onIntent(CloudTtsIntent.ToggleHttpTtsImportSelection(it)) },
-        onToggleAll = { onIntent(CloudTtsIntent.ToggleHttpTtsImportAll(it)) },
-        onUpdateItem = { index, value ->
-            onIntent(
-                CloudTtsIntent.UpdateHttpTtsImportItem(
-                    index,
-                    value
-                )
-            )
-        },
-        onConfirm = { onIntent(CloudTtsIntent.SaveImportedHttpTts) },
-        itemTitle = { it.name },
-        itemSubtitle = { it.url },
-    )
     val deleteVoice = state.activeDialog as? CloudTtsDialog.DeleteVoice
     AppAlertDialog(
         show = deleteVoice != null,
@@ -732,204 +615,6 @@ private fun EngineSectionTitle(titleRes: Int) {
 }
 
 @Composable
-private fun HttpTtsEditorSheet(
-    value: HttpTTS?,
-    onIntent: (CloudTtsIntent) -> Unit,
-) {
-    var cachedSource by remember { mutableStateOf(value) }
-    if (value != null) cachedSource = value
-    val source = cachedSource ?: return
-    val clipboard = LocalClipboard.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var name by remember(source) { mutableStateOf(source.name) }
-    var url by remember(source) { mutableStateOf(source.url) }
-    var contentType by remember(source) { mutableStateOf(source.contentType.orEmpty()) }
-    var concurrentRate by remember(source) { mutableStateOf(source.concurrentRate ?: "0") }
-    var header by remember(source) { mutableStateOf(source.header.orEmpty()) }
-    var loginUrl by remember(source) { mutableStateOf(source.loginUrl.orEmpty()) }
-    var loginUi by remember(source) { mutableStateOf(source.loginUi.orEmpty()) }
-    var loginCheckJs by remember(source) { mutableStateOf(source.loginCheckJs.orEmpty()) }
-    var jsLib by remember(source) { mutableStateOf(source.jsLib.orEmpty()) }
-    var speed by remember(source) { mutableFloatStateOf((source.speed ?: 5).toFloat()) }
-
-    fun current() = source.copy(
-        name = name,
-        url = url,
-        contentType = contentType.ifBlank { null },
-        concurrentRate = concurrentRate,
-        header = header.ifBlank { null },
-        loginUrl = loginUrl.ifBlank { null },
-        loginUi = loginUi.ifBlank { null },
-        loginCheckJs = loginCheckJs.ifBlank { null },
-        jsLib = jsLib.ifBlank { null },
-        speed = speed.toInt(),
-    )
-
-    AppModalBottomSheet(
-        show = value != null,
-        onDismissRequest = { onIntent(CloudTtsIntent.DismissHttpTtsEditor) },
-        title = stringResource(R.string.speak_engine),
-        startAction = {
-            AppActionMenu(
-                groups = persistentListOf(
-                    AppActionGroup(
-                        id = "http_tts_clipboard",
-                        actions = persistentListOf(
-                            AppAction("copy_text", stringResource(R.string.copy_text)),
-                            AppAction("paste_source", stringResource(R.string.paste_source)),
-                        ),
-                    ),
-                ),
-                onAction = { id ->
-                    when (id) {
-                        "copy_text" -> scope.launch {
-                            clipboard.setClipEntry(
-                                ClipEntry(
-                                    ClipData.newPlainText(
-                                        "httpTTS",
-                                        GSON.toJson(current())
-                                    )
-                                )
-                            )
-                        }
-                        "paste_source" -> scope.launch {
-                            val text = clipboard.getClipEntry()?.clipData
-                                ?.getItemAt(0)?.coerceToText(context)?.toString()
-                                ?: return@launch
-                            HttpTTS.fromJson(text).getOrNull()?.let { imported ->
-                                name = imported.name; url = imported.url
-                                contentType = imported.contentType.orEmpty()
-                                concurrentRate = imported.concurrentRate ?: "0"
-                                header = imported.header.orEmpty(); loginUrl =
-                                imported.loginUrl.orEmpty()
-                                loginUi = imported.loginUi.orEmpty(); loginCheckJs =
-                                imported.loginCheckJs.orEmpty()
-                                jsLib = imported.jsLib.orEmpty()
-                                speed = (imported.speed ?: 5).toFloat()
-                            }
-                        }
-                    }
-                },
-            ) {
-                AppIcon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = stringResource(R.string.more_menu),
-                    modifier = this.modifier,
-                )
-            }
-        },
-        endAction = {
-            MediumTonalButton(
-                onClick = { onIntent(CloudTtsIntent.SaveHttpTts(current())) },
-                icon = Icons.Default.Save,
-                contentDescription = stringResource(R.string.save),
-            )
-        },
-    ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                AppTextField(
-                    name,
-                    { name = it },
-                    label = stringResource(R.string.name),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item {
-                AppTextField(
-                    url,
-                    { url = it },
-                    label = "URL",
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item {
-                TinySliderSettingItem(
-                    title = stringResource(R.string.read_aloud_speed),
-                    description = stringResource(R.string.tts_source_speed_summary),
-                    value = speed,
-                    valueRange = 0f..80f,
-                    steps = 79,
-                    onValueChange = { speed = it },
-                )
-            }
-            item {
-                AppTextField(
-                    contentType,
-                    { contentType = it },
-                    label = "Content-Type",
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item {
-                AppTextField(
-                    concurrentRate,
-                    { concurrentRate = it },
-                    label = stringResource(R.string.concurrent_rate),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item {
-                AppTextField(
-                    header,
-                    { header = it },
-                    label = stringResource(R.string.source_http_header),
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item {
-                AppTextField(
-                    loginUrl,
-                    { loginUrl = it },
-                    label = stringResource(R.string.login_url),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item {
-                AppTextField(
-                    loginUi,
-                    { loginUi = it },
-                    label = stringResource(R.string.login_ui),
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item {
-                AppTextField(
-                    loginCheckJs,
-                    { loginCheckJs = it },
-                    label = stringResource(R.string.login_check_js),
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item {
-                AppTextField(
-                    jsLib,
-                    { jsLib = it },
-                    label = "jsLib",
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item { Spacer(Modifier.height(16.dp)) }
-        }
-    }
-}
-
-@Composable
 private fun CloudTtsEngineEditorSheet(
     state: CloudTtsUiState,
     editor: CloudTtsEngineEditorUi?,
@@ -967,61 +652,13 @@ private fun CloudTtsEngineEditorContent(
     editor: CloudTtsEngineEditorUi,
     onIntent: (CloudTtsIntent) -> Unit,
 ) {
-    var customRegion by remember(editor.provider, editor.editingEngineId) {
-        val options = CloudTtsProviderType.entries.firstOrNull {
-            it.storageValue == editor.provider
-        }?.profile?.regionOptions.orEmpty()
-        mutableStateOf(editor.region.isNotBlank() && editor.region !in options)
-    }
     fun update(value: CloudTtsEngineEditorUi) = onIntent(CloudTtsIntent.UpdateEngineEditor(value))
-    val provider = CloudTtsProviderType.entries.firstOrNull { it.storageValue == editor.provider }
-        ?: CloudTtsProviderType.Mimo
-    val profile = provider.profile
+    val profile = CloudTtsProviderType.FishAudio.profile
     LazyColumn {
         item {
             Column(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                val providerChoices = remember {
-                    CloudTtsProviderType.entries
-                        .map { AppChoiceOption(it.storageValue, it.profile.displayName) }
-                        .toImmutableList()
-                }
-                AppChoiceDropdown(
-                    options = providerChoices,
-                    selectedId = editor.provider,
-                    onSelect = { providerValue ->
-                        CloudTtsProviderType.entries
-                            .firstOrNull { it.storageValue == providerValue }
-                            ?.let { option ->
-                                update(
-                                    editor.copy(
-                                        provider = option.storageValue,
-                                        name = if (editor.name.isBlank() ||
-                                            editor.name == profile.displayName
-                                        ) {
-                                            option.profile.displayName
-                                        } else {
-                                            editor.name
-                                        },
-                                        model = option.profile.defaultModel,
-                                        region = option.profile.regionOptions.firstOrNull()
-                                            .orEmpty(),
-                                    )
-                                )
-                            }
-                    },
-                    title = profile.displayName,
-                    modifier = Modifier.fillMaxWidth(),
-                    compact = true,
-                    triggerShape = IconButtonDefaults.extraSmallRoundShape,
-                ) {
-                    MediumTonalButton(
-                        onClick = null,
-                        text = profile.displayName,
-                        modifier = this.modifier.fillMaxWidth(),
-                    )
-                }
                 Field(
                     editor.name,
                     { update(editor.copy(name = it)) },
@@ -1033,77 +670,10 @@ private fun CloudTtsEngineEditorContent(
                     stringResource(R.string.cloud_tts_custom_base_url)
                 )
                 Field(editor.apiKey, { update(editor.copy(apiKey = it)) }, profile.apiKeyLabel)
-                if (provider == CloudTtsProviderType.AwsPolly) {
-                    Field(
-                        editor.secretKey,
-                        { update(editor.copy(secretKey = it)) },
-                        "Secret Access Key"
-                    )
-                }
-                if (profile.regionOptions.isNotEmpty()) {
-                    val regionTitle = stringResource(
-                        R.string.cloud_tts_region_value,
-                        editor.region.ifBlank { stringResource(R.string.cloud_tts_please_select) })
-                    // 区域是「预设单选 + 自定义命令」的混合菜单，不是纯单选，
-                    // 因此走 `AppActionMenu`（能同时承载 checked 项与命令项）。
-                    AppActionMenu(
-                        groups = persistentListOf(
-                            AppActionGroup(
-                                id = "cloud_tts_region",
-                                actions = buildList {
-                                    profile.regionOptions.forEach { region ->
-                                        add(
-                                            AppAction(
-                                                id = "region_$region",
-                                                label = region,
-                                                checked = editor.region == region,
-                                            )
-                                        )
-                                    }
-                                    add(
-                                        AppAction(
-                                            id = "custom_region",
-                                            label = stringResource(
-                                                R.string.cloud_tts_custom_region_action
-                                            ),
-                                        )
-                                    )
-                                }.toImmutableList(),
-                            ),
-                        ),
-                        onAction = { id ->
-                            if (id == "custom_region") {
-                                customRegion = true
-                                update(editor.copy(region = ""))
-                            } else {
-                                customRegion = false
-                                update(editor.copy(region = id.removePrefix("region_")))
-                            }
-                        },
-                        anchor = AppMenuAnchor.Row,
-                        title = regionTitle,
-                    ) {
-                        MediumTonalButton(
-                            onClick = null,
-                            text = regionTitle,
-                            modifier = this.modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (customRegion) {
-                        Field(
-                            editor.region,
-                            { update(editor.copy(region = it)) },
-                            stringResource(R.string.cloud_tts_custom_region)
-                        )
-                    }
-                }
-                if (provider == CloudTtsProviderType.Volcengine) {
-                    Field(editor.appId, { update(editor.copy(appId = it)) }, "App ID")
-                }
                 if (profile.modelOptions.isNotEmpty()) {
                     val modelTitle = stringResource(
                         R.string.cloud_tts_model_value,
-                        editor.model.ifBlank { "neural" })
+                        editor.model.ifBlank { profile.defaultModel })
                     val modelChoices = remember(profile) {
                         profile.modelOptions
                             .map { AppChoiceOption(it, it) }
@@ -1117,7 +687,7 @@ private fun CloudTtsEngineEditorContent(
                         modifier = Modifier.fillMaxWidth(),
                         compact = true,
                         triggerShape = IconButtonDefaults.extraSmallRoundShape,
-                        ) {
+                    ) {
                         MediumTonalButton(
                             onClick = null,
                             text = modelTitle,
@@ -1126,13 +696,6 @@ private fun CloudTtsEngineEditorContent(
                     }
                 } else {
                     Field(editor.model, { update(editor.copy(model = it)) }, profile.modelLabel)
-                }
-                if (provider == CloudTtsProviderType.Volcengine) {
-                    Field(
-                        editor.optionsJson,
-                        { update(editor.copy(optionsJson = it)) },
-                        stringResource(R.string.cloud_tts_options_json)
-                    )
                 }
                 MediumTonalButton(
                     onClick = { onIntent(CloudTtsIntent.TestEngine) },
@@ -1381,21 +944,13 @@ private fun TtsVoicePresetEditorContent(
                                 modifier = this.modifier.fillMaxWidth(),
                             )
                         }
-                    } else if (editor.engineType == ReadAloudVoice.ENGINE_SYSTEM) {
-                        AppText(stringResource(R.string.cloud_tts_system_defaults_hint))
-                        Field(editor.speed, { update(editor.copy(speed = it)) }, stringResource(R.string.cloud_tts_speed_multiplier))
-                        Field(editor.pitch, { update(editor.copy(pitch = it)) }, stringResource(R.string.cloud_tts_pitch_multiplier))
                     }
-                    if (editor.engineType == ReadAloudVoice.ENGINE_HTTP) {
-                        AppText(stringResource(R.string.cloud_tts_http_voice_hint))
-                    } else {
-                        MediumTonalButton(
-                            onClick = { onIntent(CloudTtsIntent.Preview) },
-                            enabled = editor.voiceId.isNotBlank() && !state.testing,
-                            modifier = Modifier.fillMaxWidth(),
-                            text = stringResource(if (state.testing) R.string.cloud_tts_preview_generating else R.string.cloud_tts_preview),
-                        )
-                    }
+                    MediumTonalButton(
+                        onClick = { onIntent(CloudTtsIntent.Preview) },
+                        enabled = editor.voiceId.isNotBlank() && !state.testing,
+                        modifier = Modifier.fillMaxWidth(),
+                        text = stringResource(if (state.testing) R.string.cloud_tts_preview_generating else R.string.cloud_tts_preview),
+                    )
                 }
             }
     }
@@ -1430,20 +985,29 @@ private fun VoiceEnginePickerSheet(
             )
         },
     ) {
-        LazyColumn(Modifier.fillMaxWidth()) {
-            items(
-                items = state.availableEngines,
-                key = { "picker:${it.engineType}:${it.engineId}" },
-            ) { engine ->
-                TinyClickableSettingItem(
-                    title = engine.title,
-                    description = listOf(engine.summary, engine.catalogHint)
-                        .filter(String::isNotBlank)
-                        .joinToString(" | "),
-                    onClick = {
-                        onIntent(CloudTtsIntent.AddVoiceForEngine(engine.engineType, engine.engineId))
-                    },
-                )
+        if (state.availableEngines.isEmpty()) {
+            AppText(
+                text = stringResource(R.string.cloud_tts_configure_fish_first),
+                style = LegadoTheme.typography.bodyMedium,
+                color = LegadoTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(24.dp),
+            )
+        } else {
+            LazyColumn(Modifier.fillMaxWidth()) {
+                items(
+                    items = state.availableEngines,
+                    key = { "picker:${it.engineType}:${it.engineId}" },
+                ) { engine ->
+                    TinyClickableSettingItem(
+                        title = engine.title,
+                        description = listOf(engine.summary, engine.catalogHint)
+                            .filter(String::isNotBlank)
+                            .joinToString(" | "),
+                        onClick = {
+                            onIntent(CloudTtsIntent.AddVoiceForEngine(engine.engineType, engine.engineId))
+                        },
+                    )
+                }
             }
         }
     }

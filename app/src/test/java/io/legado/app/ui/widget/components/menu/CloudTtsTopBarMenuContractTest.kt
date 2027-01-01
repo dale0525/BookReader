@@ -52,10 +52,9 @@ class CloudTtsTopBarMenuContractTest {
             0,
             Regex("RoundDropdownMenu\\(").findAll(source).count(),
         )
-        // 区域菜单的混合命令项必须留着：迁成纯单选会静默丢掉「自定义区域」分支。
-        assertTrue(
-            "区域菜单的「自定义区域」命令项被误删",
-            source.contains("R.string.cloud_tts_custom_region_action"),
+        assertFalse(
+            "旧 HTTP TTS 导入/导出/复制 URL 命令被加回",
+            source.contains("import_tts") || source.contains("export_tts_file") || source.contains("copy_tts_url"),
         )
     }
 
@@ -71,6 +70,6 @@ class CloudTtsTopBarMenuContractTest {
 
     private companion object {
         const val CLOUD_TTS = "io/legado/app/ui/book/readaloud/cloudtts/CloudTtsScreen.kt"
-        val IDS = listOf("import_tts", "export_tts_file", "copy_tts_url", "clear_tts_cache")
+        val IDS = listOf("clear_tts_cache")
     }
 }

@@ -1,7 +1,6 @@
 package io.legado.app.help.readaloud.playback
 
 import androidx.compose.runtime.Immutable
-import io.legado.app.data.entities.HttpTTS
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCue
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -95,7 +94,6 @@ data class PreCacheCueItem(
     val sourceKey: String = "",
     val routedVoice: ReadAloudVoice? = null,
     val cue: ReadAloudPlaybackCue? = null,
-    val httpTts: HttpTTS? = null,
     val cloudEngine: CloudTtsEngine? = null,
     val enableSpeechEmotion: Boolean = true,
 )

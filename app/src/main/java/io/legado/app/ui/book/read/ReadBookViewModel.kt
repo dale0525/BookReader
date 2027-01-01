@@ -2,7 +2,6 @@ package io.legado.app.ui.book.read
 
 import android.app.Application
 import android.net.Uri
-import android.speech.tts.TextToSpeech
 import androidx.lifecycle.viewModelScope
 import io.legado.app.BuildConfig
 import io.legado.app.R
@@ -18,7 +17,6 @@ import io.legado.app.data.repository.BookRepository
 import io.legado.app.data.repository.BookSourceRepository
 import io.legado.app.data.repository.BookmarkRepository
 import io.legado.app.data.repository.HighlightRuleRepository
-import io.legado.app.data.repository.HttpTtsRepository
 import io.legado.app.data.repository.ReadAloudSettingsRepository
 import io.legado.app.data.repository.ReadPreferences
 import io.legado.app.data.repository.ReadRecordRepository
@@ -49,7 +47,6 @@ import io.legado.app.domain.usecase.GetReadingProgressUseCase
 import io.legado.app.domain.usecase.RelocateMarkingTargetUseCase
 import io.legado.app.domain.usecase.SaveBookContentProcessUseCase
 import io.legado.app.domain.usecase.SaveMarkingUseCase
-import io.legado.app.domain.usecase.SyncReadAloudVoicesUseCase
 import io.legado.app.domain.usecase.UploadReadingProgressUseCase
 import io.legado.app.domain.usecase.VerifyBookmarkTargetUseCase
 import io.legado.app.exception.NoStackTraceException
@@ -135,7 +132,6 @@ class ReadBookViewModel(
     private val aiArtifactGateway: AiArtifactGateway,
     private val aiPromptPresetGateway: AiPromptPresetGateway,
     private val aiProfileGateway: AiProfileGateway,
-    private val syncReadAloudVoicesUseCase: SyncReadAloudVoicesUseCase,
     private val readAloudSessionStore: ReadAloudSessionStore,
     private val aiCastAssignUseCase: io.legado.app.help.readaloud.cast.AiCastAssignUseCase,
     private val aiSceneAssignUseCase: io.legado.app.help.readaloud.cast.AiSceneAssignUseCase,
@@ -147,7 +143,6 @@ class ReadBookViewModel(
     private val downloadCacheSettingsGateway: DownloadCacheSettingsGateway,
     private val backupSettingsGateway: BackupSettingsGateway,
     private val themeSettingsGateway: ThemeSettingsGateway,
-    private val httpTtsRepository: HttpTtsRepository,
     private val bookSourceRepository: BookSourceRepository,
     private val bookmarkRepository: BookmarkRepository,
     private val bookRepository: BookRepository,
@@ -533,8 +528,6 @@ class ReadBookViewModel(
 
             override val preDownloadNum: Int get() = _readPreferences.value.preDownloadNum
 
-            override val systemTtsEngines: List<TextToSpeech.EngineInfo> get() = sysEngines
-
             override fun updateState(transform: (ReadBookUiState) -> ReadBookUiState) {
                 _uiState.update(transform)
             }
@@ -558,9 +551,7 @@ class ReadBookViewModel(
         readSettingsRepository = readSettingsRepository,
         readAloudSettingsRepository = readAloudSettingsRepository,
         readAloudSessionStore = readAloudSessionStore,
-        httpTtsRepository = httpTtsRepository,
         aiProfileGateway = aiProfileGateway,
-        syncReadAloudVoicesUseCase = syncReadAloudVoicesUseCase,
     ) }
 
     // --- 菜单按钮配置域（无自持状态，按钮列表仍在 menuConfig）---
@@ -597,13 +588,6 @@ class ReadBookViewModel(
             }
         },
     )
-
-    private val sysEngines: List<TextToSpeech.EngineInfo> by lazy {
-        val tts = TextToSpeech(context, null)
-        val engines = tts.engines
-        tts.shutdown()
-        engines
-    }
 
     private val _readPreferences = MutableStateFlow(ReadPreferences())
     val readPreferences = _readPreferences.asStateFlow()
@@ -667,7 +651,6 @@ class ReadBookViewModel(
         buttonConfigDelegate.refresh()
         readAloudDelegate.collectPreferences()
         bookmarkDelegate.start()
-        execute { readAloudDelegate.syncConfiguredTtsVoices() }
     }
 
     /**
@@ -1411,7 +1394,6 @@ class ReadBookViewModel(
             is ReadBookIntent.SetReadAloudConfigTab -> readAloudDelegate.setConfigTab(intent.tab)
             is ReadBookIntent.SetDefaultReadAloudInterface ->
                 readAloudDelegate.setDefaultInterface(intent.value)
-            is ReadBookIntent.OpenSystemTtsSettings -> readAloudDelegate.openSystemTtsSettings()
             is ReadBookIntent.ClearTtsCache -> readAloudDelegate.clearTtsCache()
             is ReadBookIntent.OpenTtsEnginesAndVoices ->
                 readAloudDelegate.openTtsEnginesAndVoices(intent.initialTab)
@@ -1494,14 +1476,10 @@ class ReadBookViewModel(
             is ReadBookIntent.ToggleDayNight -> styleDelegate.toggleDayNight()
             // Text action menu
             is ReadBookIntent.TextActionAloud -> {
-                when (readAloudSettingsRepository.currentSettings.contentSelectSpeakMode) {
-                    1 -> when {
-                        intent.chapterPosition != null -> _effects.tryEmit(
-                            ReadBookEffect.TextActionAloudPosition(intent.chapterPosition)
-                        )
-                        else -> _effects.tryEmit(ReadBookEffect.TextActionSpeak(intent.text))
-                    }
-                    else -> _effects.tryEmit(ReadBookEffect.TextActionSpeak(intent.text))
+                if (readAloudSettingsRepository.currentSettings.contentSelectSpeakMode == 1 &&
+                    intent.chapterPosition != null
+                ) {
+                    _effects.tryEmit(ReadBookEffect.TextActionAloudPosition(intent.chapterPosition))
                 }
             }
 
@@ -2718,11 +2696,4 @@ internal fun readStyleExportFileName(styleName: String): String {
 
 private fun Int.coerceSearchResultIndex(resultSize: Int): Int {
     return if (resultSize <= 0) 0 else coerceIn(0, resultSize - 1)
-}
-
-private fun String.isHttpTtsImportUri(): Boolean {
-    val uri = runCatching { Uri.parse(this) }.getOrNull() ?: return false
-    return uri.scheme in setOf("legado", "yuedu")
-            && uri.host == "import"
-            && uri.path.equals("/httpTTS", ignoreCase = true)
 }

@@ -992,7 +992,6 @@
     <string name="crash_log">崩潰日誌</string>
     <string name="use_zh_layout">使用自訂中文分行</string>
     <string name="image_style">圖片樣式</string>
-    <string name="system_tts">系統TTS</string>
     <string name="export_type">導出格式</string>
     <string name="checkAuthor">校驗作者</string>
     <string name="search_src">搜尋源碼</string>
@@ -1148,8 +1147,6 @@
 	<string name="cover_rule_edit">封面规则</string>
     <string name="cover_rule_summary">进入详情页时使用封面规则重新获取封面</string>
     <string name="scroll_to_dur_source">定位到当前书源</string>
-    <string name="sys_tts_config">系统tts设置</string>
-    <string name="sys_tts_config_summary">打开系统tts设置界面</string>
     <string name="cannot_timed_non_playback">非播放状态无法定时</string>
     <string name="all_bookmark">所有书签</string>
     <string name="change_source_batch">批量换源</string>
@@ -2716,7 +2713,6 @@
     <string name="voice_unavailable_named">%1$s（不可用）</string>
     <string name="no_available_voices">暫無可用聲音，請先新增或啟用朗讀引擎。</string>
     <string name="clear_voice_binding">清除聲音綁定</string>
-    <string name="http_tts">HTTP TTS</string>
     <string name="show_read_aloud_capsule">顯示朗讀膠囊</string>
     <string name="show_read_aloud_capsule_summary">在應用內顯示朗讀控制，授權懸浮視窗後可在其他應用程式上使用。</string>
     <string name="read_aloud_keep_on_exit">離開閱讀時繼續朗讀</string>
@@ -2793,10 +2789,7 @@
     <string name="read_aloud_position_kchars">%1$.1f 千字</string>
     <string name="cloud_tts_engine_saved">雲端 TTS 引擎已儲存</string>
     <string name="cloud_tts_voice_saved">音色預設已儲存</string>
-    <string name="cloud_tts_add_http_engine">新增 HTTP TTS 引擎</string>
     <string name="cloud_tts_cloud_engines">雲端 TTS</string>
-    <string name="cloud_tts_http_engines">HTTP 協議 TTS</string>
-    <string name="cloud_tts_system_engines">系統 TTS</string>
     <string name="cloud_tts_default_requires_voice">請先為此雲端 TTS 引擎儲存至少一個音色，再設為預設引擎。</string>
     <string name="read_aloud_default_engine_updated">預設朗讀引擎已更新</string>
     <string name="cloud_tts_delete_voice_message">刪除音色預設「%1$s」？使用它的人物綁定將回退到其他音色。</string>
@@ -2805,8 +2798,6 @@
     <string name="cloud_tts_no_audio">雲端 TTS 沒有傳回有效音訊</string>
     <string name="cloud_tts_connection_success">雲端 TTS 連線測試成功</string>
     <string name="cloud_tts_select_voice_first">請先選擇音色</string>
-    <string name="system_tts_preview_text">歡迎使用多角色朗讀，這是目前系統音色的試聽效果。</string>
-    <string name="system_tts_preview_failed">系統 TTS 試聽失敗</string>
     <string name="cloud_tts_engine_missing">雲端 TTS 引擎不存在</string>
     <string name="cloud_tts_numeric_voice_parameters">語速、音調和音量必須是數字</string>
     <string name="cloud_tts_voice_preview_text">歡迎使用雲端多角色朗讀，這是目前音色的試聽效果。</string>
@@ -2821,6 +2812,7 @@
     <string name="cloud_tts_select_voice">選擇音色</string>
     <string name="cloud_tts_saved_voices">已儲存音色</string>
     <string name="cloud_tts_no_saved_voices">尚未儲存音色。請先從上方選擇一個引擎。</string>
+    <string name="cloud_tts_configure_fish_first">請先設定 OpenAI 相容語音服務（Fish）</string>
     <string name="cloud_tts_engines">雲端 TTS 引擎</string>
     <string name="cloud_tts_no_engines">尚未設定雲端 TTS 引擎</string>
     <string name="cloud_tts_available_engines">可用朗讀引擎</string>
@@ -2828,10 +2820,7 @@
     <string name="cloud_tts_edit_engine">編輯雲端 TTS 引擎</string>
     <string name="cloud_tts_engine_name">引擎名稱</string>
     <string name="cloud_tts_custom_base_url">自訂 Base URL（可選）</string>
-    <string name="cloud_tts_region_value">區域：%1$s</string>
     <string name="cloud_tts_please_select">請選擇</string>
-    <string name="cloud_tts_custom_region_action">自訂區域…</string>
-    <string name="cloud_tts_custom_region">自訂區域</string>
     <string name="cloud_tts_model_value">合成引擎：%1$s</string>
     <string name="cloud_tts_options_json">擴充參數 JSON（cluster、uid）</string>
     <string name="cloud_tts_testing">測試中…</string>
@@ -2869,10 +2858,8 @@
     <string name="cloud_tts_pitch">音調</string>
     <string name="cloud_tts_volume">音量</string>
     <string name="cloud_tts_audio_format">音訊格式：%1$s</string>
-    <string name="cloud_tts_system_defaults_hint">留空時使用全域朗讀設定。</string>
     <string name="cloud_tts_speed_multiplier">語速倍率（可選）</string>
     <string name="cloud_tts_pitch_multiplier">音調倍率（可選）</string>
-    <string name="cloud_tts_http_voice_hint">HTTP TTS 的聲音由規則服務決定；可直接儲存為人物配音預設。</string>
     <string name="cloud_tts_preview_generating">試聽產生中…</string>
     <string name="cloud_tts_preview">試聽</string>
     <string name="cloud_tts_auto_synced_suffix"> · 自動同步</string>
@@ -2886,19 +2873,10 @@
     <string name="cloud_tts_select_provider">請選擇雲端 TTS 廠商</string>
     <string name="cloud_tts_engine_name_required">引擎名稱不能留空</string>
     <string name="cloud_tts_api_key_required">API Key/Token 不能留空</string>
-    <string name="cloud_tts_aws_secret_required">AWS Secret Access Key 不能留空</string>
-    <string name="cloud_tts_region_or_url_required">區域或自訂網址至少填寫一項</string>
-    <string name="cloud_tts_volc_app_id_required">火山引擎 App ID 不能留空</string>
-    <string name="cloud_tts_system_params_numeric">系統 TTS 語速和音調必須是數字或留空</string>
-    <string name="cloud_tts_system_params_range">系統 TTS 語速和音調必須在 0.1 至 4.0 之間</string>
-    <string name="cloud_tts_system_engine_summary">系統 TTS · %1$s</string>
-    <string name="cloud_tts_system_catalog_hint">裝置音色 · 從系統即時讀取</string>
     <string name="cloud_tts_cloud_engine_summary">雲端 TTS · %1$s</string>
     <string name="cloud_tts_builtin_catalog">官方內置音色目錄</string>
     <string name="cloud_tts_remote_catalog">線上音色目錄 · 需要連接廠商</string>
     <string name="cloud_tts_partial_catalog">內置部分音色 · 支援手動填寫 ID</string>
-    <string name="cloud_tts_http_engine_summary">HTTP TTS · 使用規則提供的預設音色</string>
-    <string name="cloud_tts_http_catalog_hint">規則音色 · 由 HTTP TTS 設定決定</string>
     <string name="cloud_tts_request_failed">TTS 請求失敗</string>
     <string name="edit_menu_items">編輯選單項</string>
     <string name="edit_select_menu">編輯選擇選單</string>

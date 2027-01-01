@@ -1220,7 +1220,6 @@
     <string name="image_style_full">Full screen</string>
     <string name="image_style_text">Text adhesion</string>
     <string name="image_style_single">Single page</string>
-    <string name="system_tts">System tts</string>
     <string name="export_type">Exported file format</string>
     <string name="checkAuthor">Check by author</string>
     <string name="url_already">This URL has subscribed</string>
@@ -1421,8 +1420,6 @@
     <string name="cover_rule_fields_required">Search URL and cover rule cannot be empty</string>
     <string name="cover_selected_images_count">%1$d images selected</string>
     <string name="scroll_to_dur_source">Navigate to the current book source</string>
-    <string name="sys_tts_config">System tts Settings</string>
-    <string name="sys_tts_config_summary">Open the system tts settings interface</string>
     <string name="cannot_timed_non_playback">When the non-playback state is not legal</string>
     <string name="all_bookmark">All bookmarks</string>
     <string name="change_source_batch">Batch source switching</string>
@@ -3047,7 +3044,6 @@
     <string name="voice_unavailable_named">%1$s (unavailable)</string>
     <string name="no_available_voices">No available voices. Add or enable a TTS engine first.</string>
     <string name="clear_voice_binding">Clear voice assignment</string>
-    <string name="http_tts">HTTP TTS</string>
     <string name="show_read_aloud_capsule">Show read-aloud capsule</string>
     <string name="show_read_aloud_capsule_summary">Show read-aloud controls across the app. Grant overlay permission to use them in other apps.</string>
     <string name="read_aloud_keep_on_exit">Keep reading aloud after exit</string>
@@ -3360,10 +3356,7 @@
     <string name="read_aloud_position_kchars">%1$.1fK chars</string>
     <string name="cloud_tts_engine_saved">Cloud TTS engine saved</string>
     <string name="cloud_tts_voice_saved">Voice preset saved</string>
-    <string name="cloud_tts_add_http_engine">Add HTTP TTS engine</string>
     <string name="cloud_tts_cloud_engines">Cloud TTS</string>
-    <string name="cloud_tts_http_engines">HTTP protocol TTS</string>
-    <string name="cloud_tts_system_engines">System TTS</string>
     <string name="cloud_tts_default_requires_voice">Save at least one voice for this cloud engine before making it the default.</string>
     <string name="read_aloud_default_engine_updated">Default read-aloud engine updated</string>
     <string name="cloud_tts_delete_voice_message">Delete the voice preset “%1$s”? Character assignments using it will fall back to another voice.</string>
@@ -3382,8 +3375,6 @@
     <string name="cloud_tts_no_audio">Cloud TTS returned no valid audio</string>
     <string name="cloud_tts_connection_success">Cloud TTS connection test succeeded</string>
     <string name="cloud_tts_select_voice_first">Select a voice first</string>
-    <string name="system_tts_preview_text">Welcome to multi-speaker reading. This is a preview of the selected system voice.</string>
-    <string name="system_tts_preview_failed">System TTS preview failed</string>
     <string name="cloud_tts_engine_missing">Cloud TTS engine no longer exists</string>
     <string name="cloud_tts_numeric_voice_parameters">Speed, pitch and volume must be numbers</string>
     <string name="cloud_tts_voice_preview_text">Welcome to cloud multi-speaker reading. This is a preview of the selected voice.</string>
@@ -3398,6 +3389,7 @@
     <string name="cloud_tts_select_voice">Select voice</string>
     <string name="cloud_tts_saved_voices">Saved voices</string>
     <string name="cloud_tts_no_saved_voices">No saved voices. Choose an engine above first.</string>
+    <string name="cloud_tts_configure_fish_first">Configure an OpenAI-compatible voice service (Fish) first.</string>
     <string name="cloud_tts_engines">Cloud TTS engines</string>
     <string name="cloud_tts_no_engines">No cloud TTS engine configured</string>
     <string name="cloud_tts_available_engines">Available reading engines</string>
@@ -3405,10 +3397,7 @@
     <string name="cloud_tts_edit_engine">Edit cloud TTS engine</string>
     <string name="cloud_tts_engine_name">Engine name</string>
     <string name="cloud_tts_custom_base_url">Custom Base URL (optional)</string>
-    <string name="cloud_tts_region_value">Region: %1$s</string>
     <string name="cloud_tts_please_select">Select</string>
-    <string name="cloud_tts_custom_region_action">Custom region…</string>
-    <string name="cloud_tts_custom_region">Custom region</string>
     <string name="cloud_tts_model_value">Synthesis engine: %1$s</string>
     <string name="cloud_tts_options_json">Advanced JSON parameters (cluster, uid)</string>
     <string name="cloud_tts_testing">Testing…</string>
@@ -3446,10 +3435,8 @@
     <string name="cloud_tts_pitch">Pitch</string>
     <string name="cloud_tts_volume">Volume</string>
     <string name="cloud_tts_audio_format">Audio format: %1$s</string>
-    <string name="cloud_tts_system_defaults_hint">Leave blank to use global reading settings.</string>
     <string name="cloud_tts_speed_multiplier">Speed multiplier (optional)</string>
     <string name="cloud_tts_pitch_multiplier">Pitch multiplier (optional)</string>
-    <string name="cloud_tts_http_voice_hint">HTTP TTS voices are determined by the rule service and can be saved directly as character voice presets.</string>
     <string name="cloud_tts_preview_generating">Generating preview…</string>
     <string name="cloud_tts_preview">Preview</string>
     <string name="cloud_tts_preview_a11y">Audition this voice; long-press to edit the default audition text</string>
@@ -3470,19 +3457,10 @@
     <string name="cloud_tts_select_provider">Select a cloud TTS provider</string>
     <string name="cloud_tts_engine_name_required">Engine name cannot be empty</string>
     <string name="cloud_tts_api_key_required">API Key/Token cannot be empty</string>
-    <string name="cloud_tts_aws_secret_required">AWS Secret Access Key cannot be empty</string>
-    <string name="cloud_tts_region_or_url_required">Enter either a region or a custom URL</string>
-    <string name="cloud_tts_volc_app_id_required">Volcengine App ID cannot be empty</string>
-    <string name="cloud_tts_system_params_numeric">System TTS speed and pitch must be numbers or left blank</string>
-    <string name="cloud_tts_system_params_range">System TTS speed and pitch must be between 0.1 and 4.0</string>
-    <string name="cloud_tts_system_engine_summary">System TTS · %1$s</string>
-    <string name="cloud_tts_system_catalog_hint">Device voices · Read from the system in real time</string>
     <string name="cloud_tts_cloud_engine_summary">Cloud TTS · %1$s</string>
     <string name="cloud_tts_builtin_catalog">Official built-in voice catalog</string>
     <string name="cloud_tts_remote_catalog">Online voice catalog · Provider connection required</string>
     <string name="cloud_tts_partial_catalog">Partial built-in catalog · Manual voice IDs supported</string>
-    <string name="cloud_tts_http_engine_summary">HTTP TTS · Uses the default voice supplied by the rule</string>
-    <string name="cloud_tts_http_catalog_hint">Rule voice · Controlled by the HTTP TTS configuration</string>
     <string name="cloud_tts_request_failed">TTS request failed</string>
     <string name="edit_menu_items">Edit Menu Items</string>
     <string name="edit_select_menu">Edit Selection Menu</string>

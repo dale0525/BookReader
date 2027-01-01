@@ -1,19 +1,11 @@
 package io.legado.app.ui.book.readaloud.cloudtts
 
 import android.app.Application
-import android.net.Uri
-import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.legado.app.R
-import io.legado.app.constant.AppConst
-import io.legado.app.constant.AppPattern
 import io.legado.app.data.appDb
-import io.legado.app.data.entities.HttpTTS
-import io.legado.app.data.repository.HttpTtsRepository
-import io.legado.app.data.repository.UploadRepository
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
-import io.legado.app.domain.gateway.HttpTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
@@ -25,37 +17,17 @@ import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.FishAudioConnectionState
 import io.legado.app.domain.model.readaloud.FishAudioConnectionStatusHolder
-import io.legado.app.domain.model.readaloud.HttpTtsCatalogDraft
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechIdentity
-import io.legado.app.domain.model.readaloud.SystemTtsVoiceConfig
-import io.legado.app.domain.model.readaloud.TtsEngineDescriptor
-import io.legado.app.help.readaloud.speech.HttpTtsCatalogParser
 import io.legado.app.domain.model.readaloud.profile
-import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.http.decompressed
-import io.legado.app.help.http.newCallResponseBody
-import io.legado.app.help.http.okHttpClient
-import io.legado.app.help.http.text
 import io.legado.app.help.readaloud.cast.VoicePoolStore
-import io.legado.app.help.readaloud.playback.HttpTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.CloudTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
-import io.legado.app.help.readaloud.playback.SystemTtsFileSynthesizer
-import io.legado.app.help.readaloud.playback.SystemTtsVoiceCatalog
-import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
-import io.legado.app.ui.widget.components.importComponents.BaseImportUiState
-import io.legado.app.ui.widget.components.importComponents.ImportItemWrapper
-import io.legado.app.ui.widget.components.importComponents.ImportStatus
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
-import io.legado.app.utils.isAbsUrl
-import io.legado.app.utils.isDataUrl
-import io.legado.app.utils.isJsonArray
-import io.legado.app.utils.isJsonObject
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
@@ -81,28 +53,18 @@ import kotlin.uuid.Uuid
 class CloudTtsViewModel(
     private val application: Application,
     private val engineGateway: CloudTtsEngineGateway,
-    private val httpTtsEngineGateway: HttpTtsEngineGateway,
     private val voiceGateway: ReadAloudVoiceGateway,
     private val readAloudSettingsGateway: ReadAloudSettingsGateway,
-    private val uploadRepository: UploadRepository,
-    private val httpTtsRepository: HttpTtsRepository,
 ) : ViewModel() {
 
-    /** 最近一次解析出的源 → 源自带目录，按源 id 索引，保存导入时取用。 */
-    private var httpTtsImportCatalogs: Map<Long, HttpTtsCatalogDraft> = emptyMap()
     private val _uiState = MutableStateFlow(CloudTtsUiState())
     val uiState = _uiState.asStateFlow()
     private val _effects = MutableSharedFlow<CloudTtsEffect>(extraBufferCapacity = 16)
     val effects = _effects.asSharedFlow()
-    private val httpSynthesizer = HttpTtsAudioSynthesizer(httpTtsRepository)
     private val synthesizer = CloudTtsAudioSynthesizer(engineGateway)
-    private val systemCatalog = SystemTtsVoiceCatalog(application)
-    private val systemSynthesizer = SystemTtsFileSynthesizer(application)
     private var engines = emptyList<CloudTtsEngine>()
     private var voices = emptyList<ReadAloudVoice>()
     private var savedVoices = emptyList<ReadAloudVoice>()
-    private var systemEngines = emptyList<TtsEngineDescriptor>()
-    private var httpEngines = emptyList<TtsEngineDescriptor>()
     private var bookUrl: String? = null
     private var bookEngineValue: String? = null
     private var fishSaveJob: Job? = null
@@ -110,72 +72,37 @@ class CloudTtsViewModel(
 
     init {
         viewModelScope.launch {
-            httpTtsRepository.pruneOrphanedVoices()
             combine(
                 engineGateway.observeAll(),
-                httpTtsEngineGateway.observeAll(),
                 voiceGateway.observeVoices(),
-            ) { allEngines, allHttpEngines, allVoices ->
-                Triple(allEngines, allHttpEngines, allVoices.filter { voice ->
-                    voice.engineType in setOf(
-                        ReadAloudVoice.ENGINE_CLOUD,
-                        ReadAloudVoice.ENGINE_SYSTEM,
-                        ReadAloudVoice.ENGINE_HTTP,
-                    )
-                })
-            }.collect { (allEngines, allHttpEngines, allSavedVoices) ->
+            ) { allEngines, allVoices ->
+                allEngines to allVoices.filter { it.engineType == ReadAloudVoice.ENGINE_CLOUD }
+            }.collect { (allEngines, allSavedVoices) ->
                 engines = allEngines
-                httpEngines = allHttpEngines
                 savedVoices = allSavedVoices
-                pruneAndPublish()
+                publishObservedState()
             }
-        }
-        viewModelScope.launch {
-            // 系统引擎列表要等 TextToSpeech 初始化完才有，它到货前不判系统音色的孤儿
-            systemEngines = systemCatalog.getEngines()
-            _uiState.update {
-                it.copy(
-                    availableEngines = engineOptions(),
-                    systemEngines = systemEngineItems(),
-                )
-            }
-            pruneAndPublish()
         }
     }
 
     /**
-     * 先删掉「引擎已经没了、音色却还挂在列表里」的孤儿，再把这一屏发出去。
+     * 把观察到的引擎/音色投影到这一屏。
      *
-     * 卸载一个 TTS 软件后引擎那一侧自然消失了，它的音色行却会一直留着：目录同步
-     * （[io.legado.app.domain.usecase.SyncReadAloudVoicesUseCase]）对消失的系统引擎音色
-     * 只标 `available = false`、从不删行，手动「发现音色」加进来的那些更没人管。
-     * 这里按引擎表反查：所属引擎在表里查不到的音色就是孤儿，整行删掉。
-     * 系统引擎列表为空时不判系统音色——初始化失败不等于所有引擎都被卸载了。
+     * 观察侧绝不做物理删除：引擎与音色是两条独立 Flow，乱序或空快照都可能让
+     * 「所属引擎暂未出现」的 Fish 音色被误判为孤儿并连带悬空单书绑定。旧供应商
+     * 音色的隐藏由 DAO 的 Fish EXISTS 过滤兜底；用户显式删除某个引擎时才在
+     * [deleteEngine] 里按该明确 engineId 清理关联音色。
      */
-    private suspend fun pruneAndPublish() {
-        val systemEngineIds = systemEngines.flatMapTo(mutableSetOf()) {
-            listOf(it.id, it.sourceId)
+    private suspend fun publishObservedState() {
+        val fishEngineIds = engines
+            .filter { it.provider == CloudTtsProviderType.FishAudio }
+            .mapTo(mutableSetOf()) { it.id }
+        // 观察流若来自未过滤的实现（如测试替身），这里也只把当前 Fish 引擎名下音色发到界面。
+        voices = savedVoices.filter { voice ->
+            voice.engineType == ReadAloudVoice.ENGINE_CLOUD &&
+                voice.engineId.isNotBlank() &&
+                voice.engineId in fishEngineIds
         }
-        val cloudEngineIds = engines.mapTo(mutableSetOf()) { it.id }
-        val orphaned = savedVoices.filter { voice ->
-            voice.engineId.isNotBlank() && when (voice.engineType) {
-                // HTTP 孤儿由数据层按真实源表清理，不使用 combine 的过渡快照删行。
-                ReadAloudVoice.ENGINE_HTTP -> false
-
-                ReadAloudVoice.ENGINE_CLOUD -> voice.engineId !in cloudEngineIds
-                ReadAloudVoice.ENGINE_SYSTEM ->
-                    systemEngineIds.isNotEmpty() && voice.engineId !in systemEngineIds
-
-                else -> false
-            }
-        }
-        if (orphaned.isNotEmpty()) {
-            orphaned.forEach { voiceGateway.deleteVoice(it) }
-            val dropped = orphaned.toSet()
-            savedVoices = savedVoices.filterNot { it in dropped }
-        }
-        voices = savedVoices
-        // 列表本身已经滤掉排除项，这个数要从全量里数，用来决定要不要给「恢复」入口
         val excludedCount = voiceGateway.countExcludedVoices()
         val fishEngineId = engines.firstOrNull {
             it.provider == CloudTtsProviderType.FishAudio
@@ -202,17 +129,6 @@ class CloudTtsViewModel(
                         isDefaultEngine(ReadAloudVoice.ENGINE_CLOUD, engine.id),
                     )
                 }.toImmutableList(),
-                systemEngines = systemEngineItems(),
-                httpEngines = httpEngines.map { engine ->
-                    TtsManagedEngineItemUi(
-                        engineType = ReadAloudVoice.ENGINE_HTTP,
-                        engineId = engine.sourceId,
-                        title = engine.displayName,
-                        summary = engine.providerName,
-                        selected = isDefaultEngine(ReadAloudVoice.ENGINE_HTTP, engine.sourceId),
-                        loginUrl = engine.loginUrl,
-                    )
-                }.toImmutableList(),
                 voices = voices.map { voice ->
                     CloudTtsVoiceItemUi(
                         voice.id,
@@ -236,7 +152,11 @@ class CloudTtsViewModel(
             is CloudTtsIntent.SelectTab -> _uiState.update { it.copy(selectedTab = intent.tab) }
             is CloudTtsIntent.SetBookContext -> setBookContext(intent.bookUrl)
             CloudTtsIntent.AddEngine -> _uiState.update { it.copy(
-                engineEditor = CloudTtsEngineEditorUi(name = "MiMo", model = "mimo-v2.5-tts"),
+                engineEditor = CloudTtsEngineEditorUi(
+                    name = "Fish Audio",
+                    provider = CloudTtsProviderType.FishAudio.storageValue,
+                    model = CloudTtsFishAudio.FREE_MODEL,
+                ),
             ) }
             CloudTtsIntent.AddVoice -> _uiState.update { it.copy(showVoiceEnginePicker = true) }
             is CloudTtsIntent.AddVoiceForEngine -> {
@@ -252,29 +172,6 @@ class CloudTtsViewModel(
 
             CloudTtsIntent.ApplyDefaultEngineGlobally -> applyPendingDefaultEngine(forBook = false)
             CloudTtsIntent.ApplyDefaultEngineForBook -> applyPendingDefaultEngine(forBook = true)
-            is CloudTtsIntent.EditHttpTts -> editHttpTts(intent.engineId)
-            is CloudTtsIntent.SaveHttpTts -> saveHttpTts(intent.value)
-            is CloudTtsIntent.DeleteHttpTts -> deleteHttpTts(intent.engineId)
-            is CloudTtsIntent.OpenHttpTtsLogin -> intent.engineId.toLongOrNull()?.let {
-                _effects.tryEmit(CloudTtsEffect.OpenHttpTtsLogin(it))
-            }
-
-            CloudTtsIntent.DismissHttpTtsEditor -> _uiState.update { it.copy(httpTtsEditor = null) }
-            is CloudTtsIntent.ImportHttpTtsSource -> importHttpTtsSource(intent.text)
-            CloudTtsIntent.ImportHttpTtsFile -> _effects.tryEmit(CloudTtsEffect.OpenHttpTtsImportPicker)
-            is CloudTtsIntent.ImportHttpTtsFileSelected -> importHttpTtsFile(intent.uri)
-            CloudTtsIntent.CancelHttpTtsImport -> _uiState.update { it.copy(httpTtsImportState = BaseImportUiState.Idle) }
-            is CloudTtsIntent.ToggleHttpTtsImportSelection -> toggleHttpTtsImportSelection(intent.index)
-            is CloudTtsIntent.ToggleHttpTtsImportAll -> toggleHttpTtsImportAll(intent.selected)
-            is CloudTtsIntent.UpdateHttpTtsImportItem -> updateHttpTtsImportItem(
-                intent.index,
-                intent.value
-            )
-
-            CloudTtsIntent.SaveImportedHttpTts -> saveImportedHttpTts()
-            CloudTtsIntent.ExportHttpTtsFile -> _effects.tryEmit(CloudTtsEffect.OpenHttpTtsExportPicker)
-            is CloudTtsIntent.ExportHttpTtsFileSelected -> exportHttpTtsFile(intent.uri)
-            CloudTtsIntent.ExportHttpTtsUrl -> exportHttpTtsUrl()
             CloudTtsIntent.ClearTtsCache -> {
                 io.legado.app.utils.TTSCacheUtils.clearTtsCache()
                 toast(application.getString(R.string.clear_cache_success))
@@ -396,8 +293,8 @@ class CloudTtsViewModel(
                 engineType = engine?.engineType.orEmpty(),
                 engineId = engine?.engineId.orEmpty(),
                 engineName = engine?.title.orEmpty(),
-                speed = if (engine?.engineType == ReadAloudVoice.ENGINE_SYSTEM) "" else "1.0",
-                pitch = if (engine?.engineType == ReadAloudVoice.ENGINE_SYSTEM) "" else "1.0",
+                speed = "1.0",
+                pitch = "1.0",
                 format = engine?.let { defaultFormat(it.engineType, it.engineId) }.orEmpty(),
                 formatOptions = engine?.let { formatOptions(it.engineType, it.engineId) }
                     ?: persistentListOf(),
@@ -426,24 +323,15 @@ class CloudTtsViewModel(
         voice: ReadAloudVoice,
         engineTitle: String,
     ): TtsVoicePresetEditorUi {
-        val cloudConfig = if (voice.engineType == ReadAloudVoice.ENGINE_CLOUD) {
-            runCatching {
-                GSON.fromJson(voice.traitsJson, CloudTtsVoiceConfig::class.java)
-            }.getOrNull()
-        } else null
-        val systemConfig = if (voice.engineType == ReadAloudVoice.ENGINE_SYSTEM) {
-            runCatching {
-                GSON.fromJson(voice.traitsJson, SystemTtsVoiceConfig::class.java)
-            }.getOrNull()
-        } else null
+        val cloudConfig = runCatching {
+            GSON.fromJson(voice.traitsJson, CloudTtsVoiceConfig::class.java)
+        }.getOrNull()
         return TtsVoicePresetEditorUi(
             editingVoiceId = voice.id,
             engineType = voice.engineType,
             engineId = voice.engineId,
             engineName = engineTitle,
-            voiceId = voice.speakerId.ifBlank {
-                if (voice.engineType == ReadAloudVoice.ENGINE_HTTP) DEFAULT_ENGINE_VOICE_ID else ""
-            },
+            voiceId = voice.speakerId,
             voiceName = voice.displayName,
             locale = cloudConfig?.locale.orEmpty(),
             style = cloudConfig?.style.orEmpty(),
@@ -452,16 +340,8 @@ class CloudTtsViewModel(
             automaticEmotion = cloudConfig?.automaticEmotion != false,
             characterPersonality = cloudConfig?.characterPersonality != false,
             thoughtPerformance = cloudConfig?.thoughtPerformance != false,
-            speed = when {
-                cloudConfig != null -> cloudConfig.speed.toString()
-                systemConfig?.speechRate != null -> systemConfig.speechRate.toString()
-                else -> ""
-            },
-            pitch = when {
-                cloudConfig != null -> cloudConfig.pitch.toString()
-                systemConfig?.pitch != null -> systemConfig.pitch.toString()
-                else -> ""
-            },
+            speed = cloudConfig?.speed?.toString() ?: "1.0",
+            pitch = cloudConfig?.pitch?.toString() ?: "1.0",
             volume = cloudConfig?.volume?.toString() ?: "1.0",
             format = cloudConfig?.format ?: defaultFormat(voice.engineType, voice.engineId),
             formatOptions = formatOptions(voice.engineType, voice.engineId),
@@ -485,8 +365,8 @@ class CloudTtsViewModel(
                 locale = "",
                 style = "",
                 role = "",
-                speed = if (engine.engineType == ReadAloudVoice.ENGINE_SYSTEM) "" else "1.0",
-                pitch = if (engine.engineType == ReadAloudVoice.ENGINE_SYSTEM) "" else "1.0",
+                speed = "1.0",
+                pitch = "1.0",
                 format = defaultFormat(engine.engineType, engine.engineId),
                 formatOptions = formatOptions(engine.engineType, engine.engineId),
             ),
@@ -499,18 +379,9 @@ class CloudTtsViewModel(
         val editor = _uiState.value.voiceEditor ?: return@launch
         _uiState.update { it.copy(discovering = true) }
         runCatching {
-            if (editor.engineType == ReadAloudVoice.ENGINE_SYSTEM) {
-                systemCatalog.getVoices(editor.engineId).map { voice ->
-                    CloudTtsDiscoveredVoiceUi(
-                        id = voice.id,
-                        label = listOf(voice.displayName, voice.locale)
-                            .filter(String::isNotBlank).joinToString(" · "),
-                        locale = voice.locale,
-                        styles = persistentListOf(),
-                        roles = persistentListOf(),
-                    )
-                }
-            } else if (editor.engineType == ReadAloudVoice.ENGINE_CLOUD) {
+            if (editor.engineType != ReadAloudVoice.ENGINE_CLOUD) {
+                emptyList()
+            } else {
                 val engine = engines.firstOrNull { it.id == editor.engineId }
                     ?: error(application.getString(R.string.cloud_tts_engine_missing))
                 synthesizer.fetchVoices(engine).map { voice ->
@@ -526,29 +397,9 @@ class CloudTtsViewModel(
                         gender = voice.gender,
                     )
                 }
-            } else {
-                listOf(CloudTtsDiscoveredVoiceUi(
-                    id = DEFAULT_ENGINE_VOICE_ID,
-                    label = application.getString(R.string.cloud_tts_engine_default_voice),
-                    locale = "",
-                    styles = persistentListOf(),
-                    roles = persistentListOf(),
-                ))
             }
         }.onSuccess { catalog ->
-            _uiState.update { state ->
-                val defaultVoice = catalog.singleOrNull()
-                    ?.takeIf { editor.engineType == ReadAloudVoice.ENGINE_HTTP }
-                state.copy(
-                    discoveredVoices = catalog.toImmutableList(),
-                    voiceEditor = if (defaultVoice == null) state.voiceEditor else {
-                        state.voiceEditor?.copy(
-                            voiceId = defaultVoice.id,
-                            voiceName = editor.engineName,
-                        )
-                    },
-                )
-            }
+            _uiState.update { state -> state.copy(discoveredVoices = catalog.toImmutableList()) }
             toast(application.getString(R.string.cloud_tts_voice_count, catalog.size))
         }.onFailure { showError(formatError(it)) }
         _uiState.update { it.copy(discovering = false) }
@@ -775,40 +626,15 @@ class CloudTtsViewModel(
         try {
             runCatching {
                 val file = File(application.cacheDir, "cloud_tts_preview/${editor.engineId.hashCode()}.audio")
-                if (editor.engineType == ReadAloudVoice.ENGINE_SYSTEM) {
-                    check(systemSynthesizer.synthesize(
-                        engine = editor.engineId,
-                        voiceName = editor.voiceId,
-                        text = draft ?: previewText(
-                            application.getString(R.string.system_tts_preview_text)
-                        ),
-                        output = file,
-                        speechRate = editor.speed.toFloatOrNull() ?: 1f,
-                    )) { application.getString(R.string.system_tts_preview_failed) }
-                } else if (editor.engineType == ReadAloudVoice.ENGINE_HTTP) {
-                    val original = voices.firstOrNull { it.id == editor.editingVoiceId }
-                    val tone = editor.voiceId.takeUnless { it == DEFAULT_ENGINE_VOICE_ID }.orEmpty()
-                    val voice = original?.copy(speakerId = tone, displayName = editor.voiceName) ?: ReadAloudVoice(
-                        id = "http-preview:${editor.engineId}:${editor.voiceId}",
-                        engineType = ReadAloudVoice.ENGINE_HTTP,
-                        engineId = editor.engineId,
-                        speakerId = tone,
-                        displayName = editor.voiceName,
-                    )
-                    check(httpSynthesizer.synthesize(voice, draft ?: previewText(defaultPreviewText()), file)) {
-                        application.getString(R.string.cloud_tts_no_audio)
-                    }
-                } else {
-                    val engine = engines.firstOrNull { it.id == editor.engineId }
-                        ?: error(application.getString(R.string.cloud_tts_engine_missing))
-                    val request = buildRequest(
-                        editor,
-                        editor.voiceId,
-                        draft ?: previewText(defaultPreviewText()),
-                    ) ?: return@launch
-                    check(synthesizer.synthesize(engine, request, file)) {
-                        application.getString(R.string.cloud_tts_no_audio)
-                    }
+                val engine = engines.firstOrNull { it.id == editor.engineId }
+                    ?: error(application.getString(R.string.cloud_tts_engine_missing))
+                val request = buildRequest(
+                    editor,
+                    editor.voiceId,
+                    draft ?: previewText(defaultPreviewText()),
+                ) ?: return@launch
+                check(synthesizer.synthesize(engine, request, file)) {
+                    application.getString(R.string.cloud_tts_no_audio)
                 }
                 file
             }.onSuccess { _effects.tryEmit(CloudTtsEffect.PlayPreview(it.absolutePath)) }
@@ -845,8 +671,6 @@ class CloudTtsViewModel(
         val old = editor.editingEngineId?.let { id -> engines.firstOrNull { it.id == id } }
         if (!editor.fishAudioGatewayEditAllowed(old)) {
             val messageRes = when {
-                provider != CloudTtsProviderType.FishAudio ->
-                    R.string.cloud_tts_api_key_required
                 editor.baseUrl.isBlank() -> R.string.fish_tts_base_url_required
                 fishOriginOf(editor.baseUrl) == null -> R.string.fish_tts_base_url_invalid
                 else -> R.string.fish_tts_api_key_required
@@ -854,15 +678,6 @@ class CloudTtsViewModel(
             return null.also { toast(application.getString(messageRes)) }
         }
         if (editor.apiKey.isBlank()) return null.also { toast(application.getString(R.string.cloud_tts_api_key_required)) }
-        if (provider == CloudTtsProviderType.AwsPolly && editor.secretKey.isBlank()) {
-            return null.also { toast(application.getString(R.string.cloud_tts_aws_secret_required)) }
-        }
-        if (provider in setOf(CloudTtsProviderType.AzureSpeech, CloudTtsProviderType.AwsPolly) &&
-            editor.region.isBlank() && editor.baseUrl.isBlank()
-        ) return null.also { toast(application.getString(R.string.cloud_tts_region_or_url_required)) }
-        if (provider == CloudTtsProviderType.Volcengine && editor.appId.isBlank()) {
-            return null.also { toast(application.getString(R.string.cloud_tts_volc_app_id_required)) }
-        }
         val now = System.currentTimeMillis()
         return CloudTtsEngine(
             id = old?.id ?: Uuid.random().toString(),
@@ -883,21 +698,8 @@ class CloudTtsViewModel(
     private fun buildVoice(): ReadAloudVoice? {
         val editor = _uiState.value.voiceEditor ?: return null
         if (editor.voiceId.isBlank()) return null.also { toast(application.getString(R.string.cloud_tts_select_voice_first)) }
-        val speakerId = editor.voiceId.takeUnless { it == DEFAULT_ENGINE_VOICE_ID }.orEmpty()
-        val request = if (editor.engineType == ReadAloudVoice.ENGINE_CLOUD) {
-            buildRequest(editor, editor.voiceId) ?: return null
-        } else null
-        val systemConfig = if (editor.engineType == ReadAloudVoice.ENGINE_SYSTEM) {
-            val speechRate = editor.speed.takeIf(String::isNotBlank)?.toFloatOrNull()
-            val pitch = editor.pitch.takeIf(String::isNotBlank)?.toFloatOrNull()
-            if (editor.speed.isNotBlank() && speechRate == null ||
-                editor.pitch.isNotBlank() && pitch == null
-            ) return null.also { toast(application.getString(R.string.cloud_tts_system_params_numeric)) }
-            if (speechRate != null && (!speechRate.isFinite() || speechRate !in 0.1f..4f) ||
-                pitch != null && (!pitch.isFinite() || pitch !in 0.1f..4f)
-            ) return null.also { toast(application.getString(R.string.cloud_tts_system_params_range)) }
-            SystemTtsVoiceConfig(speechRate = speechRate, pitch = pitch)
-        } else null
+        val speakerId = editor.voiceId
+        val request = buildRequest(editor, editor.voiceId) ?: return null
         val now = System.currentTimeMillis()
         val id = SpeechIdentity.voiceId(editor.engineType, editor.engineId, speakerId)
         val old = editor.editingVoiceId?.let { editingId -> voices.firstOrNull { it.id == editingId } }
@@ -943,7 +745,7 @@ class CloudTtsViewModel(
                         format = value.format,
                     )
                 )
-            } ?: systemConfig?.let(GSON::toJson) ?: "{}",
+            } ?: "{}",
             emotionCatalogJson = GSON.toJson(
                 _uiState.value.discoveredVoices.firstOrNull { it.id == editor.voiceId }?.styles.orEmpty()
             ),
@@ -980,109 +782,49 @@ class CloudTtsViewModel(
     }
 
     private fun engineOptions(): kotlinx.collections.immutable.ImmutableList<TtsEngineOptionUi> =
-        buildList {
-            addAll(systemEngines.map { engine ->
-                TtsEngineOptionUi(
-                    engineType = ReadAloudVoice.ENGINE_SYSTEM,
-                    engineId = engine.sourceId,
-                    title = engine.displayName,
-                    summary = application.getString(R.string.cloud_tts_system_engine_summary, engine.providerName),
-                    catalogHint = application.getString(R.string.cloud_tts_system_catalog_hint),
-                )
-            })
-            addAll(engines.map { engine ->
-                TtsEngineOptionUi(
-                    engineType = ReadAloudVoice.ENGINE_CLOUD,
-                    engineId = engine.id,
-                    title = engine.name,
-                    summary = application.getString(R.string.cloud_tts_cloud_engine_summary, engine.provider.profile.displayName),
-                    catalogHint = when (engine.provider.profile.voiceCatalogType) {
-                        CloudTtsVoiceCatalogType.BuiltIn -> application.getString(R.string.cloud_tts_builtin_catalog)
-                        CloudTtsVoiceCatalogType.Remote -> application.getString(R.string.cloud_tts_remote_catalog)
-                        CloudTtsVoiceCatalogType.Partial -> application.getString(R.string.cloud_tts_partial_catalog)
-                    },
-                    remoteCatalog = engine.provider.profile.voiceCatalogType ==
-                        CloudTtsVoiceCatalogType.Remote,
-                )
-            })
-            addAll(httpEngines.map { engine ->
-                TtsEngineOptionUi(
-                    engineType = ReadAloudVoice.ENGINE_HTTP,
-                    engineId = engine.sourceId,
-                    title = engine.displayName,
-                    summary = application.getString(R.string.cloud_tts_http_engine_summary),
-                    catalogHint = application.getString(R.string.cloud_tts_http_catalog_hint),
-                )
-            })
+        engines.map { engine ->
+            TtsEngineOptionUi(
+                engineType = ReadAloudVoice.ENGINE_CLOUD,
+                engineId = engine.id,
+                title = engine.name,
+                summary = application.getString(R.string.cloud_tts_cloud_engine_summary, engine.provider.profile.displayName),
+                catalogHint = when (engine.provider.profile.voiceCatalogType) {
+                    CloudTtsVoiceCatalogType.BuiltIn -> application.getString(R.string.cloud_tts_builtin_catalog)
+                    CloudTtsVoiceCatalogType.Remote -> application.getString(R.string.cloud_tts_remote_catalog)
+                    CloudTtsVoiceCatalogType.Partial -> application.getString(R.string.cloud_tts_partial_catalog)
+                },
+                remoteCatalog = engine.provider.profile.voiceCatalogType ==
+                    CloudTtsVoiceCatalogType.Remote,
+            )
         }.toImmutableList()
 
     private fun engineName(engineType: String, engineId: String): String = when (engineType) {
-        // 系统音色的 engineId 有两种写法：目录同步存裸包名，「发现音色」存 system:包名
-        ReadAloudVoice.ENGINE_SYSTEM -> systemEngines.firstOrNull {
-            it.sourceId == engineId || it.id == engineId
-        }?.displayName ?: engineId
         ReadAloudVoice.ENGINE_CLOUD -> engines.firstOrNull { it.id == engineId }?.name ?: engineId
-        ReadAloudVoice.ENGINE_HTTP -> httpEngines.firstOrNull {
-            it.sourceId == engineId
-        }?.displayName ?: engineId
         else -> engineId
     }
 
     private fun defaultFormat(engineType: String, engineId: String): String =
-        if (engineType == ReadAloudVoice.ENGINE_CLOUD) {
-            engines.firstOrNull { it.id == engineId }
-                ?.provider?.profile?.audioFormats?.firstOrNull().orEmpty().ifBlank { "mp3" }
-        } else {
-            ""
-        }
+        engines.firstOrNull { it.id == engineId }
+            ?.provider?.profile?.audioFormats?.firstOrNull().orEmpty().ifBlank { "mp3" }
 
     private fun formatOptions(
         engineType: String,
         engineId: String,
     ): kotlinx.collections.immutable.ImmutableList<String> =
-        if (engineType == ReadAloudVoice.ENGINE_CLOUD) {
-            engines.firstOrNull { it.id == engineId }
-                ?.provider?.profile?.audioFormats.orEmpty().toImmutableList()
-        } else {
-            persistentListOf()
-        }
-
-    private fun systemEngineItems() = buildList {
-        add(
-            TtsManagedEngineItemUi(
-                engineType = ReadAloudVoice.ENGINE_SYSTEM,
-                engineId = "",
-                title = application.getString(R.string.system_tts),
-                selected = isDefaultEngine(ReadAloudVoice.ENGINE_SYSTEM, ""),
-            )
-        )
-        addAll(systemEngines.map { engine ->
-            TtsManagedEngineItemUi(
-                engineType = ReadAloudVoice.ENGINE_SYSTEM,
-                engineId = engine.sourceId,
-                title = engine.displayName,
-                summary = engine.providerName,
-                selected = isDefaultEngine(ReadAloudVoice.ENGINE_SYSTEM, engine.sourceId),
-            )
-        })
-    }.toImmutableList()
+        engines.firstOrNull { it.id == engineId }
+            ?.provider?.profile?.audioFormats.orEmpty().toImmutableList()
 
     private fun isDefaultEngine(engineType: String, engineId: String): Boolean {
         val value = bookEngineValue ?: readAloudSettingsGateway.currentSettings.ttsEngine
         return when (engineType) {
-            ReadAloudVoice.ENGINE_HTTP -> value == engineId
-            ReadAloudVoice.ENGINE_CLOUD -> GSON.fromJsonObject<ReadAloudEngineSelection>(value)
-                .getOrNull()?.let { it.engineType == engineType && it.engineId == engineId } == true
-
-            ReadAloudVoice.ENGINE_SYSTEM -> if (engineId.isBlank()) {
-                value.isNullOrBlank()
-            } else {
-                GSON.fromJsonObject<SelectItem<String>>(value).getOrNull()?.value == engineId
-            }
-
+            ReadAloudVoice.ENGINE_CLOUD -> selectionMatches(value, engineType, engineId)
             else -> false
         }
     }
+
+    private fun selectionMatches(value: String?, engineType: String, engineId: String): Boolean =
+        GSON.fromJsonObject<ReadAloudEngineSelection>(value)
+            .getOrNull()?.let { it.engineType == engineType && it.engineId == engineId } == true
 
     private fun refreshEngineSelection() {
         _uiState.update { state ->
@@ -1095,58 +837,31 @@ class CloudTtsViewModel(
                         isDefaultEngine(ReadAloudVoice.ENGINE_CLOUD, engine.id),
                     )
                 }.toImmutableList(),
-                systemEngines = systemEngineItems(),
-                httpEngines = httpEngines.map { engine ->
-                    TtsManagedEngineItemUi(
-                        engineType = ReadAloudVoice.ENGINE_HTTP,
-                        engineId = engine.sourceId,
-                        title = engine.displayName,
-                        summary = engine.providerName,
-                        selected = isDefaultEngine(ReadAloudVoice.ENGINE_HTTP, engine.sourceId),
-                        loginUrl = engine.loginUrl,
-                    )
-                }.toImmutableList(),
             )
         }
     }
 
     private fun setDefaultEngine(engineType: String, engineId: String) = viewModelScope.launch {
-        val (value, title) = when (engineType) {
-            ReadAloudVoice.ENGINE_SYSTEM -> if (engineId.isBlank()) {
-                null to application.getString(R.string.system_tts)
-            } else {
-                val name =
-                    systemEngines.firstOrNull { it.sourceId == engineId }?.displayName ?: engineId
-                GSON.toJson(SelectItem(name, engineId)) to name
-            }
-
-            ReadAloudVoice.ENGINE_HTTP -> engineId to
-                    (httpEngines.firstOrNull { it.sourceId == engineId }?.displayName ?: engineId)
-
-            ReadAloudVoice.ENGINE_CLOUD -> {
-                val voice = voices.firstOrNull {
-                    it.engineType == engineType && it.engineId == engineId && it.enabled && it.available
-                }
-                    ?: return@launch toast(application.getString(R.string.cloud_tts_default_requires_voice))
-                val name = engines.firstOrNull { it.id == engineId }?.name ?: engineId
-                GSON.toJson(
-                    ReadAloudEngineSelection(
-                        engineType = engineType,
-                        engineId = engineId,
-                        speakerId = voice.speakerId,
-                        displayName = name,
-                    )
-                ) to name
-            }
-
-            else -> return@launch
+        if (engineType != ReadAloudVoice.ENGINE_CLOUD) return@launch
+        val voice = voices.firstOrNull {
+            it.engineType == engineType && it.engineId == engineId && it.enabled && it.available
         }
+            ?: return@launch toast(application.getString(R.string.cloud_tts_default_requires_voice))
+        val name = engines.firstOrNull { it.id == engineId }?.name ?: engineId
+        val value = GSON.toJson(
+            ReadAloudEngineSelection(
+                engineType = engineType,
+                engineId = engineId,
+                speakerId = voice.speakerId,
+                displayName = name,
+            )
+        )
         if (bookUrl != null) {
             _uiState.update {
                 it.copy(
                     activeDialog = CloudTtsDialog.DefaultEngineScope(
                         value,
-                        title
+                        name
                     )
                 )
             }
@@ -1169,26 +884,23 @@ class CloudTtsViewModel(
         applyDefaultEngine(dialog.value, forBook)
     }
 
+    private suspend fun updateStoredBookEngine(url: String, value: String?) {
+        withContext(Dispatchers.IO) {
+            appDb.bookDao.getBook(url)?.let { book ->
+                book.setTtsEngine(value)
+                appDb.bookDao.update(book)
+            }
+        }
+    }
+
     private suspend fun applyDefaultEngine(value: String?, forBook: Boolean) {
         if (forBook && bookUrl != null) {
             ReadBook.book?.takeIf { it.bookUrl == bookUrl }?.setTtsEngine(value)
-            withContext(Dispatchers.IO) {
-                appDb.bookDao.getBook(bookUrl!!)?.let { book ->
-                    book.setTtsEngine(value)
-                    appDb.bookDao.update(book)
-                }
-            }
+            updateStoredBookEngine(bookUrl!!, value)
             bookEngineValue = value
         } else {
             ReadBook.book?.takeIf { it.bookUrl == bookUrl }?.setTtsEngine(null)
-            bookUrl?.let { url ->
-                withContext(Dispatchers.IO) {
-                    appDb.bookDao.getBook(url)?.let { book ->
-                        book.setTtsEngine(null)
-                        appDb.bookDao.update(book)
-                    }
-                }
-            }
+            bookUrl?.let { url -> updateStoredBookEngine(url, null) }
             readAloudSettingsGateway.update { it.copy(ttsEngine = value) }
             bookEngineValue = null
         }
@@ -1198,194 +910,36 @@ class CloudTtsViewModel(
         toast(application.getString(R.string.read_aloud_default_engine_updated))
     }
 
-    private fun editHttpTts(engineId: String?) = viewModelScope.launch {
-        val value = withContext(Dispatchers.IO) {
-            engineId?.toLongOrNull()?.let { httpTtsRepository.findById(it) } ?: HttpTTS()
-        }
-        _uiState.update { it.copy(httpTtsEditor = value) }
-    }
-
-    private fun saveHttpTts(value: HttpTTS) = viewModelScope.launch {
-        httpTtsRepository.insert(value)
-        _uiState.update { it.copy(httpTtsEditor = null) }
-        toast(application.getString(R.string.success))
-    }
-
-    private fun deleteHttpTts(engineId: String) = viewModelScope.launch {
-        val id = engineId.toLongOrNull() ?: return@launch
-        httpTtsRepository.deleteById(id)
-        if (isDefaultEngine(ReadAloudVoice.ENGINE_HTTP, engineId)) {
-            readAloudSettingsGateway.update { it.copy(ttsEngine = null) }
-            ReadAloud.upReadAloudClass()
-        }
-    }
-
-    private fun importHttpTtsFile(uri: Uri) = viewModelScope.launch {
-        val text = withContext(Dispatchers.IO) {
-            application.contentResolver.openInputStream(uri)?.bufferedReader()
-                ?.use { it.readText() }
-        }
-        if (!text.isNullOrBlank()) importHttpTtsSource(text)
-    }
-
-    private fun importHttpTtsSource(text: String) = viewModelScope.launch {
-        _uiState.update { it.copy(httpTtsImportState = BaseImportUiState.Loading) }
-        runCatching {
-            val source = text.trim()
-            val entries = withContext(Dispatchers.IO) { parseHttpTtsSource(source) }
-            httpTtsImportCatalogs = entries.associate { it.source.id to it.catalog }
-            val list = entries.map { it.source }
-            val items = withContext(Dispatchers.IO) {
-                list.map { value ->
-                    val old = httpTtsRepository.findById(value.id)
-                    val status = when {
-                        old == null -> ImportStatus.New
-                        value.lastUpdateTime > old.lastUpdateTime -> ImportStatus.Update
-                        else -> ImportStatus.Existing
-                    }
-                    ImportItemWrapper(
-                        data = value,
-                        oldData = old,
-                        isSelected = status != ImportStatus.Existing,
-                        status = status,
-                    )
-                }
-            }
-            if (items.isEmpty()) throw NoStackTraceException(application.getString(R.string.wrong_format))
-            BaseImportUiState.Success(source, items)
-        }.onSuccess { result -> _uiState.update { it.copy(httpTtsImportState = result) } }
-            .onFailure { error ->
-                _uiState.update {
-                    it.copy(
-                        httpTtsImportState = BaseImportUiState.Error(
-                            error.localizedMessage ?: application.getString(R.string.wrong_format)
-                        )
-                    )
-                }
-            }
-    }
-
-    /** 解析出来的源 + 它自带的目录。目录只在导入这一次流程里用，不写回源行。 */
-    private data class HttpTtsImportEntry(
-        val source: HttpTTS,
-        val catalog: HttpTtsCatalogDraft,
-    )
-
-    private suspend fun parseHttpTtsSource(text: String): List<HttpTtsImportEntry> = when {
-        text.isHttpTtsImportUri() -> Uri.parse(text).getQueryParameter("src")
-            ?.let { parseHttpTtsSource(it) }
-            ?: throw NoStackTraceException(application.getString(R.string.wrong_format))
-
-        text.isJsonObject() -> listOf(
-            HttpTtsImportEntry(
-                source = HttpTTS.fromJson(text).getOrThrow(),
-                catalog = HttpTtsCatalogParser.parse(text),
-            )
-        )
-
-        text.isJsonArray() -> {
-            val sources = HttpTTS.fromJsonArray(text).getOrThrow()
-            val drafts = HttpTtsCatalogParser.parseList(text)
-            sources.mapIndexed { index, source ->
-                HttpTtsImportEntry(
-                    source = source,
-                    catalog = drafts.getOrElse(index) { HttpTtsCatalogDraft() },
-                )
-            }
-        }
-
-        text.isDataUrl() -> {
-            val data = AppPattern.dataUriRegex.find(text)?.groupValues?.getOrNull(1)
-                ?: throw NoStackTraceException(application.getString(R.string.wrong_format))
-            parseHttpTtsSource(Base64.decode(data, Base64.DEFAULT).toString(Charsets.UTF_8))
-        }
-
-        text.isAbsUrl() -> parseHttpTtsSource(okHttpClient.newCallResponseBody {
-            if (text.endsWith("#requestWithoutUA")) {
-                url(text.substringBeforeLast("#requestWithoutUA")); header(AppConst.UA_NAME, "null")
-            } else url(text)
-        }.decompressed().text())
-
-        else -> throw NoStackTraceException(application.getString(R.string.wrong_format))
-    }
-
-    private fun toggleHttpTtsImportSelection(index: Int) {
-        val state =
-            _uiState.value.httpTtsImportState as? BaseImportUiState.Success<HttpTTS> ?: return
-        if (index !in state.items.indices) return
-        val items = state.items.toMutableList()
-        items[index] = items[index].copy(isSelected = !items[index].isSelected)
-        _uiState.update { it.copy(httpTtsImportState = state.copy(items = items)) }
-    }
-
-    private fun toggleHttpTtsImportAll(selected: Boolean) {
-        val state =
-            _uiState.value.httpTtsImportState as? BaseImportUiState.Success<HttpTTS> ?: return
-        _uiState.update {
-            it.copy(
-                httpTtsImportState = state.copy(
-                items = state.items.map { item -> item.copy(isSelected = selected) }
-            ))
-        }
-    }
-
-    private fun updateHttpTtsImportItem(index: Int, value: HttpTTS) {
-        val state =
-            _uiState.value.httpTtsImportState as? BaseImportUiState.Success<HttpTTS> ?: return
-        if (index !in state.items.indices) return
-        val items = state.items.toMutableList()
-        items[index] = items[index].copy(data = value)
-        _uiState.update {
-            it.copy(
-                httpTtsImportState = state.copy(
-                    items = items,
-                    version = state.version + 1
-                )
-            )
-        }
-    }
-
-    private fun saveImportedHttpTts() = viewModelScope.launch {
-        val state = _uiState.value.httpTtsImportState as? BaseImportUiState.Success<HttpTTS>
-            ?: return@launch
-        val selected = state.items.filter { it.isSelected }.map { it.data }
-        if (selected.isEmpty()) return@launch
-        httpTtsRepository.importWithCatalogs(selected.map { source ->
-            source to (httpTtsImportCatalogs[source.id] ?: HttpTtsCatalogDraft())
-        })
-        _uiState.update { it.copy(httpTtsImportState = BaseImportUiState.Idle) }
-        toast(application.getString(R.string.success))
-    }
-
-    private fun exportHttpTtsFile(uri: Uri) = viewModelScope.launch {
-        withContext(Dispatchers.IO) {
-            val json = httpTtsRepository.exportJson()
-            application.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
-        }
-        toast(application.getString(R.string.export_success))
-    }
-
-    private fun exportHttpTtsUrl() = viewModelScope.launch {
-        val url = withContext(Dispatchers.IO) {
-            uploadRepository.upload(
-                "httpTTS.json",
-                httpTtsRepository.exportJson(),
-                "application/json"
-            )
-        }
-        _effects.tryEmit(CloudTtsEffect.CopyText(url, application.getString(R.string.copy_url)))
-    }
-
     private fun deleteEngine(id: String) = viewModelScope.launch {
-        voices.filter { it.engineId == id }.forEach { voiceGateway.deleteVoice(it) }
+        val engineType = ReadAloudVoice.ENGINE_CLOUD
+        // 全局默认与单书覆盖分别判断，避免删单书 B 时误清全局 A。
+        val clearsGlobal = selectionMatches(
+            readAloudSettingsGateway.currentSettings.ttsEngine,
+            engineType,
+            id,
+        )
+        val clearsBook = bookUrl != null &&
+            selectionMatches(bookEngineValue, engineType, id)
+        // 显式删除引擎是唯一允许物理清理音色的路径：引擎仓库在单个 Room 事务内
+        // 依次删除绑定、音色与引擎本身，避免出现引擎已删而音色残留的中间态。
         engines.firstOrNull { it.id == id }?.let { engine ->
             if (engine.provider == CloudTtsProviderType.FishAudio) {
                 FishAudioConnectionStatusHolder.clear()
             }
             engineGateway.delete(engine)
         }
-        if (isDefaultEngine(ReadAloudVoice.ENGINE_CLOUD, id)) {
+        if (clearsGlobal) {
             readAloudSettingsGateway.update { it.copy(ttsEngine = null) }
+        }
+        if (clearsBook) {
+            val url = bookUrl
+            if (url != null) {
+                ReadBook.book?.takeIf { it.bookUrl == url }?.setTtsEngine(null)
+                updateStoredBookEngine(url, null)
+                bookEngineValue = null
+            }
+        }
+        if (clearsGlobal || clearsBook) {
             ReadAloud.upReadAloudClass()
         }
     }
@@ -2107,18 +1661,9 @@ internal fun effectiveFishAudioGatewayKey(
     return if (key == existing.apiKey.trim()) "" else key
 }
 
-private fun String.isHttpTtsImportUri(): Boolean {
-    val uri = runCatching { Uri.parse(this) }.getOrNull() ?: return false
-    return uri.scheme in setOf("legado", "yuedu") &&
-            uri.host == "import" && uri.path.equals("/httpTTS", ignoreCase = true)
-}
-
-private const val DEFAULT_ENGINE_VOICE_ID = "__engine_default__"
-
 /** 用户音色可删除，外部目录音色可排除；其他自动目录由同步维护。 */
 internal fun isRemovable(voice: ReadAloudVoice): Boolean =
-    voice.managedBy == ReadAloudVoice.MANAGED_BY_USER ||
-        voice.managedBy == ReadAloudVoice.MANAGED_BY_HTTP_SOURCE_CATALOG
+    voice.managedBy == ReadAloudVoice.MANAGED_BY_USER
 
 internal fun toggleAllRemovableVoices(voices: List<ReadAloudVoice>, selected: Set<String>): Set<String> {
     val candidates = voices.filter(::isRemovable).mapTo(mutableSetOf()) { it.id }

@@ -59,7 +59,6 @@ import io.legado.app.feature.reader.legacy.failureReasonFor
 import io.legado.app.feature.reader.legacy.paginateLegacyReaderChapterSafely
 import io.legado.app.feature.reader.platform.ReaderAndroidPaginationStyle
 import io.legado.app.feature.reader.platform.ReaderPerfTrace
-import io.legado.app.help.TTS
 import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReadStyleResolver
@@ -389,7 +388,6 @@ class ReadBookController(
     var onToggleAutoPage: (() -> Unit)? = null
     var onStopAutoPage: (() -> Unit)? = null
 
-    private var tts: TTS? = null
     private val timeBatteryReceiver = TimeBatteryReceiver()
     private var timeBatteryReceiverRegistered = false
     private val networkChangedListener by lazy { NetworkChangedListener(activity) }
@@ -537,13 +535,6 @@ class ReadBookController(
 
     val isAutoPage: Boolean get() = viewModel.uiState.value.isAutoPage
 
-    private fun speak(text: String) {
-        if (tts == null) {
-            tts = TTS()
-        }
-        tts?.speak(text)
-    }
-
     fun clearTts() {
         ReadBook.unregisterRender(this)
         readerChapterPaginationJobs.values.forEach { it.job.cancel() }
@@ -551,8 +542,6 @@ class ReadBookController(
         readerImageLoads.values.forEach { it.cancel() }
         readerImageLoads.clear()
         readerImageCache.evictAll()
-        tts?.clearTts()
-        tts = null
         dismissTextActionMenu()
         popupAction.dismiss()
         networkChangedListener.unRegister()
@@ -640,7 +629,10 @@ class ReadBookController(
         composeSelectedText = resolvedText
         val requestVersion = ++textMenuRequestVersion
         activity.lifecycleScope.launch {
-            val items = getActionMenuItems().forSelection(selection.includesTitle)
+            val items = getActionMenuItems().forSelection(
+                includesTitle = selection.includesTitle,
+                bodyStart = selection.bodyStart,
+            )
             if (textMenuRequestVersion != requestVersion) return@launch
             _textMenuState.value = TextMenuState(
                 selectedText = resolvedText,
@@ -2275,7 +2267,10 @@ class ReadBookController(
             items.add(ActionMenuItem(R.id.menu_copy, activity.getString(android.R.string.copy)))
             items.add(ActionMenuItem(R.id.menu_share_str, activity.getString(R.string.share)))
             items.add(ActionMenuItem(R.id.menu_browser, activity.getString(R.string.browser)))
-            items.add(ActionMenuItem(R.id.menu_aloud, activity.getString(R.string.read_aloud)))
+            // 选中文字朗读仅在「从选中位置开始朗读」模式下有动作；默认模式下不显示死入口。
+            if (aloudSettingsGateway.currentSettings.contentSelectSpeakMode == 1) {
+                items.add(ActionMenuItem(R.id.menu_aloud, activity.getString(R.string.read_aloud)))
+            }
             items.add(ActionMenuItem(R.id.menu_bookmark, activity.getString(R.string.bookmark)))
             items.add(ActionMenuItem(R.id.menu_mark, activity.getString(R.string.menu_mark)))
             items.add(ActionMenuItem(R.id.menu_dict, activity.getString(R.string.dict)))
@@ -2355,12 +2350,19 @@ class ReadBookController(
         }
     }
 
-    private fun List<ActionMenuItem>.forSelection(includesTitle: Boolean): List<ActionMenuItem> =
-        if (includesTitle) {
-            filterNot { it.id in setOf(R.id.menu_mark, R.id.menu_ai_clean, R.id.menu_ai_rewrite) }
-        } else {
-            this
+    private fun List<ActionMenuItem>.forSelection(
+        includesTitle: Boolean,
+        bodyStart: Int?,
+    ): List<ActionMenuItem> {
+        val hidden = buildSet {
+            if (includesTitle) {
+                addAll(listOf(R.id.menu_mark, R.id.menu_ai_clean, R.id.menu_ai_rewrite))
+            }
+            // 纯标题选区没有正文起点（bodyStart == null），与 ViewModel 可执行条件一致地隐藏。
+            if (bodyStart == null) add(R.id.menu_aloud)
         }
+        return filterNot { it.id in hidden }
+    }
 
     fun refreshActionMenuItems() {
         activity.lifecycleScope.launch {
@@ -2370,7 +2372,10 @@ class ReadBookController(
             val menuItems = getActionMenuItems()
             _textMenuState.value?.let { currentState ->
                 _textMenuState.value = currentState.copy(
-                    items = menuItems.forSelection(composeSelection?.includesTitle == true)
+                    items = menuItems.forSelection(
+                        includesTitle = composeSelection?.includesTitle == true,
+                        bodyStart = composeSelection?.bodyStart,
+                    )
                 )
             }
         }
@@ -2659,7 +2664,6 @@ class ReadBookController(
                 ReadBook.readAloud(chapterPosition = effect.chapterPosition)
             }
 
-            is ReadBookEffect.TextActionSpeak -> speak(effect.text)
             is ReadBookEffect.NavigateToSearchResult -> {
                 pendingSearchNavigation = effect
                 val result = effect.result
@@ -2746,7 +2750,6 @@ class ReadBookController(
             is ReadBookEffect.OpenReadStyleConfigsExport,
             is ReadBookEffect.OpenMenuCustomIconPicker,
             is ReadBookEffect.OpenTitleBarCustomIconPicker,
-            is ReadBookEffect.OpenSystemTtsSettings,
             is ReadBookEffect.OpenTtsEnginesAndVoices,
             ReadBookEffect.OpenTtsCache,
             is ReadBookEffect.OpenBookVoiceCasting,

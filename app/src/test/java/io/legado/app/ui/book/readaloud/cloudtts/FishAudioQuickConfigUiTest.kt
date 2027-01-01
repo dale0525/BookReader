@@ -391,7 +391,7 @@ class FishAudioQuickConfigUiTest {
         assertTrue(editor.copy(apiKey = "sk-new").fishAudioGatewayKeyAllowed(existing))
         // 非 Fish 引擎编辑器不受影响。
         assertTrue(
-            editor.copy(provider = CloudTtsProviderType.Mimo.storageValue)
+            editor.copy(provider = "legacy_provider")
                 .fishAudioGatewayKeyAllowed(existing)
         )
     }

@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="t4_precache_system_tts_running">正在用系统直读朗读，请先停止朗读再预缓存音频</string>
     <string name="t4_precache_downloading_pending_play">音频下载中，完成后将自动开始朗读</string>
     <string name="t4_precache_start_label">启动听书预缓存</string>
     <string name="t4_precache_cancel_label">取消听书预缓存</string>

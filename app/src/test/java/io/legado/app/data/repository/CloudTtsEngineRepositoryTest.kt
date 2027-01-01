@@ -1,6 +1,8 @@
 package io.legado.app.data.repository
 
 import android.app.Application
+import io.legado.app.data.entities.BookVoiceBindingEntity
+import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.data.entities.ReadAloudVoiceEntity
 import io.legado.app.data.security.CloudTtsCredentialCipher
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
@@ -10,6 +12,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -118,9 +122,51 @@ class CloudTtsEngineRepositoryTest {
     }
 
     @Test
+    fun `delete cascades atomically and rolls back engine voice binding on failure`() = runBlocking {
+        val repo = repository()
+        repo.upsert(engine())
+        insertCloudVoice("fish-1")
+        db.readAloudVoiceDao.upsertBinding(
+            BookVoiceBindingEntity(
+                bookUrl = "https://prune.test/book",
+                subjectType = "narrator",
+                subjectId = "narrator",
+                voiceId = "voice-fish-1",
+            ),
+        )
+        // 让事务最后一步（删引擎）失败，验证前面已执行的绑定/音色删除一起回滚。
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_cloud_engine_delete BEFORE DELETE ON cloud_tts_engines " +
+                "BEGIN SELECT RAISE(ABORT, 'engine delete failed'); END",
+        )
+        val error = runCatching { repo.delete(engine()) }.exceptionOrNull()
+        assertNotNull("engine delete failure must propagate", error)
+
+        assertEquals("fish-1", repo.get("fish-1")?.id)
+        assertNotNull(db.readAloudVoiceDao.getVoice("voice-fish-1"))
+        assertEquals(
+            listOf("voice-fish-1"),
+            db.readAloudVoiceDao.getBindings("https://prune.test/book").map { it.voiceId },
+        )
+
+        // 去掉故障触发器后，同一原子方法一次清理绑定、音色与引擎。
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_cloud_engine_delete")
+        repo.delete(engine())
+        assertNull(repo.get("fish-1"))
+        assertNull(db.readAloudVoiceDao.getVoice("voice-fish-1"))
+        assertTrue(db.readAloudVoiceDao.getBindings("https://prune.test/book").isEmpty())
+    }
+
+    @Test
     fun `first insert does not bump and other engines voices untouched`() = runBlocking {
         val repo = repository()
         insertCloudVoice("fish-1", revision = 5L)
+        db.cloudTtsEngineDao.upsert(
+            CloudTtsEngineEntity(
+                id = "other", name = "Other Fish", provider = "fish_audio",
+                createdAt = 1L, updatedAt = 1L,
+            ),
+        )
         insertCloudVoice("other", revision = 7L)
 
         // 首次创建引擎没有旧配置可比，不应误 bump。

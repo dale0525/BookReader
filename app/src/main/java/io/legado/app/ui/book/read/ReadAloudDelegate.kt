@@ -1,11 +1,8 @@
 package io.legado.app.ui.book.read
 
 import android.content.Context
-import android.speech.tts.TextToSpeech
 import io.legado.app.R
 import io.legado.app.constant.EventBus
-import io.legado.app.data.entities.HttpTTS
-import io.legado.app.data.repository.HttpTtsRepository
 import io.legado.app.data.repository.ReadAloudSettingsRepository
 import io.legado.app.data.repository.ReadSettingsRepository
 import io.legado.app.domain.gateway.AiProfileGateway
@@ -17,10 +14,8 @@ import io.legado.app.domain.model.readaloud.ReadAloudProgress
 import io.legado.app.domain.model.readaloud.ReadAloudSessionStatus
 import io.legado.app.domain.model.readaloud.ReadAloudSplitSymbol
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
-import io.legado.app.domain.model.readaloud.VoiceCatalogEntry
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
-import io.legado.app.domain.usecase.SyncReadAloudVoicesUseCase
 import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadAloudSessionStore
@@ -70,9 +65,7 @@ class ReadAloudDelegate(
     private val readSettingsRepository: ReadSettingsRepository,
     private val readAloudSettingsRepository: ReadAloudSettingsRepository,
     private val readAloudSessionStore: ReadAloudSessionStore,
-    private val httpTtsRepository: HttpTtsRepository,
     private val aiProfileGateway: AiProfileGateway,
-    private val syncReadAloudVoicesUseCase: SyncReadAloudVoicesUseCase,
 ) {
 
     val readerSessions = combine(
@@ -87,9 +80,6 @@ class ReadAloudDelegate(
 
         /** 朗读预下载章节数住在 ReadPreferences，不在 ReadBookUiState。 */
         val preDownloadNum: Int
-
-        /** 系统 TTS 引擎清单（VM 侧 lazy，构造代价高，只取一次）。 */
-        val systemTtsEngines: List<TextToSpeech.EngineInfo>
 
         fun updateState(transform: (ReadBookUiState) -> ReadBookUiState)
 
@@ -152,48 +142,6 @@ class ReadAloudDelegate(
                 }
             }
         }
-    }
-
-    /**
-     * 刷新声音目录。朗读引擎可能在 cloudtts 页被新增/删除，
-     * 打开朗读设置弹层和 VM 构造时各同步一次。
-     */
-    suspend fun syncConfiguredTtsVoices(
-        systemTtsLabel: String = context.getString(R.string.system_tts),
-        httpTtsList: List<HttpTTS> = httpTtsRepository.getAllSync(),
-    ) {
-        syncReadAloudVoicesUseCase(
-            entries = buildList {
-                add(
-                    VoiceCatalogEntry(
-                        engineType = ReadAloudVoice.ENGINE_SYSTEM,
-                        engineId = "",
-                        displayName = systemTtsLabel,
-                    )
-                )
-                host.systemTtsEngines.forEach { engine ->
-                    add(
-                        VoiceCatalogEntry(
-                            engineType = ReadAloudVoice.ENGINE_SYSTEM,
-                            engineId = engine.name,
-                            displayName = engine.label,
-                        )
-                    )
-                }
-                httpTtsList.forEach { httpTts ->
-                    add(
-                        VoiceCatalogEntry(
-                            engineType = ReadAloudVoice.ENGINE_HTTP,
-                            engineId = httpTts.id.toString(),
-                            displayName = httpTts.name,
-                            sourceRevision = httpTts.lastUpdateTime,
-                        )
-                    )
-                }
-            },
-            managedSources = setOf(ReadAloudVoice.MANAGED_BY_CONFIGURED_TTS),
-            removeMissingEngineTypes = setOf(ReadAloudVoice.ENGINE_HTTP),
-        )
     }
 
     // --- 播放控制 ---
@@ -280,7 +228,6 @@ class ReadAloudDelegate(
         host.updateState {
             it.copy(readAloudConfigTab = 0).withSheet(ReadBookSheet.ReadAloudConfig)
         }
-        scope.launch { syncConfiguredTtsVoices() }
     }
 
     /** 卡片里滑页/点 tab：tab 住在状态里，弹层被拆掉重建才不会退回常规。 */
@@ -324,10 +271,6 @@ class ReadAloudDelegate(
     /** 朗读设置里的整屏子页（角色声音池 / 背景音乐池 / 朗读胶囊外观）：只负责把意图发出去。 */
     fun openReadAloudSubPage(page: ReadAloudSubPage) {
         host.emitEffect(ReadBookEffect.OpenReadAloudSubPage(page))
-    }
-
-    fun openSystemTtsSettings() {
-        host.emitEffect(ReadBookEffect.OpenSystemTtsSettings)
     }
 
     fun clearTtsCache() {

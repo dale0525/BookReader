@@ -38,18 +38,18 @@ class ReadAloudVoiceRepository(
     }
 
     override suspend fun upsertVoice(voice: ReadAloudVoice) = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            // 目录可能在删除引擎之前已生成草稿；删除之后的迟到同步不能重建孤儿。
-            if (voice.engineType == ReadAloudVoice.ENGINE_HTTP &&
-                voice.engineId.toLongOrNull()?.let(database.httpTTSDao::get) == null) {
-                return@withTransaction
-            }
-            dao.upsertVoice(voice.toEntity())
-        }
+        dao.upsertVoice(voice.toEntity())
     }
 
     override suspend fun deleteVoice(voice: ReadAloudVoice) = withContext(Dispatchers.IO) {
         dao.deleteVoice(voice.toEntity())
+    }
+
+    override suspend fun deleteCloudEngineVoices(engineId: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            dao.deleteBindingsByEngine(engineId)
+            dao.deleteVoicesByEngine(engineId)
+        }
     }
 
     override fun observeBindings(bookUrl: String): Flow<List<BookVoiceBinding>> =

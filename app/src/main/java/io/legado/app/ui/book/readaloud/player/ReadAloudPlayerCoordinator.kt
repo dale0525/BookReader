@@ -6,7 +6,6 @@ import com.jeremyliao.liveeventbus.LiveEventBus
 import io.legado.app.R
 import io.legado.app.constant.EventBus
 import io.legado.app.data.repository.BookRepository
-import io.legado.app.data.repository.HttpTtsRepository
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
@@ -20,13 +19,10 @@ import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudSessionStatus
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
-import io.legado.app.domain.model.readaloud.VoiceCatalogEntry
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
-import io.legado.app.domain.usecase.SyncReadAloudVoicesUseCase
 import io.legado.app.feature.reader.core.readaloud.ReaderReadAloudChapter
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
-import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadAloudSessionStore
 import io.legado.app.model.ReadBook
@@ -79,8 +75,6 @@ class ReadAloudPlayerCoordinator(
     private val readAloudSettingsGateway: ReadAloudSettingsGateway,
     private val bookRepository: BookRepository,
     private val voiceGateway: ReadAloudVoiceGateway,
-    private val httpTtsRepository: HttpTtsRepository,
-    private val syncReadAloudVoicesUseCase: SyncReadAloudVoicesUseCase,
     private val cloudTtsEngineGateway: CloudTtsEngineGateway,
 ) {
     private val refreshRequests = MutableSharedFlow<Unit>(replay = 1)
@@ -103,40 +97,6 @@ class ReadAloudPlayerCoordinator(
         ReadAloud.bookSession.state.map { })
         .map { snapshotBook() }
         .distinctUntilChanged()
-
-    init {
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            runCatching {
-                val existing = voiceGateway.getVoices()
-                if (existing.isEmpty()) {
-                    val httpSources = httpTtsRepository.getAll()
-                    val entries = buildList {
-                        add(
-                            VoiceCatalogEntry(
-                                engineType = ReadAloudVoice.ENGINE_SYSTEM,
-                                engineId = "",
-                                displayName = application.getString(R.string.system_tts),
-                            )
-                        )
-                        httpSources.forEach { http ->
-                            add(
-                                VoiceCatalogEntry(
-                                    engineType = ReadAloudVoice.ENGINE_HTTP,
-                                    engineId = http.id.toString(),
-                                    displayName = http.name,
-                                    sourceRevision = http.lastUpdateTime,
-                                )
-                            )
-                        }
-                    }
-                    syncReadAloudVoicesUseCase(
-                        entries = entries,
-                        managedSources = setOf(ReadAloudVoice.MANAGED_BY_CONFIGURED_TTS),
-                    )
-                }
-            }
-        }
-    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val bookWithChapters = bookState.flatMapLatest { book ->
@@ -443,23 +403,15 @@ class ReadAloudPlayerCoordinator(
 
     suspend fun selectVoice(voiceId: String) {
         val voice = voiceGateway.getVoice(voiceId) ?: return
-        val engineValue = when (voice.engineType) {
-            ReadAloudVoice.ENGINE_HTTP -> voice.engineId
-            ReadAloudVoice.ENGINE_SYSTEM -> if (voice.engineId.isBlank()) null else {
-                GSON.toJson(SelectItem(voice.displayName, voice.engineId))
-            }
-
-            ReadAloudVoice.ENGINE_CLOUD -> GSON.toJson(
-                ReadAloudEngineSelection(
-                    engineType = voice.engineType,
-                    engineId = voice.engineId,
-                    speakerId = voice.speakerId,
-                    displayName = voice.displayName,
-                )
+        if (voice.engineType != ReadAloudVoice.ENGINE_CLOUD) return
+        val engineValue = GSON.toJson(
+            ReadAloudEngineSelection(
+                engineType = voice.engineType,
+                engineId = voice.engineId,
+                speakerId = voice.speakerId,
+                displayName = voice.displayName,
             )
-
-            else -> return
-        }
+        )
 
         val bookUrl = (ReadAloud.bookSession.book ?: ReadBook.book)?.bookUrl.orEmpty()
         if (bookUrl.isNotBlank()) {
@@ -550,8 +502,6 @@ class ReadAloudPlayerCoordinator(
         )
 
     private fun engineTypeLabel(engineType: String): String = when (engineType) {
-        ReadAloudVoice.ENGINE_SYSTEM -> application.getString(R.string.system_tts)
-        ReadAloudVoice.ENGINE_HTTP -> "HTTP TTS"
         ReadAloudVoice.ENGINE_CLOUD -> "云端 TTS"
         else -> engineType
     }
@@ -657,8 +607,6 @@ internal fun formatReadAloudSpeedLabel(speed: Int): String {
  * 一条音色是否代表当前选择。
  *
  * - [narratorVoiceId] 非空时以人物绑定为准，这是唯一能精确到 speaker 的信息。
- * - HTTP TTS 的 `ttsEngine` 只保存引擎 id，无法区分引擎内的具体 speaker。没有绑定时
- *   只让引擎级条目命中，否则同引擎下的所有音色会一起显示为已选。
  * - 云端音色按 speaker 精确匹配；引擎级条目（speaker 为空）不再连带命中全部音色。
  */
 internal fun isReadAloudVoiceSelected(
@@ -667,20 +615,11 @@ internal fun isReadAloudVoiceSelected(
     currentEngine: String?,
 ): Boolean = when {
     narratorVoiceId != null -> narratorVoiceId == voice.id
-    voice.engineType == ReadAloudVoice.ENGINE_HTTP ->
-        voice.speakerId.isBlank() && currentEngine == voice.engineId
-
     voice.engineType == ReadAloudVoice.ENGINE_CLOUD ->
         GSON.fromJsonObject<ReadAloudEngineSelection>(currentEngine).getOrNull()?.let {
             it.engineType == voice.engineType && it.engineId == voice.engineId &&
                     it.speakerId == voice.speakerId
         } == true
-
-    voice.engineType == ReadAloudVoice.ENGINE_SYSTEM ->
-        if (voice.engineId.isBlank()) currentEngine == null
-        else GSON.fromJsonObject<SelectItem<String>>(currentEngine).getOrNull()?.value ==
-                voice.engineId
-
     else -> false
 }
 

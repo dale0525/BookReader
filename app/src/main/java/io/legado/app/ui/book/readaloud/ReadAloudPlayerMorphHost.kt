@@ -221,9 +221,6 @@ fun ReadAloudPlayerMorphHost(
                 currentOpenReadAloudSubPage(ReadAloudSubPage.CapsuleStyle)
             }
 
-            ReadAloudPlayerConfigHostAction.OpenSystemTtsSettings ->
-                IntentHelp.openTTSSetting()
-
             ReadAloudPlayerConfigHostAction.OpenPreDownloadNumPicker,
             ReadAloudPlayerConfigHostAction.OpenPreSynthesisConcurrencyPicker,
             ReadAloudPlayerConfigHostAction.OpenParagraphIntervalPicker,

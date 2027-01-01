@@ -14,7 +14,6 @@ internal enum class ReadAloudPlayerConfigHostAction {
     OpenVoicePool,
     OpenBgmPool,
     OpenCapsuleStyle,
-    OpenSystemTtsSettings,
     OpenPreDownloadNumPicker,
     OpenPreSynthesisConcurrencyPicker,
     OpenParagraphIntervalPicker,
@@ -54,9 +53,6 @@ internal fun ReadBookIntent.toReadAloudPlayerConfigHostAction():
             ReadAloudSubPage.BgmPool -> ReadAloudPlayerConfigHostAction.OpenBgmPool
             ReadAloudSubPage.CapsuleStyle -> ReadAloudPlayerConfigHostAction.OpenCapsuleStyle
         }
-
-        ReadBookIntent.OpenSystemTtsSettings ->
-            ReadAloudPlayerConfigHostAction.OpenSystemTtsSettings
 
         ReadBookIntent.OpenPreDownloadNumPicker ->
             ReadAloudPlayerConfigHostAction.OpenPreDownloadNumPicker

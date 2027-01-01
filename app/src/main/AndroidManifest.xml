@@ -443,9 +443,6 @@
             </intent-filter>
         </service>
         <service
-            android:name=".service.TTSReadAloudService"
-            android:foregroundServiceType="mediaPlayback" />
-        <service
             android:name=".service.HttpReadAloudService"
             android:foregroundServiceType="mediaPlayback" />
         <service
@@ -513,9 +510,6 @@
             <data
                 android:mimeType="*/*"
                 android:scheme="*" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />

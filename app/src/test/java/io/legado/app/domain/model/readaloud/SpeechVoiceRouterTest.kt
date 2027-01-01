@@ -3,6 +3,7 @@ package io.legado.app.domain.model.readaloud
 import android.app.Application
 import io.legado.app.data.entities.BookVoiceBindingEntity
 import io.legado.app.data.entities.CastCharacter
+import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.data.entities.ReadAloudVoiceEntity
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
@@ -436,6 +437,12 @@ class SpeechVoiceRouterTest {
             try {
                 val db = fixture.database
                 val bookUrl = "mirror-book"
+                db.cloudTtsEngineDao.upsert(
+                    CloudTtsEngineEntity(
+                        id = "e", name = "Fish Engine", provider = "fish_audio",
+                        createdAt = 1L, updatedAt = 1L,
+                    ),
+                )
                 db.readAloudVoiceDao.upsertVoice(
                     ReadAloudVoiceEntity(
                         id = "voice-disabled", engineType = "cloud_tts", engineId = "e",

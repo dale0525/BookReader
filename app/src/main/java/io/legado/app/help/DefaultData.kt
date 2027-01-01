@@ -4,7 +4,6 @@ import io.legado.app.constant.AppConst
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.DictRule
-import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.entities.KeyboardAssist
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.TxtTocRule
@@ -40,9 +39,6 @@ object DefaultData {
                 LocalConfig.shelfDefaultGroupsCreated = true
             }
             if (LocalConfig.versionCode < AppConst.appInfo.versionCode) {
-                if (LocalConfig.needUpHttpTTS) {
-                    importDefaultHttpTTS()
-                }
                 if (LocalConfig.needUpTxtTocRule) {
                     importDefaultTocRules()
                 }
@@ -59,7 +55,7 @@ object DefaultData {
         Coroutine.async {
             // 每项独立执行：单项失败不影响其余项；
             // 只有导入成功才提交标记，失败的项下次冷启动会重试。
-            migrate(LocalConfig.needUpHttpTTS, ::importDefaultHttpTTS, LocalConfig::markHttpTTSUpToDate)
+            migrate(LocalConfig.needUpHttpTTS, {}, LocalConfig::markHttpTTSUpToDate)
             migrate(
                 LocalConfig.needUpTxtTocRule,
                 ::importDefaultTocRules,
@@ -85,17 +81,6 @@ object DefaultData {
         runCatching(import)
             .onSuccess { mark() }
             .onFailure { it.printOnDebug() }
-    }
-
-    val httpTTS: List<HttpTTS> by lazy {
-        val json =
-            String(
-                appCtx.assets.open("defaultData/httpTTS.json")
-                    .readBytes()
-            )
-        HttpTTS.fromJsonArray(json).getOrElse {
-            emptyList()
-        }
     }
 
     val readConfigs: List<ReadBookConfig.Config> by lazy {
@@ -177,11 +162,6 @@ object DefaultData {
                 .readBytes()
         )
         GSON.fromJsonArray<KeyboardAssist>(json).getOrThrow()
-    }
-
-    fun importDefaultHttpTTS() {
-        appDb.httpTTSDao.deleteDefault()
-        appDb.httpTTSDao.insert(*httpTTS.toTypedArray())
     }
 
     fun importDefaultTocRules() {

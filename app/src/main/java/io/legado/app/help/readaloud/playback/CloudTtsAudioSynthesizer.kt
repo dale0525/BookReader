@@ -1,12 +1,12 @@
 package io.legado.app.help.readaloud.playback
 
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
+import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
-import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.utils.GSON
@@ -128,16 +128,8 @@ class CloudTtsAudioSynthesizer internal constructor(
         } else {
             mappedStyle ?: config.style
         }
-        val characterInstruction = if (config.characterPersonality != false) {
-            CharacterPerformanceInstructionBuilder.build(engine.provider, characterPerformance)
-        } else ""
-        val roleInstruction = if (config.thoughtPerformance != false) {
-            CloudTtsRoleInstructionMapper.map(engine.provider, roleType)
-        } else ""
         val instructions = listOfNotNull(
             config.instructions.takeIf(String::isNotBlank),
-            characterInstruction.takeIf(String::isNotBlank),
-            roleInstruction.takeIf(String::isNotBlank),
             emotionControl.instruction.takeIf(String::isNotBlank),
         ).joinToString(" ")
         val audio = registry.get(engine.provider).synthesizeAsync(
@@ -195,8 +187,7 @@ internal fun cloudTtsAudioCacheSourceKey(
         "proto:chat-completions-v1:provider:$engineProvider:model:$engineModel:base:$engineBaseUrl:" +
         "options:$engineOptionsDigest:" +
         "${CloudTtsEmotionMapper.VERSION}:$effectiveEmotion:emotionEnabled:$enableSpeechEmotion:" +
-        "${CharacterPerformanceInstructionBuilder.VERSION}:$characterId:$characterUpdatedAt:" +
-        "${CloudTtsRoleInstructionMapper.VERSION}:${roleType.storageValue}:" +
+        "role:${roleType.storageValue}:character:$characterId:$characterUpdatedAt:" +
         "traits:$traitsDigest"
 }
 

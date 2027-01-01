@@ -64,10 +64,6 @@ class CloudTtsCacheKeyTest {
 
     @Test
     fun `engine provider model base url and options feed key even when revision unchanged`() {
-        assertNotEquals(
-            key(),
-            key(engine = engine.copy(provider = CloudTtsProviderType.Mimo)),
-        )
         assertNotEquals(key(), key(engine = engine.copy(model = "fishaudio/s3-pro")))
         assertNotEquals(
             key(),

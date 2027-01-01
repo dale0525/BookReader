@@ -100,7 +100,6 @@ import org.koin.androidx.compose.koinViewModel
 // 顶栏「更多」菜单的稳定 ID：文案随朗读状态变化，ID 只由语义决定。
 private const val RssReadMenuGroup = "rss_read_menu"
 private const val RssReadMenuShare = "rss_read_menu_share"
-private const val RssReadMenuReadAloud = "rss_read_menu_read_aloud"
 private const val RssReadMenuLogin = "rss_read_menu_login"
 private const val RssReadMenuRedirectPolicy = "rss_read_menu_redirect_policy"
 private const val RssReadMenuRedirectPrefix = "rss_read_menu_redirect:"
@@ -167,7 +166,6 @@ fun RssReadRouteScreen(
 
     val content by viewModel.contentState.collectAsStateWithLifecycle()
     val analyzeUrl by viewModel.urlState.collectAsStateWithLifecycle()
-    val isSpeaking by viewModel.isSpeakingState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val fallbackUserAgent = settings.userAgent
 
@@ -405,20 +403,6 @@ fun RssReadRouteScreen(
                                         } ?: context.toastOnUi(R.string.null_url)
                                     }
 
-                                    id == RssReadMenuReadAloud -> {
-                                        if (isSpeaking) {
-                                            viewModel.stopReadAloud()
-                                        } else {
-                                            webView?.evaluateJavascript(
-                                                "document.documentElement.outerHTML"
-                                            ) {
-                                                val html = StringEscapeUtils.unescapeJson(it)
-                                                    .replace("^\"|\"$".toRegex(), "")
-                                                viewModel.readAloud(Jsoup.parse(html).text())
-                                            }
-                                        }
-                                    }
-
                                     id == RssReadMenuLogin -> context.startActivity(
                                         MainActivity.createSourceLoginIntent(
                                             context,
@@ -452,11 +436,6 @@ fun RssReadRouteScreen(
                             }
 
                             val shareLabel = stringResource(R.string.share)
-                            val readAloudLabel = if (isSpeaking) {
-                                stringResource(R.string.aloud_stop)
-                            } else {
-                                stringResource(R.string.read_aloud)
-                            }
                             val loginLabel = stringResource(R.string.login)
                             val redirectPolicyLabel = stringResource(R.string.redirect_policy)
                             val logLabel = stringResource(R.string.log)
@@ -478,17 +457,6 @@ fun RssReadRouteScreen(
                                                     id = RssReadMenuShare,
                                                     label = shareLabel,
                                                     icon = Icons.Default.Share,
-                                                )
-                                            )
-                                            add(
-                                                AppAction(
-                                                    id = RssReadMenuReadAloud,
-                                                    label = readAloudLabel,
-                                                    icon = if (isSpeaking) {
-                                                        Icons.Default.Stop
-                                                    } else {
-                                                        Icons.AutoMirrored.Filled.VolumeUp
-                                                    },
                                                 )
                                             )
                                             if (!viewModel.rssSource?.loginUrl.isNullOrBlank()) {

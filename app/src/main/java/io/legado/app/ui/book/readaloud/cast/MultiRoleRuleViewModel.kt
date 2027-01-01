@@ -8,7 +8,6 @@ import io.legado.app.help.readaloud.cast.CastGroupRow
 import io.legado.app.help.readaloud.cast.CastPoolRow
 import io.legado.app.help.readaloud.cast.VoicePoolStore
 import io.legado.app.help.readaloud.cast.VoicePoolTransfer
-import io.legado.app.help.readaloud.playback.SystemTtsVoiceCatalog
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
@@ -506,15 +505,10 @@ class MultiRoleRuleViewModel(
             }
             pendingImport = preview
             pendingImportSource = source
-            val engines = runCatching { SystemTtsVoiceCatalog(context).getEngines() }
-                .getOrDefault(emptyList())
-            val installed = engines.map { it.sourceId }
             _uiState.update {
                 it.copy(
-                    ttsServerEngine = guessEnginePackage(source, installed),
-                    ttsServerEngineChoices = engines.map { engine ->
-                        TtsEngineChoiceUi(engine.sourceId, engine.displayName)
-                    }.toImmutableList(),
+                    ttsServerEngine = guessEnginePackage(source, emptyList()),
+                    ttsServerEngineChoices = persistentListOf(),
                     ttsServerPreview = TtsServerPreviewUi(
                         // 源文件带两层时写成「分组/池」：确认页要提前看到落库后的层级
                         poolNames = preview.pools.map { pool ->

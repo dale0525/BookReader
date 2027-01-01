@@ -2968,3 +2968,6 @@ internal fun isRefinedPlaybackCommitFresh(
     sameQueue &&
     sameCursor &&
     sameQueuedBoundary
+
+
+internal const val SPEECH_WINDOW_DEPTH = 3

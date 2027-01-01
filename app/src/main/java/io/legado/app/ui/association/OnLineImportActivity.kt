@@ -38,9 +38,6 @@ class OnLineImportActivity : BaseComposeActivity(transparent = true, imageBg = f
                 "replaceRule" -> showDialogFragment(
                     ImportReplaceRuleDialog(it.second, true)
                 )
-                "httpTts" -> showDialogFragment(
-                    ImportHttpTtsDialog(it.second, true)
-                )
                 "theme" -> showDialogFragment(
                     ImportThemeDialog(it.second, true)
                 )
@@ -77,9 +74,6 @@ class OnLineImportActivity : BaseComposeActivity(transparent = true, imageBg = f
                 )
                 "/textTocRule" -> showDialogFragment(
                     ImportTxtTocRuleDialog(url, true)
-                )
-                "/httpTTS" -> showDialogFragment(
-                    ImportHttpTtsDialog(url, true)
                 )
                 "/dictRule" -> showDialogFragment(
                     ImportDictRuleDialog(url, true)

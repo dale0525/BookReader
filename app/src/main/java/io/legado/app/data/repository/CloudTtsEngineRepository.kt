@@ -23,14 +23,14 @@ class CloudTtsEngineRepository(
     override fun observeAll(): Flow<List<CloudTtsEngine>> =
         dao.observeAll()
             .onEach(::encryptLegacyCredentials)
-            .map { engines -> engines.map(::toDomain) }
+            .map { engines -> engines.mapNotNull(::toDomain) }
 
     /** 纯只读解密映射：绝不回写数据库，避免 UI 观察准备度时触发隐式写库。 */
     override fun observeAllReadOnly(): Flow<List<CloudTtsEngine>> =
-        dao.observeAll().map { engines -> engines.map(::toDomain) }
+        dao.observeAll().map { engines -> engines.mapNotNull(::toDomain) }
 
     override suspend fun getAll(): List<CloudTtsEngine> = withContext(Dispatchers.IO) {
-        dao.getAll().also { encryptLegacyCredentials(it) }.map(::toDomain)
+        dao.getAll().also { encryptLegacyCredentials(it) }.mapNotNull(::toDomain)
     }
 
     override suspend fun get(id: String): CloudTtsEngine? = withContext(Dispatchers.IO) {
@@ -58,7 +58,13 @@ class CloudTtsEngineRepository(
     }
 
     override suspend fun delete(engine: CloudTtsEngine) = withContext(Dispatchers.IO) {
-        dao.delete(engine.toEntity(credentialCipher))
+        // 引擎、名下云音色及单书绑定必须在同一个 Room 事务内原子删除：
+        // 先清绑定再清音色，最后删引擎，任一步失败全部回滚。
+        database.withTransaction {
+            database.readAloudVoiceDao.deleteBindingsByEngine(engine.id)
+            database.readAloudVoiceDao.deleteVoicesByEngine(engine.id)
+            dao.delete(engine.toEntity(credentialCipher))
+        }
     }
 
     private fun toDomain(entity: CloudTtsEngineEntity) = entity.toDomain(credentialCipher)
@@ -85,21 +91,24 @@ private fun CloudTtsEngineEntity.coreConfigChanged(other: CloudTtsEngineEntity):
         region != other.region ||
         appId != other.appId
 
-private fun CloudTtsEngineEntity.toDomain(cipher: CloudTtsCredentialCipher) = CloudTtsEngine(
-    id = id,
-    name = name,
-    provider = CloudTtsProviderType.fromStorage(provider),
-    baseUrl = baseUrl,
-    apiKey = cipher.decrypt(apiKey),
-    secretKey = cipher.decrypt(secretKey),
-    region = region,
-    appId = appId,
-    model = model,
-    optionsJson = optionsJson,
-    enabled = enabled,
-    createdAt = createdAt,
-    updatedAt = updatedAt,
-)
+private fun CloudTtsEngineEntity.toDomain(cipher: CloudTtsCredentialCipher): CloudTtsEngine? {
+    val providerType = CloudTtsProviderType.fromStorage(provider) ?: return null
+    return CloudTtsEngine(
+        id = id,
+        name = name,
+        provider = providerType,
+        baseUrl = baseUrl,
+        apiKey = cipher.decrypt(apiKey),
+        secretKey = cipher.decrypt(secretKey),
+        region = region,
+        appId = appId,
+        model = model,
+        optionsJson = optionsJson,
+        enabled = enabled,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+}
 
 private fun CloudTtsEngine.toEntity(cipher: CloudTtsCredentialCipher) = CloudTtsEngineEntity(
     id = id,

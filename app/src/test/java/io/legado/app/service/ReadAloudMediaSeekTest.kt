@@ -66,12 +66,6 @@ class ReadAloudMediaSeekTest {
     }
 
     @Test
-    fun ttsRangeStartsAtTheSeekOffsetWithinTheParagraph() {
-        assertEquals(240, currentRangePosition(200, 0, 40))
-        assertEquals(245, currentRangePosition(200, 5, 40))
-    }
-
-    @Test
     fun httpAudioTimeMapsOnlyToTheTextSynthesizedAfterSeek() {
         assertEquals(40, httpReadAloudParagraphOffset(100, 40, 0, 6_000))
         assertEquals(60, httpReadAloudParagraphOffset(100, 40, 2_000, 6_000))

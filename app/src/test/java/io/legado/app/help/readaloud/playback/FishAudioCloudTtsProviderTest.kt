@@ -461,7 +461,6 @@ class FishAudioCloudTtsProviderTest {
         assertEquals("[注：回忆]他笑了", fishSpeakableTextOrNull("[注：回忆]他笑了"))
         assertTrue(shouldSkipCloudSpeech(CloudTtsProviderType.FishAudio, "[sad] ……"))
         assertFalse(shouldSkipCloudSpeech(CloudTtsProviderType.FishAudio, "[注：回忆]他笑了"))
-        assertFalse(shouldSkipCloudSpeech(CloudTtsProviderType.Mimo, "……"))
 
         synthesizeSync(request(text = "[注：回忆]他笑了", style = "[whispering]"))
         var content = JsonParser.parseString(captured.poll()!!.body).asJsonObject.contentText()

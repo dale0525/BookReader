@@ -4,6 +4,7 @@ import android.app.Application
 import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.data.entities.BookVoiceBindingEntity
 import io.legado.app.data.entities.CastCharacter
+import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.data.entities.ReadAloudVoiceEntity
 import io.legado.app.data.entities.VoicePoolEntity
 import io.legado.app.data.entities.VoicePoolMember
@@ -296,6 +297,12 @@ class LegacyBindingMigrationTest {
         revision: Long = 0L,
         enabled: Boolean = true,
     ) {
+        db.cloudTtsEngineDao.upsert(
+            CloudTtsEngineEntity(
+                id = "engine", name = "Fish Engine", provider = "fish_audio",
+                createdAt = 1L, updatedAt = 1L,
+            ),
+        )
         db.readAloudVoiceDao.upsertVoice(
             ReadAloudVoiceEntity(
                 id = id,

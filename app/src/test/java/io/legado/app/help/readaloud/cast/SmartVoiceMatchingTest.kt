@@ -9,6 +9,7 @@ import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
 import io.legado.app.data.entities.BookCharacterProfile
+import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.data.entities.BookVoiceBindingEntity
 import io.legado.app.data.entities.CastCharacter
 import io.legado.app.data.entities.ReadAloudVoiceEntity
@@ -340,6 +341,12 @@ class SmartVoiceMatchingTest {
     }
 
     private suspend fun seedVoice(id: String, traitsJson: String) {
+        db.cloudTtsEngineDao.upsert(
+            CloudTtsEngineEntity(
+                id = "e", name = "Fish Engine", provider = "fish_audio",
+                createdAt = 1L, updatedAt = 1L,
+            ),
+        )
         db.readAloudVoiceDao.upsertVoice(
             ReadAloudVoiceEntity(
                 id = id, engineType = "cloud_tts", engineId = "e", speakerId = "s-$id",

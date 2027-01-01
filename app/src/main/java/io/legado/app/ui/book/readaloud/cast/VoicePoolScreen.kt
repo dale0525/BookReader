@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.ImportExport
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -321,10 +319,9 @@ private fun voicePoolActions(onIntent: (MultiRoleRuleIntent) -> Unit) = CastPool
 )
 
 /**
- * 导入/导出入口，布局沿用官方「备份」那个弹窗（一行两个卡片）。
+ * 声音池自有格式的导入/导出入口。
  *
- * 上面一行是别的软件的格式（TTS Server / multitts），下面一行是我们自己的
- * 导入与导出——把它们放同一个窗口里，用户不用先猜该去哪个菜单。
+ * 外部 TTS Server / multitts 依赖系统 TTS，已随 R1a 下线，这里只保留自有格式。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -342,16 +339,7 @@ private fun VoicePoolIoSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.cast_pool_io),
     ) {
-        OptionCard(
-            icon = Icons.Default.CloudDownload,
-            text = stringResource(R.string.cast_import_tts_server),
-            onClick = { send(MultiRoleRuleIntent.AskImportTtsServer) },
-        )
-        OptionCard(
-            icon = Icons.Default.PhoneAndroid,
-            text = stringResource(R.string.cast_import_multitts),
-            onClick = { send(MultiRoleRuleIntent.AskImportMultiTts) },
-        )
+        // 外部 TTS Server / MultiTTS 音色池依赖系统 TTS，已随 R1a 下线，不再提供会假成功的导入入口。
         OptionCard(
             icon = Icons.Default.FolderOpen,
             text = stringResource(R.string.cast_import_pools),

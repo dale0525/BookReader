@@ -5,29 +5,13 @@ import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
-import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.utils.GSON
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 音色选中判定。
- *
- * 回归背景：HTTP TTS 的 `ttsEngine` 只保存引擎 id，扁平音色列表用引擎 id 判定选中，
- * 导致同一引擎下的所有音色一起显示为已选。
- */
 class ReadAloudVoiceSelectionTest {
-
-    private fun httpVoice(speakerId: String, name: String = speakerId.ifBlank { "引擎默认" }) =
-        ReadAloudVoice(
-            id = "http-${speakerId.ifBlank { "default" }}",
-            engineType = ReadAloudVoice.ENGINE_HTTP,
-            engineId = "42",
-            speakerId = speakerId,
-            displayName = name,
-        )
 
     private fun cloudVoice(speakerId: String) = ReadAloudVoice(
         id = "cloud-${speakerId.ifBlank { "default" }}",
@@ -37,38 +21,33 @@ class ReadAloudVoiceSelectionTest {
         displayName = "云端音色$speakerId",
     )
 
-    private fun systemVoice(engineId: String) = ReadAloudVoice(
-        id = "system-${engineId.ifBlank { "default" }}",
-        engineType = ReadAloudVoice.ENGINE_SYSTEM,
-        engineId = engineId,
-        speakerId = "",
-        displayName = "系统音色",
-    )
-
     @Test
-    fun `http engine without binding highlights only the engine row`() {
-        val engineRow = httpVoice(speakerId = "", name = "源 A")
-        val speakerA = httpVoice(speakerId = "tone-1")
-        val speakerB = httpVoice(speakerId = "tone-2")
-
-        assertTrue(isReadAloudVoiceSelected(engineRow, null, "42"))
-        assertFalse(isReadAloudVoiceSelected(speakerA, null, "42"))
-        assertFalse(isReadAloudVoiceSelected(speakerB, null, "42"))
-    }
-
-    @Test
-    fun `http engine value does not match other engines`() {
-        assertFalse(isReadAloudVoiceSelected(httpVoice(speakerId = ""), null, "7"))
-        assertFalse(isReadAloudVoiceSelected(httpVoice(speakerId = ""), null, null))
+    fun `legacy http and system voices never highlight`() {
+        val httpVoice = ReadAloudVoice(
+            id = "http-default",
+            engineType = ReadAloudVoice.ENGINE_HTTP,
+            engineId = "42",
+            speakerId = "",
+            displayName = "旧源",
+        )
+        val systemVoice = ReadAloudVoice(
+            id = "system-default",
+            engineType = ReadAloudVoice.ENGINE_SYSTEM,
+            engineId = "",
+            speakerId = "",
+            displayName = "旧系统",
+        )
+        assertFalse(isReadAloudVoiceSelected(httpVoice, null, "42"))
+        assertFalse(isReadAloudVoiceSelected(systemVoice, null, null))
     }
 
     @Test
     fun `narrator binding wins over the engine value`() {
-        val engineRow = httpVoice(speakerId = "", name = "源 A")
-        val speaker = httpVoice(speakerId = "tone-1")
+        val engineRow = cloudVoice("")
+        val speaker = cloudVoice("speaker-a")
 
-        assertFalse(isReadAloudVoiceSelected(engineRow, speaker.id, "42"))
-        assertTrue(isReadAloudVoiceSelected(speaker, speaker.id, "42"))
+        assertFalse(isReadAloudVoiceSelected(engineRow, speaker.id, null))
+        assertTrue(isReadAloudVoiceSelected(speaker, speaker.id, null))
     }
 
     @Test
@@ -101,15 +80,6 @@ class ReadAloudVoiceSelectionTest {
         assertTrue(isReadAloudVoiceSelected(cloudVoice("speaker-a"), null, selection))
         assertFalse(isReadAloudVoiceSelected(cloudVoice("speaker-b"), null, selection))
         assertFalse(isReadAloudVoiceSelected(cloudVoice(""), null, selection))
-    }
-
-    @Test
-    fun `system default row only matches when no engine is configured`() {
-        assertTrue(isReadAloudVoiceSelected(systemVoice(""), null, null))
-
-        val selection = GSON.toJson(SelectItem("系统音色", "com.example.tts"))
-        assertTrue(isReadAloudVoiceSelected(systemVoice("com.example.tts"), null, selection))
-        assertFalse(isReadAloudVoiceSelected(systemVoice(""), null, selection))
     }
 
     @Test
@@ -149,28 +119,22 @@ class ReadAloudVoiceSelectionTest {
     }
 
     @Test
-    fun `active fish model ignores fish engines when another provider or non-cloud engine is active`() {
+    fun `active fish model ignores unknown or non-cloud engine selections`() {
         val fish = CloudTtsEngine(
             id = "fish-free",
             name = "免费 Fish",
             provider = CloudTtsProviderType.FishAudio,
             model = CloudTtsFishAudio.FREE_MODEL,
         )
-        val mimo = CloudTtsEngine(
-            id = "mimo-1",
-            name = "MiMo",
-            provider = CloudTtsProviderType.Mimo,
-            model = "mimo-v2.5-tts",
-        )
-        val activeMimo = GSON.toJson(
+        val activeMissing = GSON.toJson(
             ReadAloudEngineSelection(
                 engineType = ReadAloudVoice.ENGINE_CLOUD,
-                engineId = "mimo-1",
+                engineId = "removed-engine",
             )
         )
 
         assertEquals("", activeFishAudioModel(null, listOf(fish)))
         assertEquals("", activeFishAudioModel("42", listOf(fish)))
-        assertEquals("", activeFishAudioModel(activeMimo, listOf(fish, mimo)))
+        assertEquals("", activeFishAudioModel(activeMissing, listOf(fish)))
     }
 }

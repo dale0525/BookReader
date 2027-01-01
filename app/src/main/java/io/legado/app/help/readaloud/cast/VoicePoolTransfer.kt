@@ -330,52 +330,8 @@ object VoicePoolTransfer {
         enginePackage: String,
         rootGroup: String = TTS_SERVER_ROOT_GROUP_NAME,
     ): Summary {
-        if (preview.pools.isEmpty() || enginePackage.isBlank()) return Summary()
-        VoicePoolStore.ensureGroups()
-        val dao = appDb.voicePoolDao
-        val rootGroupId = importRootGroupId(dao, rootGroup)
-        var summary = Summary()
-        for (pool in preview.pools) {
-            val groupId = if (pool.groupName.isBlank()) {
-                rootGroupId
-            } else {
-                importChildGroupId(dao, rootGroupId, pool.groupName)
-            }
-            val existing = dao.getByName(pool.name)
-            val target = existing ?: VoicePoolEntity(
-                id = UUID.randomUUID().toString(),
-                name = pool.name,
-                groupId = groupId,
-                order = nextPoolOrder(dao, groupId),
-            ).also {
-                dao.insert(it)
-                summary = summary.copy(pools = summary.pools + 1)
-            }
-            if (existing != null) {
-                summary = summary.copy(skippedPools = summary.skippedPools + 1)
-            }
-            val members = ArrayList<VoicePoolMember>()
-            for (voice in pool.voices) {
-                val id = SpeechIdentity.voiceId(ReadAloudVoice.ENGINE_SYSTEM, enginePackage, voice.voiceName)
-                if (appDb.readAloudVoiceDao.getVoice(id) == null) {
-                    appDb.readAloudVoiceDao.upsertVoice(
-                        ReadAloudVoiceEntity(
-                            id = id,
-                            engineType = ReadAloudVoice.ENGINE_SYSTEM,
-                            engineId = enginePackage,
-                            speakerId = voice.voiceName,
-                            displayName = voice.displayName,
-                            traitsJson = "{}",
-                        ),
-                    )
-                    summary = summary.copy(voices = summary.voices + 1)
-                }
-                members += VoicePoolMember(target.id, id)
-            }
-            dao.insertMembers(members)
-        }
-        VoicePoolStore.syncGroupPaths()
-        return summary
+        // 系统 TTS 已移除：旧 TTS Server/MultiTTS 音色池不再落库。
+        return Summary()
     }
 
     /** 导入落点的根分组（「TTS Server」/「MultiTTS」）：已有同名根分组就复用，不会导入两次建两个。 */

@@ -13,53 +13,56 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ReadAloudVoiceDao {
 
-    /** UI 列表：用户排除的不显示。 */
+    /** UI 列表：只暴露属于保留 Fish 引擎的云音色；旧 system/http/已删供应商行保留在库但不进界面。 */
     @Query(
-        "select * from read_aloud_voices where excluded = 0 " +
+        "select * from read_aloud_voices where excluded = 0 and engineType = 'cloud_tts' " +
+            "and exists (select 1 from cloud_tts_engines where cloud_tts_engines.id = read_aloud_voices.engineId " +
+            "and cloud_tts_engines.provider = 'fish_audio') " +
             "order by available desc, enabled desc, displayName collate nocase"
     )
     @Transaction
     fun observeVoices(): Flow<List<ReadAloudVoiceEntity>>
 
     /**
-     * 全量，含被排除的。
+     * 当前保留的 Fish 云音色，含被排除的；旧 system/http/已删云引擎行保留在库但不暴露。
      *
-     * 目录同步要靠它比对已有行并保留排除标记，所以这里不能过滤。
+     * 目录同步要靠它比对已有行并保留排除标记，所以这里不能过滤 excluded。
      */
-    @Query("select * from read_aloud_voices order by available desc, enabled desc, displayName collate nocase")
+    @Query(
+        "select * from read_aloud_voices where engineType = 'cloud_tts' " +
+            "and exists (select 1 from cloud_tts_engines where cloud_tts_engines.id = read_aloud_voices.engineId " +
+            "and cloud_tts_engines.provider = 'fish_audio') " +
+            "order by available desc, enabled desc, displayName collate nocase"
+    )
     @Transaction
     suspend fun getVoices(): List<ReadAloudVoiceEntity>
 
-    /** 可选/自动选音候选：排除的不参与。 */
+    /** 可选/自动选音候选：排除的不参与；仅保留属于 Fish 引擎的云音色。 */
     @Query(
         "select * from read_aloud_voices where enabled = 1 and available = 1 and excluded = 0 " +
-            "and (engineType != 'http' or exists (select 1 from httpTTS where cast(httpTTS.id as text) = engineId)) " +
+            "and engineType = 'cloud_tts' " +
+            "and exists (select 1 from cloud_tts_engines where cloud_tts_engines.id = read_aloud_voices.engineId " +
+            "and cloud_tts_engines.provider = 'fish_audio') " +
             "order by displayName collate nocase"
     )
     @Transaction
     suspend fun getEnabledVoices(): List<ReadAloudVoiceEntity>
 
-    @Query("select count(*) from read_aloud_voices where excluded = 1")
+    @Query(
+        "select count(*) from read_aloud_voices where excluded = 1 and engineType = 'cloud_tts' " +
+            "and exists (select 1 from cloud_tts_engines where cloud_tts_engines.id = read_aloud_voices.engineId " +
+            "and cloud_tts_engines.provider = 'fish_audio')"
+    )
     suspend fun countExcludedVoices(): Int
-
-    /** 情绪是引擎级目录，默认/手工音色也能使用；排除音色不等于删除源目录。 */
-    @Query("select emotionCatalogJson from read_aloud_voices where engineType = 'http' " +
-        "and engineId = :engineId and managedBy = 'http_source_catalog' " +
-        "and emotionCatalogJson != '[]' order by id limit 1")
-    fun getHttpEmotionCatalog(engineId: String): String?
-
-    @Query("delete from read_aloud_voices where engineType = 'http' and engineId = :engineId")
-    suspend fun deleteHttpVoices(engineId: String)
-
-    /** 包括排除行；直接以源表为准，不能使用 UI combine 的不同时间快照。 */
-    @Query("delete from read_aloud_voices where engineType = 'http' " +
-        "and not exists (select 1 from httpTTS where cast(httpTTS.id as text) = engineId)")
-    suspend fun deleteOrphanedHttpVoices()
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertVoices(voices: List<ReadAloudVoiceEntity>)
 
-    @Query("select * from read_aloud_voices where id = :id limit 1")
+    @Query(
+        "select * from read_aloud_voices where id = :id and engineType = 'cloud_tts' " +
+            "and exists (select 1 from cloud_tts_engines where cloud_tts_engines.id = read_aloud_voices.engineId " +
+            "and cloud_tts_engines.provider = 'fish_audio') limit 1"
+    )
     suspend fun getVoice(id: String): ReadAloudVoiceEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -77,6 +80,17 @@ interface ReadAloudVoiceDao {
 
     @Delete
     suspend fun deleteVoice(voice: ReadAloudVoiceEntity)
+
+    /** 删除引用某云引擎音色的单书绑定；与 [deleteVoicesByEngine] 在同一事务内执行。 */
+    @Query(
+        "delete from book_voice_bindings where voiceId in (" +
+            "select id from read_aloud_voices where engineType = 'cloud_tts' and engineId = :engineId)"
+    )
+    suspend fun deleteBindingsByEngine(engineId: String)
+
+    /** 删除某云引擎名下的全部音色（仅显式删引擎调用）。 */
+    @Query("delete from read_aloud_voices where engineType = 'cloud_tts' and engineId = :engineId")
+    suspend fun deleteVoicesByEngine(engineId: String)
 
     @Query(
         "select * from book_voice_bindings where bookUrl = :bookUrl " +

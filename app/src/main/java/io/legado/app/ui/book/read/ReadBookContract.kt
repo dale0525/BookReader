@@ -1130,7 +1130,6 @@ sealed interface ReadBookIntent {
         val paragraphIndex: Int,
     ) : ReadBookIntent
     data class SetDefaultReadAloudInterface(val value: String) : ReadBookIntent
-    data object OpenSystemTtsSettings : ReadBookIntent
     data object ClearTtsCache : ReadBookIntent
     data class OpenTtsEnginesAndVoices(val initialTab: Int? = null) : ReadBookIntent
     data object OpenTtsCache : ReadBookIntent
@@ -1260,7 +1259,6 @@ sealed interface ReadBookEffect {
 
     // Text action menu (needs Activity for View operations)
     data class TextActionAloudPosition(val chapterPosition: Int) : ReadBookEffect
-    data class TextActionSpeak(val text: String) : ReadBookEffect
     data class TextActionReplace(val text: String, val bookName: String?, val bookSourceUrl: String?) : ReadBookEffect
 
     // Screen / selection
@@ -1286,7 +1284,6 @@ sealed interface ReadBookEffect {
     data class OpenReadStyleConfigsExport(val fileName: String, val indices: List<Int>) : ReadBookEffect
     data class OpenMenuCustomIconPicker(val id: String) : ReadBookEffect
     data class OpenTitleBarCustomIconPicker(val id: String) : ReadBookEffect
-    data object OpenSystemTtsSettings : ReadBookEffect
     data class OpenTtsEnginesAndVoices(val initialTab: Int? = null) : ReadBookEffect
     data object OpenTtsCache : ReadBookEffect
     data class OpenBookVoiceCasting(val bookUrl: String) : ReadBookEffect

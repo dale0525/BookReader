@@ -36,9 +36,6 @@ object VoicePoolStore {
     /** 分组显示路径的分隔符；也用于兼容旧的 `voice_pools.groupName` 字符串。 */
     const val GROUP_SEPARATOR = "/"
 
-    /** 系统 TTS 的 engineId 前缀，「发现音色」存的全名，目录同步存的是裸包名。 */
-    private const val SYSTEM_ENGINE_PREFIX = "system:"
-
     private fun prefs(): android.content.SharedPreferences =
         GlobalContext.get().get<Context>().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -185,39 +182,21 @@ object VoicePoolStore {
     /**
      * 音色 → 所属引擎名，和「朗读引擎与音色」页那行副标题同源。
      *
-     * 只查库，不建 TextToSpeech 实例：系统引擎的显示名在目录同步时已经作为
-     * `speakerId` 为空的那一行写进 [ReadAloudVoice] 表了，直接拿它当字典用。
-     * 音色的 `engineId` 有两种写法（裸包名和 `system:` 前缀），两种都要能查到。
+     * 云 TTS 音色按引擎表取显示名，其余历史音色回退为 engineId。
      */
     suspend fun voiceEngineNames(): Map<String, String> =
         engineNames(appDb.readAloudVoiceDao.getVoices())
 
     private suspend fun engineNames(voices: List<ReadAloudVoiceEntity>): Map<String, String> {
-        val systemNames = voices
-            .filter {
-                it.engineType == ReadAloudVoice.ENGINE_SYSTEM &&
-                    it.speakerId.isBlank() &&
-                    it.managedBy == ReadAloudVoice.MANAGED_BY_CONFIGURED_TTS
-            }
-            .associate { it.engineId to it.displayName }
         val cloudNames = appDb.cloudTtsEngineDao.getAll().associate { it.id to it.name }
-        val httpNames = appDb.httpTTSDao.all.associate { it.id.toString() to it.name }
         return voices.associate { voice ->
-            val engineId = voice.engineId
-            // 系统音色没有具体引擎包名时 engineId 为空串，正好对上目录里那条
-            // 「系统朗读引擎」行（它的 engineId 也是空串）。
-            val name = when (voice.engineType) {
-                ReadAloudVoice.ENGINE_SYSTEM ->
-                    systemNames[engineId.removePrefix(SYSTEM_ENGINE_PREFIX)]
-                ReadAloudVoice.ENGINE_CLOUD -> cloudNames[engineId]
-                ReadAloudVoice.ENGINE_HTTP -> httpNames[engineId]
-                else -> null
-            }
-            voice.id to (name ?: engineId)
+            val name = if (voice.engineType == ReadAloudVoice.ENGINE_CLOUD) {
+                cloudNames[voice.engineId]
+            } else null
+            voice.id to (name ?: voice.engineId)
         }
     }
 
-    /** 池内音色启用开关（复选框）。 */
     suspend fun setMemberEnabled(poolId: String, voiceId: String, enabled: Boolean) {
         appDb.voicePoolDao.setMemberEnabled(poolId, voiceId, enabled)
     }

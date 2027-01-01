@@ -682,21 +682,21 @@ class ChapterSpeechPreviewScreenTest {
         )
         assertNull(resolveAuditionVoice(unassignedCharacter, emptyMap(), voices))
 
-        val httpGlobalVoice = ReadAloudVoice(
+        val legacyHttpGlobalVoice = ReadAloudVoice(
             id = "voice-global",
             engineType = ReadAloudVoice.ENGINE_HTTP,
             engineId = "42",
             speakerId = "",
             displayName = "全局默认",
         )
-        assertEquals(
-            httpGlobalVoice.id,
+        assertNull(
+            "已下线的 HTTP 脚本音色不能再作为全局默认试听音色",
             resolveAuditionVoice(
                 unassignedCharacter,
                 emptyMap(),
-                mapOf(httpGlobalVoice.id to httpGlobalVoice, unrelatedVoice.id to unrelatedVoice),
+                mapOf(legacyHttpGlobalVoice.id to legacyHttpGlobalVoice, unrelatedVoice.id to unrelatedVoice),
                 globalDefaultTtsEngine = "42",
-            )?.id,
+            ),
         )
     }
 }

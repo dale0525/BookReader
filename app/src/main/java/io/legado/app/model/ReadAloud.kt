@@ -10,6 +10,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.domain.model.PlaybackTimer
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.help.readaloud.effect.VoiceEffectStore
@@ -19,16 +20,13 @@ import io.legado.app.help.readaloud.playback.ChapterPreCacheKey
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.help.readaloud.playback.ReadAloudAudioStore
-import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.model.ReadAloud.getReadAloudClass
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.ChapterPreCachePlanLoader
 import io.legado.app.service.HttpReadAloudService
-import io.legado.app.service.TTSReadAloudService
 import io.legado.app.service.readaloud.ReadAloudBookSession
 import io.legado.app.utils.GSON
 import io.legado.app.utils.LogUtils
-import io.legado.app.utils.StringUtils
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.startForegroundServiceCompat
@@ -36,6 +34,7 @@ import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,75 +55,6 @@ object ReadAloud {
     /** 当前活跃的 HttpReadAloudService 预缓存协同器；服务未启动时为 null。 */
     @Volatile
     internal var preCacheCoordinator: ChapterAudioPreCacheCoordinator? = null
-
-    private data class PendingSystemPlayRequest(
-        val id: Long,
-        val request: ReadAloudBookSession.Snapshot,
-        val play: Boolean,
-        val pageIndex: Int,
-        val startPos: Int,
-        val chapterPosition: Int?,
-    )
-
-    private val pendingSystemPlayLock = Any()
-
-    @Volatile
-    private var pendingSystemPlayRequest: PendingSystemPlayRequest? = null
-
-    private fun recordPendingSystemPlayRequest(
-        id: Long,
-        request: ReadAloudBookSession.Snapshot,
-        play: Boolean,
-        pageIndex: Int,
-        startPos: Int,
-        chapterPosition: Int?,
-    ) {
-        synchronized(pendingSystemPlayLock) {
-            pendingSystemPlayRequest = PendingSystemPlayRequest(
-                id = id,
-                request = request,
-                play = play,
-                pageIndex = pageIndex,
-                startPos = startPos,
-                chapterPosition = chapterPosition,
-            )
-        }
-    }
-
-    internal fun clearPendingSystemPlayRequest() {
-        synchronized(pendingSystemPlayLock) {
-            pendingSystemPlayRequest = null
-        }
-    }
-
-    /** HttpReadAloudService 结束/空闲后，接续执行被暂存的系统直读播放请求。 */
-    internal fun consumePendingSystemPlayRequest(context: Context) {
-        val pending = synchronized(pendingSystemPlayLock) {
-            val current = pendingSystemPlayRequest ?: return
-            pendingSystemPlayRequest = null
-            current
-        }
-        if (pending.id != requestId) return
-        val application = context.applicationContext
-        requests.launch {
-            if (BaseReadAloudService.isAlive) {
-                val stopped = withTimeoutOrNull(2_000L) {
-                    while (BaseReadAloudService.isAlive) delay(20)
-                    true
-                }
-                if (stopped == null) return@launch
-            }
-            if (pending.id != requestId) return@launch
-            val route = resolveReadAloudRoute(pending.request.book)
-            bookSession.adopt(pending.request)
-            commitReadAloudRoute(route)
-            startPlayback(
-                application, pending.play, pending.pageIndex, pending.startPos,
-                pending.chapterPosition,
-                aloudClassOverride = TTSReadAloudService::class.java,
-            )
-        }
-    }
 
     internal fun updatePreCacheState(state: ChapterPreCacheState) {
         synchronized(preCacheProbeLock) {
@@ -158,11 +88,14 @@ object ReadAloud {
     private val aloudSettingsGateway get() = org.koin.core.context.GlobalContext.get().get<io.legado.app.domain.gateway.ReadAloudSettingsGateway>()
     private var selectedAloudClass: Class<*>? = null
     private var aloudClass: Class<*>
-        get() = selectedAloudClass ?: getReadAloudClass().also { selectedAloudClass = it }
+        get() = selectedAloudClass
+            ?: getReadAloudClass()?.also { selectedAloudClass = it }
+            ?: HttpReadAloudService::class.java
         set(value) { selectedAloudClass = value }
     val ttsEngine get() = (bookSession.book ?: ReadBook.book)?.getTtsEngine() ?: aloudSettingsGateway.currentSettings.ttsEngine
+    /** 纯云服务内部使用的合成源描述符；不再代表 HTTP 脚本 TTS 引擎。 */
     var httpTTS: HttpTTS? = null
-    var coordinatorDefaultEngineType: String = ReadAloudVoice.ENGINE_SYSTEM
+    var coordinatorDefaultEngineType: String = ReadAloudVoice.ENGINE_UNCONFIGURED
         private set
     var coordinatorDefaultEngineId: String = ""
         private set
@@ -178,132 +111,79 @@ object ReadAloud {
      * 管理页拿它来标「当前引擎不生效」，免得用户以为预设坏了。
      */
     val supportsSessionAudioEffect: Boolean
-        get() = (if (BaseReadAloudService.isRun) aloudClass else getReadAloudClass()) != TTSReadAloudService::class.java
+        get() = true
 
-    private data class ReadAloudRoute(
-        val aloudClass: Class<*>,
+    internal data class ReadAloudRoute(
+        val aloudClass: Class<*>?,
         val httpTts: HttpTTS?,
         val defaultEngineType: String,
         val defaultEngineId: String,
         val defaultSpeakerId: String,
-    )
+    ) {
+        val isUnconfigured: Boolean get() = aloudClass == null
+
+        companion object {
+            val Unconfigured = ReadAloudRoute(
+                aloudClass = null,
+                httpTts = null,
+                defaultEngineType = ReadAloudVoice.ENGINE_UNCONFIGURED,
+                defaultEngineId = "",
+                defaultSpeakerId = "",
+            )
+        }
+    }
 
     private fun commitReadAloudRoute(route: ReadAloudRoute) {
+        selectedAloudClass = route.aloudClass
         httpTTS = route.httpTts
         coordinatorDefaultEngineType = route.defaultEngineType
         coordinatorDefaultEngineId = route.defaultEngineId
         coordinatorDefaultSpeakerId = route.defaultSpeakerId
     }
 
-    /** 无副作用解析目标书将走的服务类与路由，不改 bookSession/httpTTS/全局默认路由。 */
-    private fun resolveReadAloudRoute(book: Book?): ReadAloudRoute {
-        val settings = aloudSettingsGateway.currentSettings
+    /**
+     * 无副作用解析目标书将走的服务类与路由，不改 bookSession/httpTTS/全局默认路由。
+     *
+     * 同步签名供现有调用方兼容；[playRequest] 已切到 IO 解析，[upReadAloudClass] /
+     * [refreshReadAloudClass] 等同步入口仍会等待 IO 上的引擎查询，后续异步化再收口。
+     */
+    internal fun resolveReadAloudRoute(book: Book?): ReadAloudRoute {
+        val settings = runCatching { aloudSettingsGateway.currentSettings }.getOrNull()
+            ?: return ReadAloudRoute.Unconfigured
         val ttsEngine = book?.getTtsEngine() ?: settings.ttsEngine
-        fun systemRoute(): ReadAloudRoute {
-            val defaultId = GSON.fromJsonObject<SelectItem<String>>(ttsEngine)
-                .getOrNull()?.value.orEmpty()
-            val seed = findCoordinatorHttpSeed(book)
-            return if (seed != null) {
-                ReadAloudRoute(
-                    aloudClass = HttpReadAloudService::class.java,
-                    httpTts = seed,
-                    defaultEngineType = ReadAloudVoice.ENGINE_SYSTEM,
-                    defaultEngineId = defaultId,
-                    defaultSpeakerId = "",
-                )
-            } else {
-                ReadAloudRoute(
-                    aloudClass = TTSReadAloudService::class.java,
-                    httpTts = null,
-                    defaultEngineType = ReadAloudVoice.ENGINE_SYSTEM,
-                    defaultEngineId = defaultId,
-                    defaultSpeakerId = "",
-                )
-            }
+        if (ttsEngine.isNullOrBlank()) return ReadAloudRoute.Unconfigured
+        val selection = runCatching {
+            GSON.fromJsonObject<ReadAloudEngineSelection>(ttsEngine).getOrNull()
+        }.getOrNull() ?: return ReadAloudRoute.Unconfigured
+        val engineType = selection.engineType.orEmpty()
+        val engineId = selection.engineId.orEmpty()
+        if (engineType != ReadAloudVoice.ENGINE_CLOUD || engineId.isBlank()) {
+            return ReadAloudRoute.Unconfigured
         }
-        GSON.fromJsonObject<ReadAloudEngineSelection>(ttsEngine).getOrNull()
-            ?.takeIf { it.engineType == ReadAloudVoice.ENGINE_CLOUD }
-            ?.let { selection ->
-                return ReadAloudRoute(
-                    aloudClass = HttpReadAloudService::class.java,
-                    httpTts = HttpTTS(
-                        id = Long.MIN_VALUE,
-                        name = selection.displayName.ifBlank { "Cloud TTS" },
-                    ),
-                    defaultEngineType = selection.engineType,
-                    defaultEngineId = selection.engineId,
-                    defaultSpeakerId = selection.speakerId,
-                )
-            }
-        if (ttsEngine.isNullOrBlank()) return systemRoute()
-        if (StringUtils.isNumeric(ttsEngine)) {
-            val httpTts = appDb.httpTTSDao.get(ttsEngine.toLong())
-            if (httpTts != null) {
-                return ReadAloudRoute(
-                    aloudClass = HttpReadAloudService::class.java,
-                    httpTts = httpTts,
-                    defaultEngineType = ReadAloudVoice.ENGINE_HTTP,
-                    defaultEngineId = ttsEngine,
-                    defaultSpeakerId = "",
-                )
-            }
+        val engine = runCatching {
+            runBlocking(Dispatchers.IO) { appDb.cloudTtsEngineDao.get(engineId) }
+        }.getOrNull() ?: return ReadAloudRoute.Unconfigured
+        if (!engine.enabled || CloudTtsProviderType.fromStorage(engine.provider) != CloudTtsProviderType.FishAudio) {
+            return ReadAloudRoute.Unconfigured
         }
-        return systemRoute()
+        return ReadAloudRoute(
+            aloudClass = HttpReadAloudService::class.java,
+            httpTts = HttpTTS(
+                id = Long.MIN_VALUE,
+                name = selection.displayName.orEmpty().ifBlank {
+                    engine.name.ifBlank { "Cloud TTS" }
+                },
+            ),
+            defaultEngineType = engineType,
+            defaultEngineId = engineId,
+            defaultSpeakerId = selection.speakerId.orEmpty(),
+        )
     }
 
-    private fun getReadAloudClass(): Class<*> {
+    private fun getReadAloudClass(): Class<*>? {
         val route = resolveReadAloudRoute(bookSession.book ?: ReadBook.book)
         commitReadAloudRoute(route)
         return route.aloudClass
-    }
-
-    private fun findCoordinatorHttpSeed(book: Book?): HttpTTS? {
-        val settings = aloudSettingsGateway.currentSettings
-        // 「多角色朗读」开关决定用不用角色音，也就决定能不能留在系统 TTS 直读：
-        // 角色音里有 HTTP/云端音色时只有文件合成那条服务能发声，系统直读会把它们过滤掉。
-        // 「多角色分配」只是正文胶囊与手动分配的入口，不该改变引擎——关掉多角色朗读就必须
-        // 回到用户在朗读设置里选的默认引擎。
-        if (!settings.useMultiSpeaker) return null
-        return runCatching {
-            val bookUrl = book?.bookUrl ?: return@runCatching null
-            val (httpVoices, systemRoutes) = runBlocking {
-                val voiceIds = appDb.readAloudVoiceDao.getBindings(bookUrl)
-                    .mapTo(hashSetOf()) { it.voiceId }
-                // 分配表里的角色音是直接记在角色身上的（没进过配音页就没有绑定行），
-                // 只看 book_voice_bindings 会漏掉它们：整章退回系统直读、角色音被过滤成旁白。
-                appDb.castCharacterDao.getByBook(bookUrl).forEach {
-                    if (it.voiceId.isNotBlank()) voiceIds += it.voiceId
-                }
-                val voices = appDb.readAloudVoiceDao.getVoices().filter {
-                    it.id in voiceIds && it.enabled && it.available
-                }
-                voices.filter {
-                    it.engineType == ReadAloudVoice.ENGINE_HTTP ||
-                        it.engineType == ReadAloudVoice.ENGINE_CLOUD
-                } to voices.filter { it.engineType == ReadAloudVoice.ENGINE_SYSTEM }
-                    .mapTo(hashSetOf()) { it.engineId to it.speakerId }
-            }
-            // 全系统音色也要升级的两个理由：
-            // 1) 变声器的混响/金属感挂在**我们持有播放器的**那条音频会话上，直读时音频是引擎
-            //    自己的 AudioTrack，会话号不给外部应用（试听之所以有效果，就是因为它是文件合成
-            //    + 我们的 ExoPlayer）。
-            // 2) 一句旁白一句角色音地换音色——直读换音色要 setVoice，而这类引擎的 onDone 比耳朵
-            //    提前好几秒（长句是「音频写完」就报完成，缓冲里还剩两三秒没放出去），这一次
-            //    调用正好把上一句的尾巴冲掉：角色长句读到一半跳下一句就是这么来的。文件合成 +
-            //    自己的播放器按真实播放结束翻页，句界不再听引擎的回调。
-            val needsSessionEffect = hasSessionLayerEffect(bookUrl)
-            if (httpVoices.isEmpty() && systemRoutes.size < 2 && !needsSessionEffect) {
-                return@runCatching null
-            }
-            AppLog.put(
-                "多角色朗读: 升级文件合成 系统音色 ${systemRoutes.size} 路 " +
-                    "HTTP/云端音色 ${httpVoices.size} 个 会话级变声=$needsSessionEffect",
-            )
-            httpVoices.firstOrNull { it.engineType == ReadAloudVoice.ENGINE_HTTP }
-                ?.engineId?.toLongOrNull()?.let(appDb.httpTTSDao::get)
-                ?: appDb.httpTTSDao.all.firstOrNull()
-                ?: HttpTTS(id = Long.MIN_VALUE, name = "TTS coordinator")
-        }.getOrNull()
     }
 
     /** 这本书里有没有哪条音色预设需要会话级效果（角色全局、正文胶囊那一段、或正则角色那条规则自己设的）。 */
@@ -326,12 +206,12 @@ object ReadAloud {
 
     fun upReadAloudClass() {
         stop(appCtx)
-        aloudClass = getReadAloudClass()
+        aloudClass = getReadAloudClass() ?: HttpReadAloudService::class.java
     }
 
     /** Re-evaluates the configured engine after the current service has stopped. */
     fun refreshReadAloudClass() {
-        aloudClass = getReadAloudClass()
+        aloudClass = getReadAloudClass() ?: HttpReadAloudService::class.java
     }
 
     fun play(
@@ -349,60 +229,34 @@ object ReadAloud {
     }
 
     internal fun playRequest(context: Context, request: ReadAloudBookSession.Snapshot,
-        play: Boolean = true, pageIndex: Int = 0, startPos: Int = 0, chapterPosition: Int? = null) {
-        val requestedBook = request.book ?: return
+        play: Boolean = true, pageIndex: Int = 0, startPos: Int = 0, chapterPosition: Int? = null): Job {
+        val requestedBook = request.book ?: return Job().apply { cancel() }
         val id = ++requestId
-        clearPendingSystemPlayRequest()
         val application = context.applicationContext
-        requests.launch {
+        return requests.launch {
+            // 解析路由要读引擎表，放到 IO 上避免主线程阻塞；后续服务启动仍回到 Main。
+            val route = withContext(Dispatchers.IO) { resolveReadAloudRoute(requestedBook) }
+            // 慢请求 A 解析期间可能已有新请求 B 起播：先确认仍是最新代次，再碰服务/状态。
+            if (id != requestId) return@launch
+            val targetClass = route.aloudClass
+            if (route.isUnconfigured || targetClass == null) {
+                application.toastOnUi(R.string.no_available_voices)
+                return@launch
+            }
             if (BaseReadAloudService.isAlive &&
                 (BaseReadAloudService.isPreCacheOnly || ReadAloudAudioStore.progress.value.running)
             ) {
-                val route = resolveReadAloudRoute(requestedBook)
                 if (id != requestId) return@launch
-                if (route.aloudClass == HttpReadAloudService::class.java) {
+                if (targetClass == HttpReadAloudService::class.java) {
                     // 纯预缓存/下载服务本身就能播放：原地切为播放会话，不 stopService，
                     // 避免误杀同实例内独立持有的听书下载/预缓存任务。
                     bookSession.adopt(request)
                     commitReadAloudRoute(route)
                     startPlayback(
-                        application, play, pageIndex, startPos, chapterPosition,
-                        aloudClassOverride = HttpReadAloudService::class.java,
+                        application, targetClass, play, pageIndex, startPos, chapterPosition,
                     )
                     return@launch
                 }
-                // 目标书解析为系统直读（无可用 httpTTS）：不能把播放任务强塞给
-                // HttpReadAloudService，否则起播会因 httpTTS == null 抛 "tts is null"。
-                // 下载任务活跃时不误杀下载，只暂存最新直读请求（含完整 Snapshot），
-                // 绝不在排队前 adopt 污染在途下载的 httpTTS 与默认路由；
-                // 仅预缓存活跃时取消预缓存（已落盘 mp3 保留）并同样等待服务空闲。
-                if (ReadAloudAudioStore.progress.value.running) {
-                    recordPendingSystemPlayRequest(
-                        id, request, play, pageIndex, startPos, chapterPosition,
-                    )
-                    application.toastOnUi(R.string.t4_precache_downloading_pending_play)
-                    return@launch
-                }
-                if (hasActivePreCacheBackgroundWork()) {
-                    recordPendingSystemPlayRequest(
-                        id, request, play, pageIndex, startPos, chapterPosition,
-                    )
-                    cancelPreCacheChapter(application)
-                    return@launch
-                }
-                application.stopService(Intent(application, HttpReadAloudService::class.java))
-                val stopped = withTimeoutOrNull(2_000L) {
-                    while (BaseReadAloudService.isAlive) delay(20)
-                    true
-                }
-                if (stopped == null || id != requestId) return@launch
-                bookSession.adopt(request)
-                commitReadAloudRoute(route)
-                startPlayback(
-                    application, play, pageIndex, startPos, chapterPosition,
-                    aloudClassOverride = route.aloudClass,
-                )
-                return@launch
             }
             if (BaseReadAloudService.isAlive &&
                 (!BaseReadAloudService.isRun || !bookSession.owns(requestedBook.bookUrl))
@@ -416,7 +270,8 @@ object ReadAloud {
             }
             if (id != requestId) return@launch
             bookSession.adopt(request)
-            startPlayback(application, play, pageIndex, startPos, chapterPosition)
+            commitReadAloudRoute(route)
+            startPlayback(application, targetClass, play, pageIndex, startPos, chapterPosition)
         }
     }
 
@@ -424,23 +279,18 @@ object ReadAloud {
         preCacheCoordinator?.state?.value?.status == ChapterPreCacheStatus.Running ||
             ReadAloudAudioStore.progress.value.running
 
-    private fun startPlayback(context: Context, play: Boolean, pageIndex: Int, startPos: Int,
-        chapterPosition: Int?, aloudClassOverride: Class<*>? = null) {
-        if (aloudClassOverride != null) {
-            aloudClass = aloudClassOverride
-        } else if (!BaseReadAloudService.isRun) {
-            aloudClass = getReadAloudClass()
-        }
+    private fun startPlayback(context: Context, targetClass: Class<*>, play: Boolean, pageIndex: Int,
+        startPos: Int, chapterPosition: Int?) {
+        aloudClass = targetClass
         BaseReadAloudService.clearPreCacheOnlyStartPending()
-        // 角色音听不见的第一个分岔口就在这里：系统直读那条服务只认自己这类音色。
         run {
             val settings = aloudSettingsGateway.currentSettings
             AppLog.put(
-                "多角色朗读: 走${aloudClass.simpleName} 多角色朗读=${settings.useMultiSpeaker} " +
+                "多角色朗读: 走${targetClass.simpleName} 多角色朗读=${settings.useMultiSpeaker} " +
                     "多角色分配=${settings.multiRoleCast} 合成服务=${httpTTS?.name ?: "无"}",
             )
         }
-        val intent = Intent(context, aloudClass)
+        val intent = Intent(context, targetClass)
         intent.action = IntentAction.play
         intent.putExtra("play", play)
         intent.putExtra("pageIndex", pageIndex)
@@ -494,7 +344,6 @@ object ReadAloud {
 
     fun stop(context: Context) {
         ++requestId
-        clearPendingSystemPlayRequest()
         stopRunning(context)
     }
 
@@ -577,17 +426,8 @@ object ReadAloud {
     fun previousChapter(context: Context) = selectChapter(context, bookSession.chapterIndex - 1)
     fun nextChapter(context: Context) = selectChapter(context, bookSession.chapterIndex + 1)
 
-    /**
-     * 听书音频下载：只走文件合成那条服务，因为只有它能把每句落成文件。
-     *
-     * 下载和朗读共用同一个服务实例时才不冲突；正在用系统直读朗读时另起一个
-     * HttpReadAloudService 会和服务通知号撞车，所以那种情况直接拒绝，不做绕行。
-     */
+    /** 听书音频下载：纯云引擎服务逐句合成到下载区。 */
     fun downloadAudio(context: Context, bookUrl: String, startChapter: Int, endChapter: Int) {
-        if (BaseReadAloudService.isRun && aloudClass != HttpReadAloudService::class.java) {
-            context.toastOnUi("正在用系统直读朗读，请先停止朗读再下载音频")
-            return
-        }
         val intent = Intent(context, HttpReadAloudService::class.java)
         intent.action = IntentAction.downloadReadAloudAudio
         intent.putExtra("bookUrl", bookUrl)
@@ -632,10 +472,6 @@ object ReadAloud {
         includeNextChapter: Boolean = false,
     ) {
         if (bookUrl.isBlank() || chapterIndex < 0) return
-        if (BaseReadAloudService.isRun && aloudClass != HttpReadAloudService::class.java) {
-            context.toastOnUi(context.getString(R.string.t4_precache_system_tts_running))
-            return
-        }
         val alive = BaseReadAloudService.isAlive
         val intent = Intent(context, HttpReadAloudService::class.java).apply {
             action = IntentAction.preCacheChapter

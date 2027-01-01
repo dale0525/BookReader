@@ -5,18 +5,20 @@ import android.support.v4.media.session.MediaSessionCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
-import io.legado.app.data.entities.HttpTTS
-import io.legado.app.data.repository.HttpTtsRepository
-import io.legado.app.data.repository.ReadAloudVoiceRepository
+import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.ReadSettingsGateway
+import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
+import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.domain.model.readaloud.SpeechEngineRoute
 import io.legado.app.domain.model.settings.OtherSettings
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadSettings
-import io.legado.app.domain.usecase.SyncHttpTtsCatalogUseCase
-import io.legado.app.domain.usecase.SyncReadAloudVoicesUseCase
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.readaloud.playback.preCacheSpeakFileName
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadAloudSessionStore
 import io.legado.app.model.ReadBook
@@ -27,12 +29,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,6 +51,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import splitties.init.injectAsAppCtx
 
+/**
+ * 云端段落间隔续播的保留契约（从基线 HttpReadAloudParagraphResumeTest 迁回，
+ * 去掉已删除的系统/HTTP TTS 依赖，改用 Fish 云引擎快照）。
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
@@ -56,6 +66,13 @@ class HttpReadAloudParagraphResumeTest {
     private var prepareCount = 0
     private var playCount = 0
     private lateinit var cacheDirectory: File
+    private val fishEngine = CloudTtsEngine(
+        id = FISH_ENGINE_ID,
+        name = "Fish Audio",
+        provider = CloudTtsProviderType.FishAudio,
+        model = CloudTtsFishAudio.FREE_MODEL,
+        enabled = true,
+    )
 
     @Before
     fun setUp() {
@@ -64,43 +81,41 @@ class HttpReadAloudParagraphResumeTest {
         val app = RuntimeEnvironment.getApplication()
         app.injectAsAppCtx()
         fixture = InMemoryAppDatabaseFixture(app)
-        val db = fixture.database
-        val voices = ReadAloudVoiceRepository(db.readAloudVoiceDao, db)
-        startKoin { modules(module {
-            single { ReadAloudSessionStore() }
-            single { HttpTtsRepository(db.httpTTSDao, db,
-                SyncHttpTtsCatalogUseCase(SyncReadAloudVoicesUseCase(voices))) }
-            single<ReadAloudSettingsGateway> { object : ReadAloudSettingsGateway {
-                override val settings = MutableStateFlow(ReadAloudSettings(
-                    ignoreAudioFocus = true, readAloudWakeLock = false,
-                    streamReadAloudAudio = false, ttsParagraphInterval = 100,
-                ))
-                override val currentSettings get() = settings.value
-                override suspend fun update(transform: (ReadAloudSettings) -> ReadAloudSettings) {
-                    settings.value = transform(settings.value)
-                }
-            } }
-            single<ReadSettingsGateway> { object : ReadSettingsGateway {
-                override val settings = MutableStateFlow(ReadSettings())
-                override val currentSettings get() = settings.value
-                override suspend fun update(transform: (ReadSettings) -> ReadSettings) {
-                    settings.value = transform(settings.value)
-                }
-            } }
-            single<OtherSettingsGateway> { object : OtherSettingsGateway {
-                override val settings = MutableStateFlow(OtherSettings())
-                override val currentSettings get() = settings.value
-                override suspend fun update(transform: (OtherSettings) -> OtherSettings) {
-                    settings.value = transform(settings.value)
-                }
-            } }
-        }) }
+        startKoin {
+            modules(module {
+                single { ReadAloudSessionStore() }
+                single<CloudTtsEngineGateway> { FakeCloudTtsEngineGateway(fishEngine) }
+                single<ReadAloudSettingsGateway> { object : ReadAloudSettingsGateway {
+                    override val settings = MutableStateFlow(ReadAloudSettings(
+                        ignoreAudioFocus = true, readAloudWakeLock = false,
+                        streamReadAloudAudio = false, ttsParagraphInterval = 100,
+                    ))
+                    override val currentSettings get() = settings.value
+                    override suspend fun update(transform: (ReadAloudSettings) -> ReadAloudSettings) {
+                        settings.value = transform(settings.value)
+                    }
+                } }
+                single<ReadSettingsGateway> { object : ReadSettingsGateway {
+                    override val settings = MutableStateFlow(ReadSettings())
+                    override val currentSettings get() = settings.value
+                    override suspend fun update(transform: (ReadSettings) -> ReadSettings) {
+                        settings.value = transform(settings.value)
+                    }
+                } }
+                single<OtherSettingsGateway> { object : OtherSettingsGateway {
+                    override val settings = MutableStateFlow(OtherSettings())
+                    override val currentSettings get() = settings.value
+                    override suspend fun update(transform: (OtherSettings) -> OtherSettings) {
+                        settings.value = transform(settings.value)
+                    }
+                } }
+            })
+        }
         setStatic("isRun", false)
         ReadBook.clearCurrentBook()
         setStatic("stopRequested", false)
         setStatic("pause", false)
-        ReadAloud.httpTTS = HttpTTS(id = 2443, name = "test", url = "http://localhost/unused")
-        db.httpTTSDao.insert(requireNotNull(ReadAloud.httpTTS))
+        setCoordinatorRoute(ReadAloudVoice.ENGINE_CLOUD, VOICE_ID)
         service = Robolectric.buildService(HttpReadAloudService::class.java).get()
         service.contentList = listOf("下一段")
         val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader,
@@ -137,6 +152,7 @@ class HttpReadAloudParagraphResumeTest {
             }
         }
         ReadAloud.httpTTS = null
+        setCoordinatorRoute(ReadAloudVoice.ENGINE_UNCONFIGURED, "")
         BaseReadAloudService.requestStop()
         ReadBook.stopAutoSaveSession()
         fixture.close()
@@ -206,13 +222,26 @@ class HttpReadAloudParagraphResumeTest {
     private fun pendingJob() = service.execute(context = dispatcher) { awaitCancellation() }
 
     private fun cacheCurrentParagraph() {
-        val synthesis = HttpReadAloudService::class.java.getDeclaredMethod(
-            "cueSynthesisFor", Int::class.javaPrimitiveType, HttpTTS::class.java,
-            Boolean::class.javaPrimitiveType,
-        ).apply { isAccessible = true }.invoke(service, 0, ReadAloud.httpTTS, false)!!
-        val name = synthesis.javaClass.getDeclaredField("fileName").apply {
-            isAccessible = true
-        }.get(synthesis) as String
+        val voice = preCacheVoiceForCue(
+            cue = null,
+            defaultRoute = SpeechEngineRoute(
+                engineType = ReadAloudVoice.ENGINE_CLOUD,
+                engineId = FISH_ENGINE_ID,
+                speakerId = VOICE_ID,
+            ),
+        )
+        val sourceKey = preCacheSourceKeyForCue(
+            routedVoice = voice,
+            cue = null,
+            cloudEngine = fishEngine,
+            enableSpeechEmotion = true,
+        )
+        val name = preCacheSpeakFileName(
+            content = "下一段",
+            chapterTitle = "",
+            sourceKey = sourceKey,
+            speechRate = 0,
+        )
         File(cacheDirectory, "$name.mp3").writeBytes(byteArrayOf(1, 2, 3))
     }
 
@@ -230,6 +259,22 @@ class HttpReadAloudParagraphResumeTest {
         }
         dispatcher.scheduler.runCurrent()
         assertTrue("Async playback operation did not finish", done())
+    }
+
+    private fun setCoordinatorRoute(engineType: String, speakerId: String) {
+        setReadAloudField("coordinatorDefaultEngineType", engineType)
+        setReadAloudField(
+            "coordinatorDefaultEngineId",
+            if (engineType == ReadAloudVoice.ENGINE_CLOUD) FISH_ENGINE_ID else "",
+        )
+        setReadAloudField("coordinatorDefaultSpeakerId", speakerId)
+    }
+
+    private fun setReadAloudField(name: String, value: Any) {
+        ReadAloud::class.java.getDeclaredField(name).apply {
+            isAccessible = true
+            set(ReadAloud, value)
+        }
     }
 
     private fun setStatic(name: String, value: Any) {
@@ -251,4 +296,19 @@ class HttpReadAloudParagraphResumeTest {
             isAccessible = true
             get(service)
         }
+
+    private class FakeCloudTtsEngineGateway(
+        private val engine: CloudTtsEngine,
+    ) : CloudTtsEngineGateway {
+        override fun observeAll(): Flow<List<CloudTtsEngine>> = flowOf(listOf(engine))
+        override suspend fun getAll(): List<CloudTtsEngine> = listOf(engine)
+        override suspend fun get(id: String): CloudTtsEngine? = engine.takeIf { it.id == id }
+        override suspend fun upsert(engine: CloudTtsEngine) = Unit
+        override suspend fun delete(engine: CloudTtsEngine) = Unit
+    }
+
+    private companion object {
+        const val FISH_ENGINE_ID = "fish-paragraph-resume"
+        const val VOICE_ID = "fish-voice-a"
+    }
 }

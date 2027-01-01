@@ -9,7 +9,6 @@ import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
-import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import kotlinx.collections.immutable.ImmutableList
@@ -102,11 +101,6 @@ private fun resolveGlobalDefaultVoice(
 ): ReadAloudVoice? {
     if (ttsEngine.isNullOrBlank()) return null
     val candidates = voices.filter { it.enabled && it.available && !it.excluded }
-    candidates.firstOrNull {
-        it.engineType == ReadAloudVoice.ENGINE_HTTP &&
-            it.engineId == ttsEngine &&
-            it.speakerId.isBlank()
-    }?.let { return it }
     val cloudSelection = GSON.fromJsonObject<ReadAloudEngineSelection>(ttsEngine).getOrNull()
     if (cloudSelection != null && cloudSelection.engineType == ReadAloudVoice.ENGINE_CLOUD) {
         val cloudEngineType = cloudSelection.engineType
@@ -116,12 +110,6 @@ private fun resolveGlobalDefaultVoice(
             it.engineType == cloudEngineType &&
                 it.engineId == cloudEngineId &&
                 it.speakerId == cloudSpeakerId
-        }?.let { return it }
-    }
-    val systemVoiceId = GSON.fromJsonObject<SelectItem<String>>(ttsEngine).getOrNull()?.value
-    if (systemVoiceId != null) {
-        candidates.firstOrNull {
-            it.engineType == ReadAloudVoice.ENGINE_SYSTEM && it.engineId == systemVoiceId
         }?.let { return it }
     }
     return null

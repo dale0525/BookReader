@@ -47,8 +47,7 @@ class ReadBookDomainSplitBoundaryTest {
             "ui/book/read/ReadBookController.kt",
             "ui/book/readaloud/player/ReadAloudPlayerCoordinator.kt",
             "service/BaseReadAloudService.kt",
-            "service/TTSReadAloudService.kt",
-            "service/HttpReadAloudService.kt",
+                "service/HttpReadAloudService.kt",
         )
         runtimeFiles.forEach { path ->
             val source = mainSourceFile("io/legado/app/$path").readText()

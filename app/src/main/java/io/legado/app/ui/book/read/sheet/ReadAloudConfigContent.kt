@@ -299,10 +299,6 @@ fun ReadAloudConfigContent(
                         onClick = { onIntent(ReadBookIntent.OpenTtsEnginesAndVoices()) },
                     )
                     TinyClickableSettingItem(
-                        title = stringResource(R.string.sys_tts_config),
-                        onClick = { onIntent(ReadBookIntent.OpenSystemTtsSettings) },
-                    )
-                    TinyClickableSettingItem(
                         title = stringResource(R.string.tts_cache_manage),
                         description = stringResource(R.string.tts_cache_manage_summary),
                         onClick = { onIntent(ReadBookIntent.OpenTtsCache) },
