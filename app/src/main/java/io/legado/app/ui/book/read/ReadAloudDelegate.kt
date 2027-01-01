@@ -95,6 +95,7 @@ class ReadAloudDelegate(
     /** 订阅朗读设置，投影进 UiState。VM 构造时调一次。 */
     fun collectPreferences() {
         scope.launch {
+            readAloudSettingsRepository.ensureAudioPreDownloadNumMigrated()
             readAloudSettingsRepository.preferences.collect { prefs ->
                 host.updateState {
                     it.copy(

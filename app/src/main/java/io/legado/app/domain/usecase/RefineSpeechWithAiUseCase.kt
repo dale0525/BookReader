@@ -36,22 +36,35 @@ class RefineSpeechWithAiUseCase(
     private val chapterSpeechGateway: ChapterSpeechGateway,
 ) {
 
-    suspend fun resolverVersion(
+    private data class SpeechAnalysisSnapshot(
+        val preset: AiTaskPresetConfig,
+        val effectiveParams: AiGenerationParams,
+        val effectiveReasoning: AiReasoningLevel,
+        val resolverVersion: String,
+    )
+
+    /**
+     * 一次性解析任务预设、有效推理档位、policy.identifier 与角色/提示词指纹；
+     * AI 请求与 resolverVersion 必须消费同一份快照，避免解析期间预设变化导致版本与请求不一致。
+     */
+    private suspend fun buildAnalysisSnapshot(
         bookUrl: String,
         mode: SpeechAnalysisMode,
         policy: ContentSplitPolicy,
-    ): String {
-        if (mode == SpeechAnalysisMode.Rule) return ruleResolverVersion(policy)
+        reasoningLevel: AiReasoningLevel?,
+    ): SpeechAnalysisSnapshot {
         val preset = resolvePreset()
+        val effectiveParams = speechAnalysisParams(preset, reasoningLevel)
+        val effectiveReasoning = effectiveReasoningLevel(preset, reasoningLevel)
         val profiles = activeProfiles(bookUrl)
         val characterRevision = profiles
             .sortedBy(BookCharacterProfile::id)
             .joinToString("|") { "${it.id}:${it.updatedAt}" }
         val promptHash = MD5Utils.md5Encode(systemPrompt(preset, mode))
-        val effectiveReasoning = speechAnalysisParams(preset).reasoningLevel
-        return listOf(
+        val version = listOf(
             // 与纯规则分段共用同一前缀，AI 结果才不会被误判成规则模式
             ruleResolverVersion(policy),
+            policy.identifier,
             VERSION,
             mode.storageValue,
             preset.model.id,
@@ -59,6 +72,22 @@ class RefineSpeechWithAiUseCase(
             effectiveReasoning.storageValue,
             MD5Utils.md5Encode(characterRevision),
         ).joinToString(":")
+        return SpeechAnalysisSnapshot(
+            preset = preset,
+            effectiveParams = effectiveParams,
+            effectiveReasoning = effectiveReasoning,
+            resolverVersion = version,
+        )
+    }
+
+    suspend fun resolverVersion(
+        bookUrl: String,
+        mode: SpeechAnalysisMode,
+        policy: ContentSplitPolicy,
+        reasoningLevel: AiReasoningLevel? = null,
+    ): String {
+        if (mode == SpeechAnalysisMode.Rule) return ruleResolverVersion(policy)
+        return buildAnalysisSnapshot(bookUrl, mode, policy, reasoningLevel).resolverVersion
     }
 
     suspend operator fun invoke(
@@ -91,11 +120,19 @@ class RefineSpeechWithAiUseCase(
             analysisResult.segments.all { it.userLocked || it.source == SpeechResolutionSource.Ai }
         val queuedNow = queuedSegmentIdsProvider?.invoke() ?: queuedSegmentIds
         // 全 AI 缓存命中只跳过 AI 网络生成，不跳过下方的权威锁事务合并与情绪边界投影。
+        var analysisSnapshot: SpeechAnalysisSnapshot? = null
         val refined = if (fullAiCacheHit) {
             analysisResult.segments
         } else {
             val profiles = activeProfiles(analysisResult.analysis.bookUrl)
-            val preset = resolvePreset()
+            val snapshot = buildAnalysisSnapshot(
+                bookUrl = analysisResult.analysis.bookUrl,
+                mode = mode,
+                policy = policy,
+                reasoningLevel = reasoningLevel,
+            ).also { analysisSnapshot = it }
+            val preset = snapshot.preset
+            val effectiveParams = snapshot.effectiveParams
             val protected = analysisResult.segments.any(ChapterSpeechSegment::userLocked) ||
                 queuedNow.isNotEmpty()
             when (mode) {
@@ -104,7 +141,7 @@ class RefineSpeechWithAiUseCase(
                     analysisResult = analysisResult,
                     profiles = profiles,
                     preset = preset,
-                    reasoningLevel = reasoningLevel,
+                    params = effectiveParams,
                     now = now,
                     queuedSegmentIds = queuedNow,
                     includeAi = forceRefresh,
@@ -117,12 +154,12 @@ class RefineSpeechWithAiUseCase(
                     // 钉回，绝不覆盖 userLocked=true，同时保证重新分析真的向 AI 发了请求。
                     if (!policy.allowRoleSplits || (protected && !forceRefresh)) {
                         completeRuleSegments(
-                            analysisResult, profiles, preset, reasoningLevel, now,
+                            analysisResult, profiles, preset, effectiveParams, now,
                             queuedNow, includeAi = forceRefresh,
                         )
                     } else {
                         understandAtoms(
-                            analysisResult, paragraphs, profiles, preset, reasoningLevel, now,
+                            analysisResult, paragraphs, profiles, preset, effectiveParams, now,
                         )
                     }
                 }
@@ -132,9 +169,15 @@ class RefineSpeechWithAiUseCase(
         // 相关/旧 AI 配置版本最新 DB 片段，按正文范围保留最新 userLocked=true 与已入队段。
         val relatedResolverVersions = buildList {
             add(ruleResolverVersion(policy))
-            runCatching {
-                resolverVersion(analysisResult.analysis.bookUrl, mode, policy)
-            }.getOrNull()?.let(::add)
+            val resolvedVersion = analysisSnapshot?.resolverVersion ?: runCatching {
+                buildAnalysisSnapshot(
+                    bookUrl = analysisResult.analysis.bookUrl,
+                    mode = mode,
+                    policy = policy,
+                    reasoningLevel = reasoningLevel,
+                ).resolverVersion
+            }.getOrNull()
+            resolvedVersion?.let(::add)
         }.filter { it != analysisResult.analysis.resolverVersion }
             .distinct()
         val status = if (refined.any { segment ->
@@ -359,7 +402,7 @@ class RefineSpeechWithAiUseCase(
         analysisResult: ChapterSpeechAnalysisResult,
         profiles: List<BookCharacterProfile>,
         preset: AiTaskPresetConfig,
-        reasoningLevel: AiReasoningLevel?,
+        params: AiGenerationParams,
         now: Long,
         queuedSegmentIds: Set<String>,
         /** 强制重新分析时把已是 AI 来源的未锁定段也重新交给 AI 决策。 */
@@ -395,7 +438,7 @@ class RefineSpeechWithAiUseCase(
             // 单条级容错：某一条 AI 输出非法（未知 segmentId/characterId、坏 JSON 项）只丢这一条，
             // 其余照常应用、缺的保持规则结果，绝不整章报废。
             parseSegmentDecisions(
-                generate(preset, SpeechAnalysisMode.RuleWithAi, payload, reasoningLevel)
+                generate(preset, SpeechAnalysisMode.RuleWithAi, payload, params)
             ).forEach { decision ->
                 if (decision.segmentId !in chunkIds) return@forEach
                 if (decision.characterId != null && profiles.none { it.id == decision.characterId }) {
@@ -433,7 +476,7 @@ class RefineSpeechWithAiUseCase(
         paragraphs: List<CanonicalSpeechParagraph>,
         profiles: List<BookCharacterProfile>,
         preset: AiTaskPresetConfig,
-        reasoningLevel: AiReasoningLevel?,
+        params: AiGenerationParams,
         now: Long,
     ): List<ChapterSpeechSegment> {
         val atoms = paragraphs.flatMap(AiSpeechAtomizer::atomize)
@@ -450,7 +493,7 @@ class RefineSpeechWithAiUseCase(
                 },
             )
             val rawGroups = parseAtomGroups(
-                generate(preset, SpeechAnalysisMode.AiUnderstanding, payload, reasoningLevel)
+                generate(preset, SpeechAnalysisMode.AiUnderstanding, payload, params)
             )
             val atomsById = chunk.associateBy { it.id }
             val chunkOrder = chunk.mapIndexed { index, atom -> atom.id to index }.toMap()
@@ -641,7 +684,7 @@ class RefineSpeechWithAiUseCase(
         preset: AiTaskPresetConfig,
         mode: SpeechAnalysisMode,
         payload: Any,
-        reasoningLevel: AiReasoningLevel?,
+        params: AiGenerationParams,
     ): String = aiTextGateway.generate(
         AiGenerateRequest(
             model = preset.model,
@@ -649,7 +692,7 @@ class RefineSpeechWithAiUseCase(
                 AiMessage(AiMessageRole.SYSTEM, systemPrompt(preset, mode)),
                 AiMessage(AiMessageRole.USER, GSON.toJson(payload)),
             ),
-            params = speechAnalysisParams(preset, reasoningLevel),
+            params = params,
         )
     ).getOrThrow().text
 
@@ -811,6 +854,13 @@ class RefineSpeechWithAiUseCase(
  * `reasoning_content` and the strict JSON contract of this task fails. AUTO keeps the presets in
  * charge, mirroring [io.legado.app.domain.usecase.IdentifyBookCharactersUseCase.identifyStream].
  */
+internal fun effectiveReasoningLevel(
+    preset: AiTaskPresetConfig,
+    reasoningLevel: AiReasoningLevel? = null,
+): AiReasoningLevel = reasoningLevel
+    ?.takeUnless { it == AiReasoningLevel.AUTO }
+    ?: preset.params.reasoningLevel
+
 internal fun speechAnalysisParams(
     preset: AiTaskPresetConfig,
     reasoningLevel: AiReasoningLevel? = null,
@@ -818,7 +868,5 @@ internal fun speechAnalysisParams(
     temperature = 0f,
     reasoningLevel = reasoningLevel
         ?.takeUnless { it == AiReasoningLevel.AUTO }
-        ?: preset.params.reasoningLevel
-            .takeUnless { it == AiReasoningLevel.AUTO }
-        ?: AiReasoningLevel.OFF,
+        ?: preset.params.reasoningLevel,
 )

@@ -10,6 +10,7 @@ import io.legado.app.support.InMemoryAppDatabaseFixture
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -106,6 +107,29 @@ class BookCastStoreVoiceChangeTest {
         )!!
         assertEquals("voice-new", binding.voiceId)
         assertTrue(binding.locked)
+    }
+
+    @Test
+    fun `create character with empty voice auto picks unlocked binding`() = runBlocking {
+        seedVoice("voice-auto")
+
+        val created = BookCastStore.createCharacter(
+            bookUrl = bookUrl,
+            name = "王五",
+            poolLabel = "男青年",
+            voiceId = "",
+        )
+
+        assertTrue(created)
+        val row = db.castCharacterDao.getByBook(bookUrl).single()
+        assertEquals("voice-auto", row.voiceId)
+        val binding = db.readAloudVoiceDao.getBinding(
+            bookUrl,
+            BookVoiceBinding.SUBJECT_CHARACTER,
+            row.id,
+        )!!
+        assertEquals("voice-auto", binding.voiceId)
+        assertFalse(binding.locked)
     }
 
     private suspend fun seedVoice(id: String) {

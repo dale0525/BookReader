@@ -48,6 +48,7 @@ import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
+import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
 import io.legado.app.domain.model.readaloud.ContentSplitPolicy
@@ -59,8 +60,11 @@ import io.legado.app.domain.model.readaloud.mergeSmartSpeechUnits
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.RoutedSpeechVoice
 import io.legado.app.domain.model.readaloud.SpeechAnalysisMode
+import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechEngineRoute
+import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
+import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.SpeechVoiceRouter
 import io.legado.app.domain.model.readaloud.SpeechVoiceSelection
@@ -1198,12 +1202,6 @@ class HttpReadAloudService : BaseReadAloudService(),
             contentSplitMode = contentSplitMode,
         )
         val splitPolicy = contentSplitPolicy(contentSplitMode)
-        val plan = buildSpeechPlan(
-            bookUrl = book.bookUrl,
-            chapterIndex = chapter.index,
-            paragraphs = readAloudChapter.canonicalSpeechParagraphs(splitByPage, splitPolicy),
-            splitPolicy = splitPolicy,
-        )
         // 与实时朗读共用同一条标题判定：预合成文件名与播放队列必须逐句对齐，
         // 否则开关关掉后播放端少一条 cue，整章文件下标会错位
         val paragraphs = readAloudChapter.readAloudParagraphs(splitByPage, splitPolicy)
@@ -1213,18 +1211,17 @@ class HttpReadAloudService : BaseReadAloudService(),
             hasReadableParagraphs = paragraphs.isNotEmpty(),
             startsAtChapterBeginning = true,
         )
-        val queue = runCatching {
-            buildPlaybackQueue(book.bookUrl, plan)
-                .let { if (speakTitle) it.withChapterTitle(displayTitle) else it }
-        }.getOrDefault(ReadAloudPlaybackQueue.Empty)
-        val contentList = if (!queue.isEmpty) {
-            queue.cues.map { it.text }
-        } else {
-            // 与实时朗读同一份单元集合：不发声段不进列表，预合成文件名才会与播放时对上
-            val titleUnits = if (speakTitle) listOf(displayTitle.trim()).filter { it.isNotEmpty() } else emptyList()
-            titleUnits + paragraphs.map { it.text }
-        }
-        return PreDownloadChapter(displayTitle, queue, contentList)
+        val speechQueue = buildPreCacheSpeechQueue(
+            bookUrl = book.bookUrl,
+            chapterIndex = chapter.index,
+            canonicalParagraphs = readAloudChapter.canonicalSpeechParagraphs(splitByPage, splitPolicy),
+            chapterText = input.source.semanticContent,
+            splitPolicy = splitPolicy,
+            enableSpeechEmotion = readAloudSettings.enableSpeechEmotion,
+            displayTitle = displayTitle,
+            speakTitle = speakTitle,
+        )
+        return PreDownloadChapter(displayTitle, speechQueue.queue, speechQueue.contentList)
     }
 
     private suspend fun preDownloadAudios() {
@@ -2181,14 +2178,6 @@ internal object ChapterPreCachePlanLoader {
             mode = resolveContentSplitMode(contentSplitMode),
             storedSymbols = ReadConfig.contentSplitSymbols,
         )
-        val plan = buildPreCacheSpeechPlan(
-            bookUrl = book.bookUrl,
-            chapterIndex = chapter.index,
-            paragraphs = readAloudChapter.canonicalSpeechParagraphs(splitByPage, splitPolicy),
-            splitPolicy = splitPolicy,
-            enableSpeechEmotion = settings.enableSpeechEmotion,
-            readOnly = readOnly,
-        )
         val paragraphs = readAloudChapter.readAloudParagraphs(splitByPage, splitPolicy)
         val speakTitle = shouldSpeakChapterTitle(
             readTitleEnabled = settings.readChapterTitle,
@@ -2196,18 +2185,19 @@ internal object ChapterPreCachePlanLoader {
             hasReadableParagraphs = paragraphs.isNotEmpty(),
             startsAtChapterBeginning = true,
         )
-        val queue = runCatching {
-            buildPreCachePlaybackQueue(book.bookUrl, plan)
-                .let { if (speakTitle) it.withChapterTitle(displayTitle) else it }
-        }.getOrDefault(ReadAloudPlaybackQueue.Empty)
-        val contentList = if (!queue.isEmpty) {
-            queue.cues.map { it.text }
-        } else {
-            val titleUnits = if (speakTitle) {
-                listOf(displayTitle.trim()).filter { it.isNotEmpty() }
-            } else emptyList()
-            titleUnits + paragraphs.map { it.text }
-        }
+        val speechQueue = buildPreCacheSpeechQueue(
+            bookUrl = book.bookUrl,
+            chapterIndex = chapter.index,
+            canonicalParagraphs = readAloudChapter.canonicalSpeechParagraphs(splitByPage, splitPolicy),
+            chapterText = input.source.semanticContent,
+            splitPolicy = splitPolicy,
+            enableSpeechEmotion = settings.enableSpeechEmotion,
+            displayTitle = displayTitle,
+            speakTitle = speakTitle,
+            readOnly = readOnly,
+        )
+        val queue = speechQueue.queue
+        val contentList = speechQueue.contentList
         val speechRate = preCacheSynthesisSpeechRate(settings)
         val items = ArrayList<PreCacheCueItem>(contentList.size)
         var cloudGateway: CloudTtsEngineGateway? = null
@@ -2299,77 +2289,186 @@ internal object ChapterPreCachePlanLoader {
     private fun resolveContentSplitMode(mode: ReadAloudContentSplitMode): ReadAloudContentSplitMode =
         ContentSplitPolicies.resolve(mode, ReadConfig.useMultiSpeaker)
 
-    private suspend fun buildPreCacheSpeechPlan(
-        bookUrl: String,
-        chapterIndex: Int,
-        paragraphs: List<CanonicalSpeechParagraph>,
-        splitPolicy: ContentSplitPolicy,
-        enableSpeechEmotion: Boolean,
-        readOnly: Boolean = false,
-    ): List<SpeechPlanItem> {
-        if (bookUrl.isEmpty()) return emptyList()
-        if (!readOnly) {
-            runCatching { LegacyVoiceBindingBackfill.backfill(bookUrl) }
-        }
-        val multiSpeakerOn = ReadConfig.useMultiSpeaker
-        // 关闭多角色时仍生成统一旁白计划，预缓存与实时播放共用同一份 ~250 字合并队列。
+}
+/**
+ * 预缓存统一的计划/队列构建：计划为空或队列构建失败时回退到单旁白 SmartMerge（~250 字），
+ * 仍无法构建则显式抛错，绝不静默回退到未合并逐句合成。
+ */
+internal data class PreCacheSpeechQueue(
+    val queue: ReadAloudPlaybackQueue,
+    val contentList: List<String>,
+)
+
+internal suspend fun buildPreCacheSpeechQueue(
+    bookUrl: String,
+    chapterIndex: Int,
+    canonicalParagraphs: List<CanonicalSpeechParagraph>,
+    chapterText: String,
+    splitPolicy: ContentSplitPolicy,
+    enableSpeechEmotion: Boolean,
+    displayTitle: String,
+    speakTitle: Boolean,
+    readOnly: Boolean = false,
+): PreCacheSpeechQueue {
+    val plan = buildPreCacheSpeechPlan(
+        bookUrl = bookUrl,
+        chapterIndex = chapterIndex,
+        paragraphs = canonicalParagraphs,
+        chapterText = chapterText,
+        splitPolicy = splitPolicy,
+        enableSpeechEmotion = enableSpeechEmotion,
+        readOnly = readOnly,
+    )
+    val initialQueue = runCatching { buildPreCachePlaybackQueue(bookUrl, plan) }
+        .getOrDefault(ReadAloudPlaybackQueue.Empty)
+    val queue = if (!initialQueue.isEmpty) {
+        initialQueue
+    } else {
+        val fallbackPlan = buildFallbackNarratorPlan(
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+            canonicalParagraphs = canonicalParagraphs,
+            chapterText = chapterText,
+            splitPolicy = splitPolicy,
+        )
+        runCatching { buildPreCachePlaybackQueue(bookUrl, fallbackPlan) }
+            .getOrDefault(ReadAloudPlaybackQueue.Empty)
+    }
+    if (queue.isEmpty) {
+        throw NoStackTraceException("无法构建预缓存朗读队列：book=$bookUrl chapter=$chapterIndex")
+    }
+    val titledQueue = if (speakTitle) queue.withChapterTitle(displayTitle) else queue
+    return PreCacheSpeechQueue(
+        queue = titledQueue,
+        contentList = titledQueue.cues.map { it.text },
+    )
+}
+
+private suspend fun buildPreCacheSpeechPlan(
+    bookUrl: String,
+    chapterIndex: Int,
+    paragraphs: List<CanonicalSpeechParagraph>,
+    chapterText: String,
+    splitPolicy: ContentSplitPolicy,
+    enableSpeechEmotion: Boolean,
+    readOnly: Boolean = false,
+): List<SpeechPlanItem> {
+    if (bookUrl.isEmpty() || paragraphs.isEmpty()) return emptyList()
+    if (!readOnly) {
+        runCatching { LegacyVoiceBindingBackfill.backfill(bookUrl) }
+    }
+    val multiSpeakerOn = ReadConfig.useMultiSpeaker
+    // 关闭多角色时仍生成统一旁白计划，预缓存与实时播放共用同一份 ~250 字合并队列。
+    val rulePlan = runCatching {
         val prepareSpeechPlan: PrepareChapterSpeechPlanUseCase =
             GlobalContext.get().get<PrepareChapterSpeechPlanUseCase>()
-        val rulePlan = runCatching {
-            prepareSpeechPlan(
-                bookUrl = bookUrl,
-                chapterIndex = chapterIndex,
-                paragraphs = paragraphs,
-                analysisMode = SpeechAnalysisMode.Rule,
-                analysisReasoningLevel = null,
-                useMultiSpeaker = multiSpeakerOn,
-                policy = splitPolicy,
-                enableSpeechEmotion = enableSpeechEmotion,
-                onDegrade = {},
-                onVoiceFallback = {},
-            )
-        }.onFailure {
-            AppLog.put("生成多角色朗读计划失败，使用原朗读方式", it)
-        }.getOrDefault(emptyList())
-        val overlay = runCatching {
-            CastSpeechOverlay.apply(
-                bookUrl = bookUrl,
-                chapterIndex = chapterIndex,
-                paragraphs = paragraphs,
-                plan = rulePlan,
-                onVoiceFallback = {},
-            )
-        }.onFailure {
-            AppLog.put("多角色分配覆盖失败，本章按原计划朗读", it)
-        }.getOrDefault(rulePlan)
-        return if (splitPolicy.mode == ReadAloudContentSplitMode.SmartMerge) {
-            mergeSmartSpeechUnits(overlay)
-        } else {
-            overlay
-        }
+        prepareSpeechPlan(
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+            paragraphs = paragraphs,
+            analysisMode = SpeechAnalysisMode.Rule,
+            analysisReasoningLevel = null,
+            useMultiSpeaker = multiSpeakerOn,
+            policy = splitPolicy,
+            enableSpeechEmotion = enableSpeechEmotion,
+            onDegrade = {},
+            onVoiceFallback = {},
+        )
+    }.onFailure {
+        AppLog.put("生成多角色朗读计划失败，使用原朗读方式", it)
+    }.getOrDefault(emptyList())
+    val overlay = runCatching {
+        CastSpeechOverlay.apply(
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+            paragraphs = paragraphs,
+            plan = rulePlan,
+            onVoiceFallback = {},
+        )
+    }.onFailure {
+        AppLog.put("多角色分配覆盖失败，本章按原计划朗读", it)
+    }.getOrDefault(rulePlan)
+    return if (splitPolicy.mode == ReadAloudContentSplitMode.SmartMerge) {
+        mergeSmartSpeechUnits(overlay, chapterText = chapterText)
+    } else {
+        overlay
     }
+}
 
-    private suspend fun buildPreCachePlaybackQueue(
-        bookUrl: String,
-        plan: List<SpeechPlanItem>,
-    ): ReadAloudPlaybackQueue {
-        if (plan.isEmpty()) return ReadAloudPlaybackQueue.Empty
-        val narration = try {
-            val buildSpeechPlan: BuildSpeechPlanUseCase =
-                GlobalContext.get().get<BuildSpeechPlanUseCase>()
-            buildSpeechPlan.narrationVoice(bookUrl, useMultiSpeaker = ReadConfig.useMultiSpeaker)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.put("读取章标题音色失败，标题使用默认引擎\n${e.localizedMessage}", e)
-            SpeechVoiceSelection()
-        }
-        return runCatching {
-            ReadAloudPlaybackQueue.from(plan, narration)
-        }.onFailure {
-            AppLog.put("创建多角色播放队列失败，使用原朗读方式\n${it.localizedMessage}", it)
-        }.getOrDefault(ReadAloudPlaybackQueue.Empty)
+private suspend fun buildFallbackNarratorPlan(
+    bookUrl: String,
+    chapterIndex: Int,
+    canonicalParagraphs: List<CanonicalSpeechParagraph>,
+    chapterText: String,
+    splitPolicy: ContentSplitPolicy,
+): List<SpeechPlanItem> {
+    if (canonicalParagraphs.isEmpty()) return emptyList()
+    val narrator = runCatching {
+        val buildSpeechPlan: BuildSpeechPlanUseCase =
+            GlobalContext.get().get<BuildSpeechPlanUseCase>()
+        buildSpeechPlan.narrationVoice(bookUrl, useMultiSpeaker = false)
+    }.getOrDefault(SpeechVoiceSelection())
+    val contentHash = SpeechIdentity.chapterContentHash(canonicalParagraphs)
+    val analysisId = SpeechIdentity.analysisId(
+        bookUrl = bookUrl,
+        chapterIndex = chapterIndex,
+        contentHash = contentHash,
+        resolverVersion = "precache-fallback:${splitPolicy.identifier}",
+    )
+    val items = canonicalParagraphs.mapNotNull { paragraph ->
+        if (paragraph.text.isEmpty()) return@mapNotNull null
+        val segment = ChapterSpeechSegment(
+            id = SpeechIdentity.segmentId(
+                analysisId = analysisId,
+                paragraphIndex = paragraph.index,
+                start = 0,
+                end = paragraph.text.length,
+            ),
+            analysisId = analysisId,
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+            paragraphIndex = paragraph.index,
+            start = 0,
+            end = paragraph.text.length,
+            chapterPosition = paragraph.chapterPosition,
+            text = paragraph.text,
+            roleType = SpeechRoleType.Narrator,
+            characterId = null,
+            characterName = "",
+            emotion = SpeechEmotion.Neutral.storageValue,
+            confidence = 1f,
+            source = SpeechResolutionSource.Rule,
+            userLocked = false,
+        )
+        SpeechPlanItem(
+            segment = segment,
+            voice = narrator.voice,
+            fallbackVoices = narrator.fallbackVoices,
+        )
     }
+    return mergeSmartSpeechUnits(items, chapterText = chapterText)
+}
+
+private suspend fun buildPreCachePlaybackQueue(
+    bookUrl: String,
+    plan: List<SpeechPlanItem>,
+): ReadAloudPlaybackQueue {
+    if (plan.isEmpty()) return ReadAloudPlaybackQueue.Empty
+    val narration = try {
+        val buildSpeechPlan: BuildSpeechPlanUseCase =
+            GlobalContext.get().get<BuildSpeechPlanUseCase>()
+        buildSpeechPlan.narrationVoice(bookUrl, useMultiSpeaker = ReadConfig.useMultiSpeaker)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLog.put("读取章标题音色失败，标题使用默认引擎\n${e.localizedMessage}", e)
+        SpeechVoiceSelection()
+    }
+    return runCatching {
+        ReadAloudPlaybackQueue.from(plan, narration)
+    }.onFailure {
+        AppLog.put("创建多角色播放队列失败，使用原朗读方式\n${it.localizedMessage}", it)
+    }.getOrDefault(ReadAloudPlaybackQueue.Empty)
 }
 
 /** 音频仅合成定位点后的文字，其时间轴须映射到裁剪后的段落范围。 */

@@ -25,50 +25,73 @@ class SmartMergeSpeechUnitsTest {
     private val otherVoice = narratorVoice.copy(id = "voice-other", speakerId = "other")
 
     @Test
-    fun `adjacent same speaker units merge with real newline up to soft cap`() {
-        val a = item("甲".repeat(125), start = 0, paragraph = 0, id = "a")
-        val b = item("乙".repeat(124), start = 130, paragraph = 1, id = "b")
+    fun `adjacent same speaker units merge with real chapter separator up to soft cap`() {
+        val aText = "甲".repeat(125)
+        val bText = "乙".repeat(124)
+        val chapterText = "$aText\n$bText"
+        val a = item(aText, start = 0, paragraph = 0, id = "a", chapterPosition = 0)
+        val b = item(bText, start = 0, paragraph = 1, id = "b", chapterPosition = 126)
 
-        val merged = mergeSmartSpeechUnits(listOf(a, b))
+        val merged = mergeSmartSpeechUnits(listOf(a, b), chapterText = chapterText)
 
         assertEquals(1, merged.size)
-        assertEquals(250, merged.single().segment.text.length)
-        assertEquals(a.segment.text + "\n" + b.segment.text, merged.single().segment.text)
-        assertTrue(merged.single().segment.text.contains('\n'))
-        assertEquals(listOf("a", "b"), merged.single().sourceSegmentIds)
+        val only = merged.single()
+        assertEquals(250, only.segment.text.length)
+        assertEquals(chapterText, only.segment.text)
+        assertTrue(only.segment.text.contains('\n'))
+        // 合并文本是原章节文本的精确切片，chapterStart 仍为首块原坐标
+        assertEquals(0, only.segment.chapterPosition)
+        assertEquals(chapterText, chapterText.substring(0, only.segment.text.length))
+        assertEquals(listOf("a", "b"), only.sourceSegmentIds)
+        assertEquals(listOf("a", "b"), only.sourceSegments.map { it.id })
     }
 
     @Test
-    fun `exceeding soft cap starts a new group`() {
-        val a = item("甲".repeat(125), start = 0, paragraph = 0, id = "a")
-        val b = item("乙".repeat(125), start = 130, paragraph = 1, id = "b")
+    fun `separator counts toward 250 char budget`() {
+        val aText = "甲".repeat(125)
+        val bText = "乙".repeat(125)
+        val chapterText = "$aText\n$bText"
+        val a = item(aText, start = 0, paragraph = 0, id = "a", chapterPosition = 0)
+        val b = item(bText, start = 0, paragraph = 1, id = "b", chapterPosition = 126)
 
-        val merged = mergeSmartSpeechUnits(listOf(a, b))
+        val merged = mergeSmartSpeechUnits(listOf(a, b), chapterText = chapterText)
 
+        // 125 + 1 separator + 125 = 251 > 250
         assertEquals(2, merged.size)
-        assertEquals(a.segment.text, merged[0].segment.text)
-        assertEquals(b.segment.text, merged[1].segment.text)
+        assertEquals(aText, merged[0].segment.text)
+        assertEquals(bText, merged[1].segment.text)
+        assertEquals(0, merged[0].segment.chapterPosition)
+        assertEquals(126, merged[1].segment.chapterPosition)
     }
 
     @Test
     fun `single unit longer than cap stands alone untruncated`() {
-        val long = item("长".repeat(300), start = 0, paragraph = 0, id = "long")
-        val next = item("短句。", start = 301, paragraph = 1, id = "next")
+        val longText = "长".repeat(300)
+        val nextText = "短句。"
+        val chapterText = "$longText\n$nextText"
+        val long = item(longText, start = 0, paragraph = 0, id = "long", chapterPosition = 0)
+        val next = item(nextText, start = 0, paragraph = 1, id = "next", chapterPosition = 301)
 
-        val merged = mergeSmartSpeechUnits(listOf(long, next))
+        val merged = mergeSmartSpeechUnits(listOf(long, next), chapterText = chapterText)
 
         assertEquals(2, merged.size)
         assertEquals(300, merged[0].segment.text.length)
         assertEquals(300, merged[0].segment.end - merged[0].segment.start)
+        assertEquals(longText, merged[0].segment.text)
+        assertEquals(0, merged[0].segment.chapterPosition)
+        assertEquals(301, merged[1].segment.chapterPosition)
     }
 
     @Test
     fun `different voice role emotion fallback or performance do not merge`() {
-        val left = item("第一句。", start = 0, paragraph = 0, id = "a")
-        val right = item("第二句。", start = 10, paragraph = 1, id = "b")
+        val leftText = "第一句。"
+        val rightText = "第二句。"
+        val chapterText = "$leftText\n$rightText"
+        val left = item(leftText, start = 0, paragraph = 0, id = "a", chapterPosition = 0)
+        val right = item(rightText, start = 0, paragraph = 1, id = "b", chapterPosition = 5)
 
         fun assertSplit(name: String, l: SpeechPlanItem, r: SpeechPlanItem) {
-            assertEquals(name, 2, mergeSmartSpeechUnits(listOf(l, r)).size)
+            assertEquals(name, 2, mergeSmartSpeechUnits(listOf(l, r), chapterText = chapterText).size)
         }
 
         assertSplit("voice", left, right.copy(voice = otherVoice))
@@ -103,63 +126,108 @@ class SmartMergeSpeechUnitsTest {
 
     @Test
     fun `neutral and empty emotion are treated as same emotion`() {
-        val a = item("第一句。", start = 0, paragraph = 0, id = "a", emotion = "")
-        val b = item("第二句。", start = 10, paragraph = 1, id = "b", emotion = "neutral")
+        val chapterText = "第一句。\n第二句。"
+        val a = item("第一句。", start = 0, paragraph = 0, id = "a", emotion = "", chapterPosition = 0)
+        val b = item("第二句。", start = 0, paragraph = 1, id = "b", emotion = "neutral", chapterPosition = 5)
 
-        assertEquals(1, mergeSmartSpeechUnits(listOf(a, b)).size)
+        assertEquals(1, mergeSmartSpeechUnits(listOf(a, b), chapterText = chapterText).size)
     }
 
     @Test
     fun `locked units never merge with anything including locked neighbors`() {
-        val a = item("第一句。", start = 0, paragraph = 0, id = "a").let {
+        val chapterText = "第一句。\n第二句。\n第三句。"
+        val a = item("第一句。", start = 0, paragraph = 0, id = "a", chapterPosition = 0).let {
             it.copy(segment = it.segment.copy(userLocked = true))
         }
-        val b = item("第二句。", start = 10, paragraph = 1, id = "b").let {
+        val b = item("第二句。", start = 0, paragraph = 1, id = "b", chapterPosition = 5).let {
             it.copy(segment = it.segment.copy(userLocked = true))
         }
-        val c = item("第三句。", start = 20, paragraph = 2, id = "c")
+        val c = item("第三句。", start = 0, paragraph = 2, id = "c", chapterPosition = 10)
 
-        assertEquals(3, mergeSmartSpeechUnits(listOf(a, b, c)).size)
+        assertEquals(3, mergeSmartSpeechUnits(listOf(a, b, c), chapterText = chapterText).size)
     }
 
     @Test
-    fun `merged playback cue keeps chapterEnd invariant and non overlapping positions`() {
-        val a = item("第一句。", start = 0, paragraph = 0, id = "a")
-        val b = item("第二句。", start = 5, paragraph = 1, id = "b")
+    fun `merged playback cue keeps chapterEnd invariant and exact chapter slice`() {
+        val chapterText = "第一句。\n第二句。"
+        val a = item("第一句。", start = 0, paragraph = 0, id = "a", chapterPosition = 0)
+        val b = item("第二句。", start = 0, paragraph = 1, id = "b", chapterPosition = 5)
 
-        val merged = mergeSmartSpeechUnits(listOf(a, b))
+        val merged = mergeSmartSpeechUnits(listOf(a, b), chapterText = chapterText)
         val queue = ReadAloudPlaybackQueue.from(merged)
 
         assertEquals(1, queue.cues.size)
         val cue = queue.cues.single()
         assertEquals(cue.chapterStart + cue.text.length, cue.chapterEnd)
         assertEquals(0, cue.chapterStart)
-        assertEquals("第一句。\n第二句。", cue.text)
+        assertEquals(chapterText.length, cue.chapterEnd)
+        assertEquals(chapterText, cue.text)
     }
 
     @Test
-    fun `overlapping chapter positions are shifted so queue does not overlap`() {
-        val a = item("第一句。", start = 0, paragraph = 0, id = "a")
-        val b = item("第二句。", start = 2, paragraph = 0, id = "b")
+    fun `overlapping chapter positions are never merged or shifted`() {
+        val a = item("第一句。", start = 0, paragraph = 0, id = "a", chapterPosition = 0)
+        val b = item("第二句。", start = 0, paragraph = 0, id = "b", chapterPosition = 2)
 
-        val merged = mergeSmartSpeechUnits(listOf(a, b))
-        val queue = ReadAloudPlaybackQueue.from(merged)
+        val merged = mergeSmartSpeechUnits(listOf(a, b), chapterText = "第一句。第二句。")
 
-        assertEquals(1, queue.cues.size)
-        assertEquals(0, queue.cues.single().chapterStart)
+        assertEquals(2, merged.size)
+        assertEquals(0, merged[0].segment.chapterPosition)
+        assertEquals(2, merged[1].segment.chapterPosition)
+        assertEquals("第一句。", merged[0].segment.text)
+        assertEquals("第二句。", merged[1].segment.text)
+    }
+
+    @Test
+    fun `missing original chapter text keeps non zero gap blocks separate but merges contiguous`() {
+        val a = item("第一句。", start = 0, paragraph = 0, id = "a", chapterPosition = 0)
+        val gap = item("第二句。", start = 0, paragraph = 1, id = "b", chapterPosition = 5)
+        val contiguous = item("第二句。", start = 0, paragraph = 0, id = "c", chapterPosition = 4)
+
+        assertEquals(2, mergeSmartSpeechUnits(listOf(a, gap), chapterText = null).size)
+        val merged = mergeSmartSpeechUnits(listOf(a, contiguous), chapterText = null)
+        assertEquals(1, merged.size)
+        assertEquals("第一句。第二句。", merged.single().segment.text)
+        assertEquals(listOf("a", "c"), merged.single().sourceSegmentIds)
+    }
+
+    @Test
+    fun `invalid ranges or mismatched original text keep blocks separate`() {
+        val chapterText = "第一句。\n第二句。"
+        val valid = item("第一句。", start = 0, paragraph = 0, id = "a", chapterPosition = 0)
+
+        val wrongText = item("错句。", start = 0, paragraph = 1, id = "b", chapterPosition = 5)
+        assertEquals(
+            2,
+            mergeSmartSpeechUnits(listOf(valid, wrongText), chapterText = chapterText).size,
+        )
+        val badRange = item("第二句。", start = 0, paragraph = 1, id = "c", chapterPosition = 5)
+            .copy(segment = item("第二句。", start = 0, paragraph = 1, id = "c", chapterPosition = 5)
+                .segment.copy(end = 99))
+        assertEquals(
+            2,
+            mergeSmartSpeechUnits(listOf(valid, badRange), chapterText = chapterText).size,
+        )
+        val outOfBounds = item("第二句。", start = 0, paragraph = 1, id = "d", chapterPosition = 100)
+        assertEquals(
+            2,
+            mergeSmartSpeechUnits(listOf(valid, outOfBounds), chapterText = chapterText).size,
+        )
     }
 
     @Test
     fun `smart merge and sentence modes produce distinct audio cache keys for same source`() {
+        val chapterText = "第一句。\n第二句。"
         val merged = mergeSmartSpeechUnits(
             listOf(
-                item("第一句。", start = 0, paragraph = 0, id = "a"),
-                item("第二句。", start = 5, paragraph = 1, id = "b"),
+                item("第一句。", start = 0, paragraph = 0, id = "a", chapterPosition = 0),
+                item("第二句。", start = 0, paragraph = 1, id = "b", chapterPosition = 5),
             ),
+            chapterText = chapterText,
         )
         val sentence = listOf(
-            item("第一句。", start = 0, paragraph = 0, id = "a"),
-            item("第二句。", start = 5, paragraph = 1, id = "b"),
+            item("第一句。", start = 0, paragraph = 0, id = "a", chapterPosition = 0),
+            item("第二句。", start = 0, paragraph = 1, id = "b", chapterPosition = 5),
         )
         val sourceKey = "cloud:voice-narrator:0:emotion"
         val mergedFile = speakFileKeyMaterial(sourceKey, speechRate = 5, content = merged.single().segment.text)
@@ -179,8 +247,8 @@ class SmartMergeSpeechUnitsTest {
                 bookUrl = "book",
                 chapterIndex = 0,
                 paragraphIndex = index,
-                start = index * 30,
-                end = index * 30 + 30,
+                start = 0,
+                end = 30,
                 chapterPosition = index * 30,
                 text = "句子${index}".padEnd(30, '。'),
                 roleType = if (index % 2 == 0) SpeechRoleType.Character else SpeechRoleType.Narrator,
@@ -217,6 +285,7 @@ class SmartMergeSpeechUnitsTest {
         paragraph: Int,
         id: String,
         emotion: String = "",
+        chapterPosition: Int = start,
     ): SpeechPlanItem = SpeechPlanItem(
         segment = ChapterSpeechSegment(
             id = id,
@@ -226,7 +295,7 @@ class SmartMergeSpeechUnitsTest {
             paragraphIndex = paragraph,
             start = start,
             end = start + text.length,
-            chapterPosition = start,
+            chapterPosition = chapterPosition,
             text = text,
             roleType = SpeechRoleType.Narrator,
             emotion = emotion,

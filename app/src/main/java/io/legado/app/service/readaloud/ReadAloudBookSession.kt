@@ -102,6 +102,15 @@ class ReadAloudBookSession : KoinComponent {
     private var preAnalysisJob: Job? = null
     private var preAnalysisKey: String? = null
 
+    init {
+        // 关闭多角色朗读时必须立即取消在途/过期的下一章 AI 预分析，避免继续消耗 AI 配额。
+        preAnalysisScope.launch {
+            readAloudSettings.settings.collect { settings ->
+                if (!settings.useMultiSpeaker) cancelPreAnalysis()
+            }
+        }
+    }
+
     fun owns(bookUrl: String?): Boolean = bookUrl != null && bookUrl == book?.bookUrl
 
     @Synchronized
@@ -319,6 +328,10 @@ class ReadAloudBookSession : KoinComponent {
         bookUrl: String? = null,
     ) {
         if (analysisMode == SpeechAnalysisMode.Rule) return
+        if (!isMultiSpeakerEnabled()) {
+            cancelPreAnalysis()
+            return
+        }
         if (book.bookUrl.isBlank()) return
         // 只在当前活跃代际/书籍/章节确实是这本书这一章时触发，离线预下载等非播放场景不污染播放状态
         val generation = _state.value.generation
@@ -368,6 +381,7 @@ class ReadAloudBookSession : KoinComponent {
         bookUrl: String,
     ) {
         if (!isExpectationLive(generation, bookUrl, null)) return
+        if (!isMultiSpeakerEnabled()) return
         val book = request.book ?: return
         val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, nextIndex) ?: return
         // 仅读已落盘正文；没下载就放弃这次预分析，绝不触发下载
@@ -391,6 +405,7 @@ class ReadAloudBookSession : KoinComponent {
         )
         if (paragraphs.isEmpty()) return
         if (!isExpectationLive(generation, bookUrl, null)) return
+        if (!isMultiSpeakerEnabled()) return
         prepareSpeechPlanUseCase.preAnalyzeChapter(
             bookUrl = book.bookUrl,
             chapterIndex = nextIndex,
@@ -401,6 +416,10 @@ class ReadAloudBookSession : KoinComponent {
             enableSpeechEmotion = enableSpeechEmotion,
         )
     }
+
+    private fun isMultiSpeakerEnabled(): Boolean =
+        runCatching { readAloudSettings.currentSettings.useMultiSpeaker }
+            .getOrElse { ReadConfig.useMultiSpeaker }
 
     private fun resolvePreAnalysisSplitMode(): ReadAloudContentSplitMode =
         ContentSplitPolicies.resolve(

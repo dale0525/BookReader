@@ -198,7 +198,9 @@ data class AiTaskPresetConfig(
     val model: AiModelConfig,
     val promptTemplate: String,
     val params: AiGenerationParams = AiGenerationParams(),
-    val runtimeOptions: AiTaskRuntimeOptions = AiTaskRuntimeOptions()
+    val runtimeOptions: AiTaskRuntimeOptions = AiTaskRuntimeOptions(),
+    /** 任务预设自身保存的推理档位（合并模型默认值之前）；显式 AUTO 表示跟随模型。 */
+    val presetReasoningLevel: AiReasoningLevel? = null
 )
 
 @Keep
@@ -321,7 +323,9 @@ data class AiGenerationParams(
     val temperature: Float? = null,
     val maxOutputTokens: Int? = null,
     val topP: Float? = null,
-    val reasoningLevel: AiReasoningLevel = AiReasoningLevel.AUTO
+    val reasoningLevel: AiReasoningLevel = AiReasoningLevel.AUTO,
+    /** 区分旧数据/未设置（false，迁移为 OFF）与用户显式选择 AUTO 跟随模型（true）。 */
+    val reasoningLevelExplicit: Boolean = false
 ) {
     fun mergeWithFallback(
         modelParams: AiGenerationParams,

@@ -34,9 +34,35 @@ class AnalyzeChapterSpeechUseCase(
             cached != null &&
             cached.status in setOf(SpeechAnalysisStatus.Success, SpeechAnalysisStatus.Partial)
         ) {
+            val cachedSegments = chapterSpeechGateway.getSegments(cached.id)
+            val locks = chapterSpeechGateway.loadProjectableUserLocks(
+                bookUrl = bookUrl,
+                chapterIndex = chapterIndex,
+                contentHash = contentHash,
+                paragraphs = paragraphs,
+                policy = policy,
+            )
+            val projected = projectUserLocksOnto(
+                baseSegments = cachedSegments,
+                locks = locks,
+                analysisId = cached.id,
+                paragraphs = paragraphs,
+            )
+            if (projected != cachedSegments) {
+                val updated = cached.copy(
+                    status = statusOf(projected),
+                    updatedAt = now,
+                )
+                chapterSpeechGateway.saveAnalysis(updated, projected)
+                return ChapterSpeechAnalysisResult(
+                    analysis = updated,
+                    segments = projected,
+                    fromCache = true,
+                )
+            }
             return ChapterSpeechAnalysisResult(
                 analysis = cached,
-                segments = chapterSpeechGateway.getSegments(cached.id),
+                segments = cachedSegments,
                 fromCache = true,
             )
         }
@@ -48,7 +74,7 @@ class AnalyzeChapterSpeechUseCase(
             resolverVersion = resolverVersion,
         )
         val drafts = RuleBasedSpeechSegmenter.segment(paragraphs, policy)
-        val segments = drafts.map { draft ->
+        val baseSegments = drafts.map { draft ->
             ChapterSpeechSegment(
                 id = SpeechIdentity.segmentId(
                     analysisId = analysisId,
@@ -72,11 +98,19 @@ class AnalyzeChapterSpeechUseCase(
                 updatedAt = now,
             )
         }
-        val status = if (segments.any { it.roleType.requiresSpeakerResolution }) {
-            SpeechAnalysisStatus.Partial
-        } else {
-            SpeechAnalysisStatus.Success
-        }
+        val locks = chapterSpeechGateway.loadProjectableUserLocks(
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+            contentHash = contentHash,
+            paragraphs = paragraphs,
+            policy = policy,
+        )
+        val segments = projectUserLocksOnto(
+            baseSegments = baseSegments,
+            locks = locks,
+            analysisId = analysisId,
+            paragraphs = paragraphs,
+        )
         val analysis = ChapterSpeechAnalysis(
             id = analysisId,
             bookUrl = bookUrl,
@@ -84,13 +118,20 @@ class AnalyzeChapterSpeechUseCase(
             contentHash = contentHash,
             resolverVersion = resolverVersion,
             characterRevision = "",
-            status = status,
+            status = statusOf(segments),
             createdAt = cached?.createdAt ?: now,
             updatedAt = now,
         )
         chapterSpeechGateway.saveAnalysis(analysis, segments)
         return ChapterSpeechAnalysisResult(analysis, segments, fromCache = false)
     }
+
+    private fun statusOf(segments: List<ChapterSpeechSegment>): SpeechAnalysisStatus =
+        if (segments.any { it.roleType.requiresSpeakerResolution }) {
+            SpeechAnalysisStatus.Partial
+        } else {
+            SpeechAnalysisStatus.Success
+        }
 
     private val SpeechRoleType.requiresSpeakerResolution: Boolean
         get() = this == SpeechRoleType.Character || this == SpeechRoleType.Thought

@@ -31,12 +31,11 @@ class ReadAloudPlayerViewModel(
     private val readAloudSettingsGateway: ReadAloudSettingsGateway,
 ) : ViewModel() {
 
-    /** 兼容旧调用方的构造签名；预下载数已统一到 [ReadAloudSettings.audioPreDownloadNum]。 */
-    constructor(
-        coordinator: ReadAloudPlayerCoordinator,
-        readAloudSettingsGateway: ReadAloudSettingsGateway,
-        @Suppress("UNUSED_PARAMETER") readSettingsGateway: io.legado.app.domain.gateway.ReadSettingsGateway,
-    ) : this(coordinator, readAloudSettingsGateway)
+    init {
+        viewModelScope.launch {
+            runCatching { readAloudSettingsGateway.ensureAudioPreDownloadNumMigrated() }
+        }
+    }
 
     private val activeSheet = MutableStateFlow<ReadAloudPlayerSheet?>(null)
 
@@ -184,14 +183,7 @@ class ReadAloudPlayerViewModel(
                 }
 
                 ReadAloudConfigOption.PreDownloadNum ->
-                    readAloudSettingsGateway.update {
-                        it.copy(
-                            audioPreDownloadNum = intValue.coerceIn(
-                                ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
-                                ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
-                            )
-                        )
-                    }
+                    readAloudSettingsGateway.setAudioPreDownloadNum(intValue)
 
                 ReadAloudConfigOption.PreSynthesisConcurrency -> {
                     val clamped = intValue.coerceIn(

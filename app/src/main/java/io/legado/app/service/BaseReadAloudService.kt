@@ -45,6 +45,7 @@ import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.PlaybackCapsuleSource
 import io.legado.app.domain.model.PlaybackTimer
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
+import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
 import io.legado.app.domain.model.readaloud.ContentSplitPolicy
 import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
@@ -654,6 +655,7 @@ abstract class BaseReadAloudService : BaseService(),
                     policy = splitPolicy,
                 ),
                 splitPolicy = splitPolicy,
+                chapterText = input.source.semanticContent,
                 isLivePlayback = true,
             )
             var preparedPlaybackQueue = buildPlaybackQueue(
@@ -789,6 +791,7 @@ abstract class BaseReadAloudService : BaseService(),
         chapterIndex: Int,
         paragraphs: List<CanonicalSpeechParagraph>,
         splitPolicy: ContentSplitPolicy,
+        chapterText: String? = null,
         /** 仅实时播放路径显式传 true；HttpReadAloudService 预下载等默认调用绝不触碰播放降级/精修状态。 */
         isLivePlayback: Boolean = false,
     ): List<SpeechPlanItem> {
@@ -855,6 +858,7 @@ abstract class BaseReadAloudService : BaseService(),
                 chapterIndex = chapterIndex,
                 paragraphs = paragraphs,
                 splitPolicy = splitPolicy,
+                chapterText = chapterText,
                 reasoningLevel = reasoningLevel,
                 useMultiSpeaker = multiSpeakerOn,
                 sessionGeneration = sessionGeneration,
@@ -870,11 +874,12 @@ abstract class BaseReadAloudService : BaseService(),
                 requestedMode = aiMode,
                 reasoningLevel = reasoningLevel,
                 useMultiSpeaker = multiSpeakerOn,
+                chapterText = chapterText,
                 sessionGeneration = sessionGeneration,
             )
         }
-        // 3) 下一章异步、限流、去重预分析（仅活跃章节/代际；不阻塞本章首播）
-        if (liveChapter) {
+        // 3) 下一章异步、限流、去重预分析（仅活跃章节/代际且多角色开启；不阻塞本章首播）
+        if (liveChapter && multiSpeakerOn) {
             bookSession.book?.let { book ->
                 bookSession.scheduleNextChapterPreAnalysis(
                     book = book,
@@ -887,9 +892,11 @@ abstract class BaseReadAloudService : BaseService(),
                     bookUrl = bookUrl,
                 )
             }
+        } else if (liveChapter) {
+            bookSession.cancelPreAnalysis()
         }
         return if (splitPolicy.mode == ReadAloudContentSplitMode.SmartMerge) {
-            mergeSmartSpeechUnits(ruleOverlay)
+            mergeSmartSpeechUnits(ruleOverlay, chapterText = chapterText)
         } else {
             ruleOverlay
         }
@@ -933,6 +940,7 @@ abstract class BaseReadAloudService : BaseService(),
         requestedMode: SpeechAnalysisMode,
         reasoningLevel: AiReasoningLevel?,
         useMultiSpeaker: Boolean,
+        chapterText: String?,
         sessionGeneration: Long,
     ) {
         aiPlanJob?.cancel()
@@ -976,7 +984,7 @@ abstract class BaseReadAloudService : BaseService(),
                     sessionGeneration = sessionGeneration,
                 )
                 val refinedPlan = if (splitPolicy.mode == ReadAloudContentSplitMode.SmartMerge) {
-                    mergeSmartSpeechUnits(overlayRefined)
+                    mergeSmartSpeechUnits(overlayRefined, chapterText = chapterText)
                 } else {
                     overlayRefined
                 }
@@ -1661,6 +1669,7 @@ abstract class BaseReadAloudService : BaseService(),
             requestedMode = requestedMode,
             reasoningLevel = request.reasoningLevel,
             useMultiSpeaker = request.useMultiSpeaker,
+            chapterText = request.chapterText,
             sessionGeneration = generation,
         )
     }
@@ -2749,6 +2758,7 @@ private data class LiveAiRefineRequest(
     val chapterIndex: Int,
     val paragraphs: List<CanonicalSpeechParagraph>,
     val splitPolicy: ContentSplitPolicy,
+    val chapterText: String?,
     val reasoningLevel: AiReasoningLevel?,
     val useMultiSpeaker: Boolean,
     val sessionGeneration: Long,
@@ -2796,40 +2806,86 @@ internal fun mergeRefinedPlaybackTail(
         when {
             endPosition <= prefixEndPosition -> null
             position >= prefixEndPosition -> item
-            else -> {
-                val offset = (prefixEndPosition - position).coerceIn(0, segment.text.length)
-                if (offset >= segment.text.length) {
-                    null
-                } else {
-                    val remaining = segment.text.substring(offset)
-                    if (remaining.isEmpty()) {
-                        null
-                    } else {
-                        val newStart = segment.start + offset
-                        val newEnd = newStart + remaining.length
-                        val newId = SpeechIdentity.segmentId(
-                            analysisId = segment.analysisId,
-                            paragraphIndex = segment.paragraphIndex,
-                            start = newStart,
-                            end = newEnd,
-                        )
-                        item.copy(
-                            segment = segment.copy(
-                                id = newId,
-                                start = newStart,
-                                end = newEnd,
-                                chapterPosition = prefixEndPosition,
-                                text = remaining,
-                            ),
-                            sourceSegmentIds = listOf(newId),
-                        )
-                    }
-                }
-            }
+            else -> trimRefinedItemAcrossBoundary(item, prefixEndPosition)
         }
     }
     if (tail.isEmpty()) return null
     return existingPlan.take(protectedEnd + 1) + tail
+}
+
+/**
+ * 跨保护边界裁剪 AI 精修段：从原分析片段范围重建存活 sourceSegmentIds 与段落归属，
+ * 绝不再用合成的新 id 覆盖原始来源集合。
+ */
+private fun trimRefinedItemAcrossBoundary(
+    item: SpeechPlanItem,
+    prefixEndPosition: Int,
+): SpeechPlanItem? {
+    val segment = item.segment
+    val offset = (prefixEndPosition - segment.chapterPosition).coerceIn(0, segment.text.length)
+    if (offset >= segment.text.length) return null
+    val originalSegments = originalSourceSegments(item)
+    val surviving = originalSegments.filter { source ->
+        source.chapterPosition + source.text.length > prefixEndPosition
+    }
+    val firstSurviving = surviving.firstOrNull()
+    val lastSurviving = surviving.lastOrNull()
+    val newParagraphIndex = firstSurviving?.paragraphIndex ?: segment.paragraphIndex
+    val newChapterPosition: Int
+    val remaining: String
+    val newStart: Int
+    if (firstSurviving != null && lastSurviving != null) {
+        // 从原片段范围重建：边界落在段间空白时直接跳过空白，绝不把空白算进下一段。
+        val firstStart = firstSurviving.chapterPosition
+        val lastEnd = lastSurviving.chapterPosition + lastSurviving.text.length
+        newChapterPosition = maxOf(prefixEndPosition, firstStart).coerceAtMost(lastEnd)
+        val base = segment.chapterPosition
+        val from = (newChapterPosition - base).coerceIn(0, segment.text.length)
+        val to = (lastEnd - base).coerceIn(from, segment.text.length)
+        remaining = segment.text.substring(from, to)
+        val cropInFirst = (newChapterPosition - firstStart).coerceAtLeast(0)
+        newStart = firstSurviving.start + cropInFirst
+    } else {
+        remaining = segment.text.substring(offset)
+        newChapterPosition = prefixEndPosition
+        newStart = segment.start + offset
+    }
+    if (remaining.isEmpty()) return null
+    val newEnd = newStart + remaining.length
+    val newId = SpeechIdentity.segmentId(
+        analysisId = segment.analysisId,
+        paragraphIndex = newParagraphIndex,
+        start = newStart,
+        end = newEnd,
+    )
+    val survivingIds = surviving.map { it.id }.distinct()
+    val sourceIds = survivingIds.ifEmpty {
+        item.sourceSegmentIds.ifEmpty { listOf(newId) }
+    }
+    return item.copy(
+        segment = segment.copy(
+            id = newId,
+            paragraphIndex = newParagraphIndex,
+            start = newStart,
+            end = newEnd,
+            chapterPosition = newChapterPosition,
+            text = remaining,
+        ),
+        sourceSegmentIds = sourceIds,
+        sourceSegments = surviving.ifEmpty { originalSegments },
+    )
+}
+
+private fun originalSourceSegments(item: SpeechPlanItem): List<ChapterSpeechSegment> {
+    if (item.sourceSegments.isNotEmpty()) return item.sourceSegments
+    val ids = item.sourceSegmentIds
+    return if (ids.isEmpty()) {
+        listOf(item.segment)
+    } else {
+        ids.map { id ->
+            if (id == item.segment.id) item.segment else item.segment.copy(id = id)
+        }
+    }
 }
 
 /** 当前预取窗口与引擎真实入队水位的并集：只增不减，直到换章/重建播放状态才清空。 */

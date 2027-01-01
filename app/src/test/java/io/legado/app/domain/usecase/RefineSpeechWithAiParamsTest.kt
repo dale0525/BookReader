@@ -46,6 +46,7 @@ import io.legado.app.data.repository.ChapterSpeechRepository
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechVoiceSelection
+import io.legado.app.domain.model.readaloud.mergeSmartSpeechUnits
 import io.legado.app.help.readaloud.segment.AiSpeechAtomizer
 import io.legado.app.service.canAdoptRefinedPlan
 import io.legado.app.service.isLivePlaybackScope
@@ -814,6 +815,171 @@ class RefineSpeechWithAiParamsTest {
                     sameCursor = true, sameQueuedBoundary = false,
                 ),
             )
+        }
+
+    @Test
+    fun `merged refined tail cropped across boundary preserves surviving source ids and paragraph`() =
+        runBlocking {
+            val chapterText = "第一段。\n第二段。"
+            val voiceOld = ReadAloudVoice(
+                id = "old", engineType = ReadAloudVoice.ENGINE_HTTP, engineId = "e",
+                speakerId = "s", displayName = "旧",
+            )
+            val voiceNew = voiceOld.copy(id = "new", speakerId = "s2", displayName = "新")
+            val oldPlan = listOf(
+                SpeechPlanItem(
+                    segment(
+                        "old0", SpeechRoleType.Narrator,
+                        start = 0, end = 4, chapterPosition = 0, text = "第一段。",
+                    ),
+                    voiceOld, emptyList(),
+                ),
+                SpeechPlanItem(
+                    segment(
+                        "old1", SpeechRoleType.Narrator,
+                        start = 0, end = 2, paragraphIndex = 1,
+                        chapterPosition = 5, text = "第二",
+                    ),
+                    voiceOld, emptyList(),
+                ),
+            )
+            val oldQueue = ReadAloudPlaybackQueue.from(oldPlan, SpeechVoiceSelection(voiceOld))
+            val sourceA = SpeechPlanItem(
+                segment(
+                    "a", SpeechRoleType.Narrator,
+                    start = 0, end = 4, chapterPosition = 0, text = "第一段。",
+                ),
+                voiceNew, emptyList(),
+            )
+            val sourceB = SpeechPlanItem(
+                segment(
+                    "b", SpeechRoleType.Narrator,
+                    start = 0, end = 4, paragraphIndex = 1,
+                    chapterPosition = 5, text = "第二段。",
+                ),
+                voiceNew, emptyList(),
+            )
+            val mergedRefined = mergeSmartSpeechUnits(
+                listOf(sourceA, sourceB), chapterText = chapterText,
+            )
+            assertEquals(1, mergedRefined.size)
+            assertEquals(listOf("a", "b"), mergedRefined.single().sourceSegmentIds)
+
+            val merged = mergeRefinedPlaybackTail(
+                existingPlan = oldPlan,
+                existingQueue = oldQueue,
+                refinedPlan = mergedRefined,
+                currentCueIndex = 1,
+                lookaheadCues = 0,
+            )
+
+            assertNotNull(merged)
+            assertEquals(3, merged!!.size)
+            val cropped = merged[2]
+            assertEquals(7, cropped.segment.chapterPosition)
+            assertEquals(9, cropped.segment.chapterPosition + cropped.segment.text.length)
+            assertEquals("段。", cropped.segment.text)
+            assertEquals(1, cropped.segment.paragraphIndex)
+            assertEquals(2, cropped.segment.start)
+            assertEquals(4, cropped.segment.end)
+            assertEquals(listOf("b"), cropped.sourceSegmentIds)
+            assertEquals(listOf("b"), cropped.sourceSegments.map { it.id })
+        }
+
+    @Test
+    fun `merged refined tail boundary in paragraph gap drops gap and attributes next paragraph`() =
+        runBlocking {
+            val chapterText = "第一段。\n第二段。"
+            val voiceOld = ReadAloudVoice(
+                id = "old", engineType = ReadAloudVoice.ENGINE_HTTP, engineId = "e",
+                speakerId = "s", displayName = "旧",
+            )
+            val voiceNew = voiceOld.copy(id = "new", speakerId = "s2", displayName = "新")
+            val oldPlan = listOf(
+                SpeechPlanItem(
+                    segment(
+                        "old0", SpeechRoleType.Narrator,
+                        start = 0, end = 4, chapterPosition = 0, text = "第一段。",
+                    ),
+                    voiceOld, emptyList(),
+                ),
+            )
+            val oldQueue = ReadAloudPlaybackQueue.from(oldPlan, SpeechVoiceSelection(voiceOld))
+            val sourceA = SpeechPlanItem(
+                segment(
+                    "a", SpeechRoleType.Narrator,
+                    start = 0, end = 4, chapterPosition = 0, text = "第一段。",
+                ),
+                voiceNew, emptyList(),
+            )
+            val sourceB = SpeechPlanItem(
+                segment(
+                    "b", SpeechRoleType.Narrator,
+                    start = 0, end = 4, paragraphIndex = 1,
+                    chapterPosition = 5, text = "第二段。",
+                ),
+                voiceNew, emptyList(),
+            )
+            val mergedRefined = mergeSmartSpeechUnits(
+                listOf(sourceA, sourceB), chapterText = chapterText,
+            )
+
+            val merged = mergeRefinedPlaybackTail(
+                existingPlan = oldPlan,
+                existingQueue = oldQueue,
+                refinedPlan = mergedRefined,
+                currentCueIndex = 0,
+                lookaheadCues = 0,
+            )
+
+            assertNotNull(merged)
+            assertEquals(2, merged!!.size)
+            val tail = merged[1]
+            assertEquals(5, tail.segment.chapterPosition)
+            assertEquals("第二段。", tail.segment.text)
+            assertEquals(1, tail.segment.paragraphIndex)
+            assertEquals(0, tail.segment.start)
+            assertEquals(4, tail.segment.end)
+            assertEquals(listOf("b"), tail.sourceSegmentIds)
+        }
+
+    @Test
+    fun `resolver version includes explicit effective reasoning and matches ai request`() =
+        runBlocking {
+            var captured: AiGenerateRequest? = null
+            val gateway = FakeChapterSpeechGateway()
+            val useCase = RefineSpeechWithAiUseCase(
+                aiProfileGateway = FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+                aiTextGateway = FakeAiTextGateway { request ->
+                    captured = request
+                    """{"segments":[{"segmentId":"s1","roleType":"narrator","characterId":null,"emotion":"neutral","confidence":0.9}]}"""
+                },
+                bookKnowledgeGateway = FakeBookKnowledgeGateway(profiles()),
+                chapterSpeechGateway = gateway,
+            )
+            val policy = ContentSplitPolicy.SentenceLevel
+            val offVersion = useCase.resolverVersion(
+                "book", SpeechAnalysisMode.RuleWithAi, policy, AiReasoningLevel.OFF,
+            )
+            val highVersion = useCase.resolverVersion(
+                "book", SpeechAnalysisMode.RuleWithAi, policy, AiReasoningLevel.HIGH,
+            )
+            assertTrue(offVersion != highVersion)
+            assertTrue(offVersion.contains(":off:"))
+            assertTrue(highVersion.contains(":high:"))
+
+            useCase(
+                analysisResult = ChapterSpeechAnalysisResult(
+                    analysis = analysis(),
+                    segments = listOf(segment("s1", SpeechRoleType.Character)),
+                    fromCache = false,
+                ),
+                paragraphs = emptyList(),
+                mode = SpeechAnalysisMode.RuleWithAi,
+                reasoningLevel = AiReasoningLevel.HIGH,
+                policy = policy,
+            )
+            assertEquals(AiReasoningLevel.HIGH, captured!!.params.reasoningLevel)
         }
 
     private suspend fun refine(

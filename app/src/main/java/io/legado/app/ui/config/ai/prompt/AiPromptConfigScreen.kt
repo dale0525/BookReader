@@ -124,6 +124,7 @@ fun AiPromptConfigScreen(
                         )
                         if (item.taskType == AiTaskType.ANALYZE_SPEECH) {
                             val reasoningLevels = listOf(
+                                AiReasoningLevel.AUTO,
                                 AiReasoningLevel.OFF,
                                 AiReasoningLevel.LOW,
                                 AiReasoningLevel.MEDIUM,
@@ -138,6 +139,7 @@ fun AiPromptConfigScreen(
                                     .takeIf { value -> reasoningLevels.any { it.storageValue == value } }
                                     ?: AiReasoningLevel.OFF.storageValue,
                                 displayEntries = arrayOf(
+                                    stringResource(R.string.ai_cast_reasoning_follow),
                                     stringResource(R.string.ai_thinking_off),
                                     stringResource(R.string.ai_reasoning_level_low),
                                     stringResource(R.string.ai_reasoning_level_medium),

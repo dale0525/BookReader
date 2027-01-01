@@ -17,6 +17,7 @@ import io.legado.app.help.config.compatDsString
 import io.legado.app.help.config.compatDsValue
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 
 class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
 
@@ -24,6 +25,7 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
         get() = AppConfigStore.preferences.toReadAloudSettings()
 
     override val settings: Flow<ReadAloudSettings> = AppConfigStore.preferencesFlow
+        .onStart { ensureAudioPreDownloadNumMigrated() }
         .map { preferences ->
             preferences.toReadAloudSettings()
         }
@@ -37,8 +39,57 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
         )
     }
 
+    /**
+     * 一次性迁移旧的 ReadSettings.preDownloadNum 到 audioPreDownloadNum。
+     *
+     * 在 AppConfigStore 的同一把锁/同一次 atomicUpdateAndAwait 里完成“检查标记 → 计算新值 →
+     * 同批落盘 audioPreDownloadNum 与迁移标记”，不会被并发新写入覆盖，也不会因为值相等被
+     * PendingOverlayCore 的 diff 过滤丢掉标记写入。
+     */
+    override suspend fun ensureAudioPreDownloadNumMigrated() {
+        AppConfigStore.atomicUpdateAndAwait(
+            read = { preferences ->
+                AudioPreDownloadMigrationSnapshot(
+                    settings = preferences.toReadAloudSettings(),
+                    migrated = preferences.compatDsValue(
+                        ReadAloudKeys.AudioPreDownloadNumMigrated,
+                        false,
+                    ),
+                    hasAudioKey = ReadAloudKeys.AudioPreDownloadNum in preferences,
+                    legacyPreDownloadNum = preferences.compatDsValue(
+                        intPreferencesKey(PreferKey.preDownloadNum),
+                        Int.MIN_VALUE,
+                    ).takeUnless { it == Int.MIN_VALUE },
+                )
+            },
+            toPrefMap = { snapshot ->
+                buildMap {
+                    putAll(snapshot.settings.toPrefMap())
+                    if (!snapshot.hasAudioKey) remove(PreferKey.audioPreDownloadNum)
+                    put(AUDIO_PRE_DOWNLOAD_NUM_MIGRATION_KEY, snapshot.migrated)
+                }
+            },
+            transform = { snapshot ->
+                when {
+                    snapshot.migrated -> snapshot
+                    snapshot.hasAudioKey -> snapshot.copy(migrated = true)
+                    else -> snapshot.copy(
+                        settings = snapshot.settings.copy(
+                            audioPreDownloadNum = (snapshot.legacyPreDownloadNum ?: 10).coerceIn(
+                                ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
+                                ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
+                            )
+                        ),
+                        migrated = true,
+                        hasAudioKey = true,
+                    )
+                }
+            },
+        )
+    }
+
     /** 听书预下载章节数：统一写 audioPreDownloadNum（0..100）并落一次性迁移标记。 */
-    suspend fun setAudioPreDownloadNum(value: Int) {
+    override suspend fun setAudioPreDownloadNum(value: Int) {
         AppConfigStore.putAllAndAwait(
             mapOf(
                 PreferKey.audioPreDownloadNum to value.coerceIn(
@@ -49,6 +100,13 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
             )
         )
     }
+
+    private data class AudioPreDownloadMigrationSnapshot(
+        val settings: ReadAloudSettings,
+        val migrated: Boolean,
+        val hasAudioKey: Boolean,
+        val legacyPreDownloadNum: Int?,
+    )
 
     /** 悬浮胶囊位置；两个分量同批写入，避免只落一个导致胶囊跳位。 */
     suspend fun putCapsulePosition(x: Float, y: Float) {
@@ -157,9 +215,6 @@ private fun Preferences.compatContentSplitMode(): String {
         return ReadAloudContentSplitMode.fromStorage(stored).storageValue
     }
     // 旧版「按页朗读」、default/paragraph/page/未知/空白统一落到 SmartMerge。
-    if (compatDsValue(ReadAloudKeys.ReadAloudContentSplitMigrated, false)) {
-        return ReadAloudContentSplitMode.SmartMerge.storageValue
-    }
     return ReadAloudContentSplitMode.SmartMerge.storageValue
 }
 

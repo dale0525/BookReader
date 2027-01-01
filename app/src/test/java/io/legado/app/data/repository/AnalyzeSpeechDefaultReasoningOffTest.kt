@@ -184,6 +184,96 @@ class AnalyzeSpeechDefaultReasoningOffTest {
     }
 
     @Test
+    fun `explicit auto for analyze speech inherits model default without freezing it`() = runBlocking {
+        val provider = repository.saveProvider(
+            AiProviderDraft(providerName = "Test", protocol = AiProtocol.OPENAI_CHAT_COMPLETIONS, baseUrl = "https://example.invalid/v1", apiKey = "key"),
+        )
+        val high = repository.saveModel(
+            AiModelDraft(
+                providerId = provider.id,
+                modelName = "High",
+                modelId = "high-model",
+                reasoningLevel = AiReasoningLevel.HIGH,
+            ),
+        )
+        repository.setDefaultModel(high.id)
+        repository.saveTaskPreset(
+            taskType = AiTaskType.ANALYZE_SPEECH,
+            promptTemplate = "提示词",
+            temperature = 0.1f,
+            maxOutputTokens = 800,
+            reasoningLevel = AiReasoningLevel.AUTO,
+        )
+        val rawAuto = GSON.fromJson(
+            presets.values.first { it.taskType == AiTaskType.ANALYZE_SPEECH }.paramsJson,
+            AiGenerationParams::class.java,
+        )
+        assertEquals(AiReasoningLevel.AUTO, rawAuto.reasoningLevel)
+        assertEquals(true, rawAuto.reasoningLevelExplicit)
+        val first = repository.getTaskPreset(AiTaskType.ANALYZE_SPEECH)!!
+        assertEquals(AiReasoningLevel.AUTO, first.presetReasoningLevel)
+        assertEquals(AiReasoningLevel.HIGH, first.params.reasoningLevel)
+        assertEquals(AiReasoningLevel.HIGH, speechAnalysisParams(first).reasoningLevel)
+
+        val low = repository.saveModel(
+            AiModelDraft(
+                providerId = provider.id,
+                modelName = "Low",
+                modelId = "low-model",
+                reasoningLevel = AiReasoningLevel.LOW,
+            ),
+        )
+        repository.setDefaultModel(low.id)
+        val second = repository.getTaskPreset(AiTaskType.ANALYZE_SPEECH)!!
+        assertEquals(AiReasoningLevel.AUTO, second.presetReasoningLevel)
+        assertEquals(AiReasoningLevel.LOW, second.params.reasoningLevel)
+    }
+
+    @Test
+    fun `non analyze task prompt save keeps raw auto instead of merged model high`() = runBlocking {
+        val provider = repository.saveProvider(
+            AiProviderDraft(providerName = "Test", protocol = AiProtocol.OPENAI_CHAT_COMPLETIONS, baseUrl = "https://example.invalid/v1", apiKey = "key"),
+        )
+        val high = repository.saveModel(
+            AiModelDraft(
+                providerId = provider.id,
+                modelName = "High",
+                modelId = "high-model",
+                reasoningLevel = AiReasoningLevel.HIGH,
+            ),
+        )
+        repository.setDefaultModel(high.id)
+        repository.saveTaskPreset(
+            taskType = AiTaskType.CLEAN_SELECTION,
+            promptTemplate = "清洗提示词",
+            temperature = 0.2f,
+            maxOutputTokens = 500,
+            reasoningLevel = null,
+        )
+        val raw = GSON.fromJson(
+            presets.values.first { it.taskType == AiTaskType.CLEAN_SELECTION }.paramsJson,
+            AiGenerationParams::class.java,
+        )
+        assertEquals(AiReasoningLevel.AUTO, raw.reasoningLevel)
+        val first = repository.getTaskPreset(AiTaskType.CLEAN_SELECTION)!!
+        assertEquals(AiReasoningLevel.AUTO, first.presetReasoningLevel)
+        assertEquals(AiReasoningLevel.HIGH, first.params.reasoningLevel)
+
+        val low = repository.saveModel(
+            AiModelDraft(
+                providerId = provider.id,
+                modelName = "Low",
+                modelId = "low-model",
+                reasoningLevel = AiReasoningLevel.LOW,
+            ),
+        )
+        repository.setDefaultModel(low.id)
+        val second = repository.getTaskPreset(AiTaskType.CLEAN_SELECTION)!!
+        assertEquals(AiReasoningLevel.AUTO, second.presetReasoningLevel)
+        assertEquals(AiReasoningLevel.LOW, second.params.reasoningLevel)
+    }
+
+    @Test
     fun `legacy reasoning parser maps old settings value and ignores blank`() {
         assertEquals(AiReasoningLevel.HIGH, parseLegacySpeechAnalysisReasoningLevel("high"))
         assertEquals(AiReasoningLevel.OFF, parseLegacySpeechAnalysisReasoningLevel("off"))

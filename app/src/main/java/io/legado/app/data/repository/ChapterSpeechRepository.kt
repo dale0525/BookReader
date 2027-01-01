@@ -27,6 +27,14 @@ class ChapterSpeechRepository(
         dao.getAnalysis(bookUrl, chapterIndex, contentHash, resolverVersion)?.toDomain()
     }
 
+    override suspend fun getAnalysesForChapter(
+        bookUrl: String,
+        chapterIndex: Int,
+        contentHash: String,
+    ): List<ChapterSpeechAnalysis> = withContext(Dispatchers.IO) {
+        dao.getAnalyses(bookUrl, chapterIndex, contentHash).map { it.toDomain() }
+    }
+
     override suspend fun upsertAnalysis(analysis: ChapterSpeechAnalysis) =
         withContext(Dispatchers.IO) {
             dao.upsertAnalysis(analysis.toEntity())

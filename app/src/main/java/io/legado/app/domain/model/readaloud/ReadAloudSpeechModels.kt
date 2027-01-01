@@ -152,6 +152,11 @@ data class SpeechPlanItem(
     val soundEffect: String = "",
     /** 合并前的原始分析片段 id；未合并时只含当前 segment.id，供队列水位/AI 保护覆盖所有组成段。 */
     val sourceSegmentIds: List<String> = listOf(segment.id),
+    /**
+     * 合并前的原始分析片段快照（用于跨保护边界裁剪时重建存活的 sourceSegmentIds 与段落归属）。
+     * 未合并时为空，调用方回退到当前 [segment]。
+     */
+    val sourceSegments: List<ChapterSpeechSegment> = emptyList(),
 )
 
 data class ChapterSpeechAnalysisResult(

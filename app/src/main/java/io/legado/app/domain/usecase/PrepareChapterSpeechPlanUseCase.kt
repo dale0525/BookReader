@@ -55,7 +55,14 @@ class PrepareChapterSpeechPlanUseCase(
         val resolverVersion = if (requestedMode == SpeechAnalysisMode.Rule) {
             ruleVersion
         } else {
-            runCatching { refineSpeechWithAi.resolverVersion(bookUrl, requestedMode, policy) }
+            runCatching {
+                refineSpeechWithAi.resolverVersion(
+                    bookUrl = bookUrl,
+                    mode = requestedMode,
+                    policy = policy,
+                    reasoningLevel = analysisReasoningLevel,
+                )
+            }
                 .getOrElse { error ->
                     resolverError = error
                     ruleVersion
@@ -146,7 +153,12 @@ class PrepareChapterSpeechPlanUseCase(
         enableSpeechEmotion: Boolean = true,
     ) {
         if (paragraphs.isEmpty() || analysisMode == SpeechAnalysisMode.Rule) return
-        val resolverVersion = refineSpeechWithAi.resolverVersion(bookUrl, analysisMode, policy)
+        val resolverVersion = refineSpeechWithAi.resolverVersion(
+            bookUrl = bookUrl,
+            mode = analysisMode,
+            policy = policy,
+            reasoningLevel = analysisReasoningLevel,
+        )
         val analysis = analyzeChapterSpeech(
             bookUrl = bookUrl,
             chapterIndex = chapterIndex,

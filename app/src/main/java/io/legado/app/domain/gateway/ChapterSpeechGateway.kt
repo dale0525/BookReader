@@ -11,6 +11,16 @@ interface ChapterSpeechGateway {
         resolverVersion: String,
     ): ChapterSpeechAnalysis?
 
+    /**
+     * 同章节同正文内容哈希的所有分析行（含历史 policy / AI resolverVersion）。
+     * 返回 null 表示实现方不支持批量查询，调用方按兼容 policy 版本逐个探测。
+     */
+    suspend fun getAnalysesForChapter(
+        bookUrl: String,
+        chapterIndex: Int,
+        contentHash: String,
+    ): List<ChapterSpeechAnalysis>? = null
+
     suspend fun upsertAnalysis(analysis: ChapterSpeechAnalysis)
     suspend fun saveAnalysis(
         analysis: ChapterSpeechAnalysis,

@@ -84,11 +84,12 @@ class AiPromptConfigViewModel(
                     runCatching { aiProfileGateway.getTaskPreset(meta.taskType) }.getOrNull()
                 val defaultPrompt = resolveDefaultPrompt(meta)
                 val reasoningLevel = if (meta.taskType == AiTaskType.ANALYZE_SPEECH) {
-                    (config?.params?.reasoningLevel
-                        ?.takeUnless { it == AiReasoningLevel.AUTO }
+                    (config?.presetReasoningLevel
+                        ?: config?.params?.reasoningLevel
                         ?: AiReasoningLevel.OFF).storageValue
                 } else {
-                    config?.params?.reasoningLevel?.storageValue
+                    (config?.presetReasoningLevel ?: config?.params?.reasoningLevel)
+                        ?.storageValue
                         ?: AiReasoningLevel.AUTO.storageValue
                 }
                 AiPromptTaskItem(
@@ -143,13 +144,19 @@ class AiPromptConfigViewModel(
         }
     }
 
-    private fun taskReasoningLevel(taskType: String, existingConfig: io.legado.app.domain.model.AiTaskPresetConfig?): AiReasoningLevel? {
-        if (taskType != AiTaskType.ANALYZE_SPEECH) return existingConfig?.params?.reasoningLevel
+    private fun taskReasoningLevel(
+        taskType: String,
+        existingConfig: io.legado.app.domain.model.AiTaskPresetConfig?,
+    ): AiReasoningLevel? {
+        // 非朗读分析任务没有推理档位编辑入口：保存提示词时传 null，保留预设原始档位，
+        // 绝不把合并模型默认值后的 HIGH 冻结进任务预设。
+        if (taskType != AiTaskType.ANALYZE_SPEECH) return null
         val itemLevel = _uiState.value.items.firstOrNull { it.taskType == taskType }
             ?.reasoningLevel
             ?.let { AiReasoningLevel.fromStorage(it, AiReasoningLevel.OFF) }
-        return itemLevel ?: existingConfig?.params?.reasoningLevel
-            ?.takeUnless { it == AiReasoningLevel.AUTO }
+        return itemLevel
+            ?: existingConfig?.presetReasoningLevel
+            ?: existingConfig?.params?.reasoningLevel
             ?: AiReasoningLevel.OFF
     }
 
@@ -188,8 +195,6 @@ class AiPromptConfigViewModel(
     private fun saveReasoningLevel(taskType: String, value: String) {
         if (taskType != AiTaskType.ANALYZE_SPEECH) return
         val level = AiReasoningLevel.fromStorage(value, AiReasoningLevel.OFF)
-            .takeUnless { it == AiReasoningLevel.AUTO }
-            ?: AiReasoningLevel.OFF
         viewModelScope.launch {
             runCatching {
                 val existingConfig = aiProfileGateway.getTaskPreset(taskType)
@@ -272,7 +277,7 @@ class AiPromptConfigViewModel(
                         reasoningLevel = if (meta.taskType == AiTaskType.ANALYZE_SPEECH) {
                             AiReasoningLevel.OFF
                         } else {
-                            existingConfig?.params?.reasoningLevel
+                            null
                         }
                     )
                 }.onFailure {

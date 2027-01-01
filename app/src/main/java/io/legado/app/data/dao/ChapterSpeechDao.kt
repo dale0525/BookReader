@@ -23,6 +23,17 @@ interface ChapterSpeechDao {
         resolverVersion: String,
     ): ChapterSpeechAnalysisEntity?
 
+    @Query(
+        "select * from chapter_speech_analysis where bookUrl = :bookUrl " +
+            "and chapterIndex = :chapterIndex and contentHash = :contentHash " +
+            "order by updatedAt desc"
+    )
+    suspend fun getAnalyses(
+        bookUrl: String,
+        chapterIndex: Int,
+        contentHash: String,
+    ): List<ChapterSpeechAnalysisEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAnalysis(analysis: ChapterSpeechAnalysisEntity)
 

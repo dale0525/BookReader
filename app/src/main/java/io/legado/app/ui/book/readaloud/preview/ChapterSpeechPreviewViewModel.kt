@@ -614,20 +614,6 @@ class ChapterSpeechPreviewViewModel(
         )
     }
 
-    private fun resolvePageStarts(chapterIndex: Int): List<Int> {
-        val fromSession = runCatching {
-            if (ReadAloud.bookSession.owns(bookUrl)) {
-                ReadAloud.bookSession.pagination?.pageStarts.orEmpty()
-            } else {
-                emptyList()
-            }
-        }.getOrDefault(emptyList())
-        if (fromSession.isNotEmpty()) return fromSession
-        return runCatching { ReadBook.readerPagination(chapterIndex)?.pageStarts.orEmpty() }
-            .getOrDefault(emptyList())
-            .ifEmpty { listOf(0) }
-    }
-
     private suspend fun prepareChapter(
         loaded: LoadedChapter,
         mode: SpeechAnalysisMode,

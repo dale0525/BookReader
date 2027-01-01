@@ -20,7 +20,10 @@ import io.legado.app.domain.model.settings.OtherSettings
 import io.legado.app.domain.model.settings.AppShellSettings
 import io.legado.app.domain.model.settings.ThemeSettings
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
+import io.legado.app.domain.model.readaloud.ContentSplitPolicies
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.domain.model.readaloud.SpeechAnalysisMode
+import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadSettings
 import io.legado.app.feature.reader.core.model.ReaderTextStyle
@@ -40,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -286,6 +290,34 @@ class ReadAloudBookSessionTest {
             aloudSettings.onRead = null
             flag("isAlive", false)
         }
+    }
+
+    @Test
+    fun multiSpeakerOffCancelsInFlightPreAnalysisAndBlocksScheduling() {
+        val session = ReadAloudBookSession()
+        val jobField = ReadAloudBookSession::class.java.getDeclaredField("preAnalysisJob").apply {
+            isAccessible = true
+        }
+        val running = Job()
+        jobField.set(session, running)
+
+        aloudSettings.settings.value = aloudSettings.settings.value.copy(useMultiSpeaker = false)
+        val deadline = System.nanoTime() + 3_000_000_000L
+        while (!running.isCancelled && System.nanoTime() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue("in-flight pre-analysis job must be cancelled", running.isCancelled)
+        assertNull(jobField.get(session))
+
+        session.scheduleNextChapterPreAnalysis(
+            book = a,
+            currentChapterIndex = 5,
+            analysisMode = SpeechAnalysisMode.RuleWithAi,
+            reasoningLevel = null,
+            policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.SmartMerge),
+            enableSpeechEmotion = true,
+        )
+        assertNull(jobField.get(session))
     }
 
     private fun TestScope.awaitCondition(

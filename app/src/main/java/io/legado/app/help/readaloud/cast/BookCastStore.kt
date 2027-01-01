@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.cast
 
+import androidx.room.withTransaction
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.CastCharacter
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
@@ -120,9 +121,13 @@ object BookCastStore {
         )
         // 先写权威绑定并锁定用户新选的音色，再走 ensureVoice；否则 ensureVoice 会先读到
         // 旧锁定绑定，把 cast 镜像还原成旧音色，最后 bindUserVoice 又把旧音色锁死。
-        CastVoicePicker.bindUserVoice(candidate)
-        val updated = CastVoicePicker.ensureVoice(candidate)
-        appDb.castCharacterDao.update(updated)
+        // 绑定与镜像写入必须在同一事务里，避免并发读取看到旧锁定绑定或半写状态。
+        val updated = appDb.withTransaction {
+            CastVoicePicker.bindUserVoice(candidate)
+            val ensured = CastVoicePicker.ensureVoice(candidate)
+            appDb.castCharacterDao.update(ensured)
+            ensured
+        }
         CastProfileMirror.ensure(updated)
         appDb.chapterRoleAssignmentDao.updateForCharacter(
             bookUrl, updated.id, updated.name, updated.poolLabel, updated.updatedAt,
@@ -159,14 +164,21 @@ object BookCastStore {
             poolLabel = pool,
             voiceId = voiceId,
         )
-        if (appDb.castCharacterDao.insertIgnore(character) <= 0L) return false
-        // 新建时就挑了音色的先锁定绑定，避免 ensureVoice 按同名档案的旧绑定覆盖用户选择。
-        if (voiceId.isNotBlank()) CastVoicePicker.bindUserVoice(character)
-        val withVoice = CastVoicePicker.ensureVoice(character)
-        if (withVoice != character) appDb.castCharacterDao.update(withVoice)
+        var inserted = false
+        val withVoice = appDb.withTransaction {
+            inserted = appDb.castCharacterDao.insertIgnore(character) > 0L
+            if (!inserted) {
+                character
+            } else {
+                // 新建时就挑了音色的先锁定绑定，避免 ensureVoice 按同名档案的旧绑定覆盖用户选择；
+                // 没挑音色时由 ensureVoice 自动选音并写 locked=false，绝不能把自动选音锁成用户选择。
+                if (voiceId.isNotBlank()) CastVoicePicker.bindUserVoice(character)
+                CastVoicePicker.ensureVoice(character)
+            }
+        }
+        if (!inserted) return false
+        // ensureVoice 的 mirror 已负责回写 cast 行音色，这里不再重复 update。
         CastProfileMirror.ensure(withVoice)
-        // 新建时就挑了音色的，绑定要一起写，否则这个音色既听不到也在配音页显示不出来
-        if (voiceId.isBlank()) CastVoicePicker.bindUserVoice(withVoice)
         return true
     }
     /**

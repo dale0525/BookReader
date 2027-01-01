@@ -11,74 +11,132 @@ const val SMART_SPEECH_MERGE_TARGET_MAX_CHARS: Int = 250
  * - 仅在计划层合并，不修改 `chapter_speech_segments` 的精准落库与用户锁定；
  * - 相邻片段必须说话人/角色归属、解析后音色（含降级链）与情绪一致；
  * - 任意一端 `userLocked = true` 都不合并（锁定段与锁定段也不互相合并）；
- * - 合并文本使用真实 `\n` 分隔，总长度不超过软上限；
- * - 单段本身超过上限时保持原样，绝不截断；
- * - 保持 `chapterEnd == chapterStart + text.length`，并按需顺移后续重叠坐标。
+ * - 合并文本使用原章节文本中的真实分隔符（例如段落间 `\n` / `\n\n`），分隔符也计入软上限；
+ * - 绝不移动任何片段的 `chapterPosition`；合并结果严格对应
+ *   `[first.chapterPosition, last.chapterPosition + last.text.length)`；
+ * - 原章节文本缺失但存在非零间隔、片段重叠或坐标非法时保持独立块，不猜测分隔符；
+ * - 单段本身超过上限时保持原样，绝不截断。
  */
 fun mergeSmartSpeechUnits(
     items: List<SpeechPlanItem>,
     targetMaxChars: Int = SMART_SPEECH_MERGE_TARGET_MAX_CHARS,
+    chapterText: String? = null,
 ): List<SpeechPlanItem> {
     if (items.isEmpty()) return items
-    val groups = mutableListOf<MutableList<SpeechPlanItem>>()
-    val groupLengths = mutableListOf<Int>()
-    for (item in items) {
-        val current = groups.lastOrNull()
-        val currentLength = groupLengths.lastOrNull() ?: 0
-        if (current != null && canMergeSmartUnits(current.last(), item, currentLength, targetMaxChars)) {
-            current += item
-            groupLengths[groupLengths.lastIndex] = currentLength + 1 + item.segment.text.length
-        } else {
-            groups += mutableListOf(item)
-            groupLengths += item.segment.text.length
-        }
-    }
-    val result = ArrayList<SpeechPlanItem>(groups.size)
-    var previousEnd = -1
-    groups.forEachIndexed { index, group ->
+    val result = ArrayList<SpeechPlanItem>(items.size)
+    var group = mutableListOf<SpeechPlanItem>()
+    val groupText = StringBuilder()
+    var groupLength = 0
+    var groupLast: SpeechPlanItem? = null
+
+    fun flushGroup() {
+        if (group.isEmpty()) return
         val first = group.first()
-        val mergedText = if (group.size == 1) {
-            first.segment.text
+        if (group.size == 1) {
+            result += first
         } else {
-            group.joinToString("\n") { it.segment.text }
-        }
-        val originalStart = first.segment.chapterPosition
-        val start = if (previousEnd >= 0 && originalStart < previousEnd) {
-            previousEnd
-        } else {
-            originalStart
-        }
-        val segment = if (group.size == 1 && start == originalStart) {
-            first.segment
-        } else {
-            first.segment.copy(
-                chapterPosition = start,
+            val mergedText = groupText.toString()
+            val mergedSegment = first.segment.copy(
                 text = mergedText,
                 end = first.segment.start + mergedText.length,
             )
+            result += first.copy(
+                segment = mergedSegment,
+                sourceSegmentIds = group.flatMap { it.sourceSegmentIds },
+                sourceSegments = group.flatMap(::sourceSegmentsOf),
+            )
         }
-        val mergedIds = if (group.size == 1) {
-            first.sourceSegmentIds
-        } else {
-            group.flatMap { it.sourceSegmentIds }
-        }
-        result += first.copy(segment = segment, sourceSegmentIds = mergedIds)
-        previousEnd = start + mergedText.length
+        group = mutableListOf()
+        groupText.clear()
+        groupLength = 0
+        groupLast = null
     }
+
+    for (item in items) {
+        val last = groupLast
+        if (last == null) {
+            group += item
+            groupText.append(item.segment.text)
+            groupLength = groupText.length
+            groupLast = item
+            continue
+        }
+        val gapText = mergeGapText(last, item, chapterText)
+        if (gapText != null &&
+            canMergeSmartUnits(last, item, groupLength, gapText.length, targetMaxChars)
+        ) {
+            group += item
+            groupText.append(gapText).append(item.segment.text)
+            groupLength = groupText.length
+            groupLast = item
+        } else {
+            flushGroup()
+            group += item
+            groupText.append(item.segment.text)
+            groupLength = groupText.length
+            groupLast = item
+        }
+    }
+    flushGroup()
     return result
+}
+
+private fun mergeGapText(
+    left: SpeechPlanItem,
+    right: SpeechPlanItem,
+    chapterText: String?,
+): String? {
+    if (!isValidSegment(left.segment, chapterText) || !isValidSegment(right.segment, chapterText)) {
+        return null
+    }
+    val leftEnd = left.segment.chapterPosition + left.segment.text.length
+    val rightStart = right.segment.chapterPosition
+    if (rightStart < leftEnd) return null
+    val gapLength = rightStart - leftEnd
+    if (gapLength == 0) return ""
+    val original = chapterText ?: return null
+    if (leftEnd < 0 || rightStart > original.length) return null
+    return original.substring(leftEnd, rightStart)
+}
+
+private fun isValidSegment(segment: ChapterSpeechSegment, chapterText: String?): Boolean {
+    if (segment.text.isEmpty()) return false
+    if (segment.start < 0 || segment.end < segment.start) return false
+    if (segment.end - segment.start != segment.text.length) return false
+    if (segment.chapterPosition < 0) return false
+    if (chapterText != null) {
+        val chapterEnd = segment.chapterPosition + segment.text.length
+        if (chapterEnd > chapterText.length) return false
+        if (chapterText.substring(segment.chapterPosition, chapterEnd) != segment.text) return false
+    }
+    return true
+}
+
+private fun sourceSegmentsOf(item: SpeechPlanItem): List<ChapterSpeechSegment> {
+    if (item.sourceSegments.isNotEmpty()) return item.sourceSegments
+    val ids = item.sourceSegmentIds
+    return if (ids.isEmpty()) {
+        listOf(item.segment)
+    } else {
+        ids.map { id ->
+            if (id == item.segment.id) item.segment else item.segment.copy(id = id)
+        }
+    }
 }
 
 private fun canMergeSmartUnits(
     left: SpeechPlanItem,
     right: SpeechPlanItem,
     leftGroupLength: Int,
+    gapLength: Int,
     targetMaxChars: Int,
 ): Boolean {
     val a = left.segment
     val b = right.segment
     if (a.userLocked || b.userLocked) return false
     if (a.text.isEmpty() || b.text.isEmpty()) return false
-    if (leftGroupLength + 1 + b.text.length > targetMaxChars) return false
+    if (gapLength < 0) return false
+    if (leftGroupLength + gapLength + b.text.length > targetMaxChars) return false
     if (right.soundEffect.isNotEmpty()) return false
     if (a.roleType != b.roleType) return false
     if (a.characterId != b.characterId) return false
