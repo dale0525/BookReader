@@ -133,6 +133,25 @@ abstract class BaseReadAloudService : BaseService(),
         var pause = true
             private set
 
+        /** 当前存活的实例是否为纯预缓存前台服务：不占有播放状态、通知与降级通道。 */
+        @JvmStatic
+        @Volatile
+        var isPreCacheOnly = false
+            private set
+
+        @Volatile
+        private var preCacheOnlyStartPending = false
+
+        internal fun markPreCacheOnlyStartPending() {
+            preCacheOnlyStartPending = true
+        }
+
+        internal fun clearPreCacheOnlyStartPending() {
+            preCacheOnlyStartPending = false
+        }
+
+        internal fun isPreCacheOnlyStartPending(): Boolean = preCacheOnlyStartPending
+
         @Volatile
         private var stopRequested = false
 
@@ -373,6 +392,15 @@ abstract class BaseReadAloudService : BaseService(),
     protected open val currentSpeechRate: Float
         get() = 1f
 
+    protected val isPreCacheOnlyService: Boolean
+        get() = isPreCacheOnly
+
+    /** 是否存在正在准备/分析的首播或首句合成任务，供空闲自停判定使用。 */
+    protected open fun hasPendingPlaybackPreparation(): Boolean =
+        prepareReadAloudJob?.isActive == true ||
+            aiPlanJob?.isActive == true ||
+            playAfterPreparation != null
+
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY == intent.action) {
@@ -383,11 +411,27 @@ abstract class BaseReadAloudService : BaseService(),
 
     @SuppressLint("WakelockTimeout")
     override fun onCreate() {
+        val preCacheOnlyStart = preCacheOnlyStartPending && this is HttpReadAloudService
         super.onCreate()
+        if (preCacheOnlyStart) {
+            preCacheOnlyStartPending = false
+            isAlive = true
+            isPreCacheOnly = true
+            isRun = false
+            pause = true
+            stopRequested = false
+            return
+        }
+        preCacheOnlyStartPending = false
+        isPreCacheOnly = false
         isAlive = true
         stopRequested = false
         isRun = true
         pause = false
+        initPlaybackRuntime()
+    }
+
+    private fun initPlaybackRuntime() {
         get<PlaybackCapsuleGateway>(PlaybackCapsuleGateway::class.java).setSessionAvailable(
             PlaybackCapsuleSource.ReadAloud,
             true
@@ -416,6 +460,19 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
+    /** 纯预缓存服务收到播放指令时就地升级为播放会话，保留同实例内下载/预缓存任务所有权。 */
+    private fun activatePlaybackFromPreCache() {
+        if (!isPreCacheOnly) return
+        isPreCacheOnly = false
+        isRun = true
+        pause = false
+        stopRequested = false
+        initPlaybackRuntime()
+        onPlaybackModeActivated()
+    }
+
+    protected open fun onPlaybackModeActivated() {}
+
     fun observeLiveBus() {
         observeEvent<Bundle>(EventBus.READ_ALOUD_PLAY) {
             val play = it.getBoolean("play")
@@ -440,6 +497,12 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     override fun onDestroy() {
+        if (isPreCacheOnly) {
+            isPreCacheOnly = false
+            isAlive = false
+            super.onDestroy()
+            return
+        }
         get<PlaybackCapsuleGateway>(PlaybackCapsuleGateway::class.java).setSessionAvailable(
             PlaybackCapsuleSource.ReadAloud,
             false
@@ -486,6 +549,9 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (isPreCacheOnly && intent?.action == IntentAction.play) {
+            activatePlaybackFromPreCache()
+        }
         when (intent?.action) {
             IntentAction.play -> {
                 startForegroundNotification()

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -64,6 +66,8 @@ import io.legado.app.domain.model.readaloud.SpeechAiDegradeReason
 import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
+import io.legado.app.help.readaloud.playback.ChapterPreCacheState
+import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.button.series.MediumTonalButton
@@ -71,8 +75,8 @@ import io.legado.app.ui.widget.components.progressIndicator.AppCircularProgressI
 import io.legado.app.ui.widget.components.progressIndicator.AppLinearProgressIndicator
 import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
 import io.legado.app.ui.widget.components.topbar.GlassTopAppBarDefaults
+import io.legado.app.ui.widget.components.icon.AppIcons
 import io.legado.app.ui.widget.components.topbar.TopBarActionButton
-import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
@@ -186,9 +190,32 @@ fun ChapterSpeechPreviewScreen(
                 subtitle = state.chapterTitle.takeIf { it.isNotBlank() },
                 scrollBehavior = scrollBehavior,
                 navigationIcon = {
-                    TopBarNavigationButton(onClick = onBackClick)
+                    TopBarActionButton(
+                        onClick = onBackClick,
+                        imageVector = AppIcons.Back,
+                        contentDescription = stringResource(R.string.back),
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                    )
                 },
                 actions = {
+                    val preCacheLabel = stringResource(R.string.read_aloud_precache_action)
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .size(48.dp)
+                            .semantics { contentDescription = preCacheLabel }
+                            .clickable(role = Role.Button) {
+                                onIntent(ChapterSpeechPreviewIntent.PreCacheChapter())
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            tint = LegadoTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                     TopBarActionButton(
                         onClick = {
                             if (!state.isAnalyzing) {
@@ -197,6 +224,7 @@ fun ChapterSpeechPreviewScreen(
                         },
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = aiActionDescription,
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                     )
                 },
             )
@@ -224,6 +252,13 @@ fun ChapterSpeechPreviewScreen(
                         },
                     )
                 }
+            }
+
+            if (!state.isLoading && !state.loadFailed) {
+                SpeechPreviewPreCacheRow(
+                    preCache = state.preCache,
+                    onIntent = onIntent,
+                )
             }
 
             if (state.isAnalyzing) {
@@ -346,6 +381,197 @@ fun ChapterSpeechPreviewScreen(
     )
 }
 
+@Composable
+private fun SpeechPreviewPreCacheRow(
+    preCache: ChapterPreCacheState,
+    onIntent: (ChapterSpeechPreviewIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LegadoTheme.colorScheme
+    val status = preCache.status
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            when {
+                status == ChapterPreCacheStatus.Running -> {
+                    AppLinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        progress = if (preCache.totalCount > 0) {
+                            (preCache.cachedCount.toFloat() / preCache.totalCount).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable(role = Role.Button) {
+                                onIntent(ChapterSpeechPreviewIntent.CancelPreCacheChapter)
+                            },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.read_aloud_precache_running,
+                                preCache.cachedCount,
+                                preCache.totalCount,
+                            ),
+                            style = LegadoTheme.typography.labelMedium,
+                            color = colors.onSurface,
+                        )
+                    }
+                }
+
+                status == ChapterPreCacheStatus.Failed -> {
+                    SpeechPreviewPreCacheMessageAction(
+                        message = stringResource(
+                            R.string.read_aloud_precache_failed,
+                            preCache.failedCount,
+                            preCache.cachedCount,
+                            preCache.totalCount,
+                        ),
+                        actionLabel = stringResource(R.string.retry),
+                        onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter()) },
+                    )
+                }
+
+                status == ChapterPreCacheStatus.Cancelled -> {
+                    SpeechPreviewPreCacheMessageAction(
+                        message = stringResource(
+                            R.string.read_aloud_precache_cancelled,
+                            preCache.cachedCount,
+                            preCache.totalCount,
+                        ),
+                        actionLabel = stringResource(R.string.retry),
+                        onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter()) },
+                    )
+                }
+
+                preCache.isAllCached || status == ChapterPreCacheStatus.Completed -> {
+                    Column(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.read_aloud_precache_completed,
+                                preCache.cachedCount,
+                                preCache.totalCount,
+                            ),
+                            style = LegadoTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                        if (preCache.includeNextChapter && preCache.nextChapterTotalCount > 0) {
+                            Text(
+                                text = stringResource(
+                                    R.string.read_aloud_precache_next_completed,
+                                    preCache.nextChapterCachedCount,
+                                    preCache.nextChapterTotalCount,
+                                ),
+                                style = LegadoTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    val label = if (preCache.totalCount > 0) {
+                        stringResource(
+                            R.string.read_aloud_precache_action_ratio,
+                            preCache.cachedCount,
+                            preCache.totalCount,
+                        )
+                    } else {
+                        stringResource(R.string.read_aloud_precache_action)
+                    }
+                    SpeechPreviewPreCacheMessageAction(
+                        message = null,
+                        actionLabel = label,
+                        onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter()) },
+                        secondaryLabel = stringResource(R.string.read_aloud_precache_next_chapter),
+                        onSecondaryAction = {
+                            onIntent(ChapterSpeechPreviewIntent.PreCacheChapter(true))
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeechPreviewPreCacheMessageAction(
+    message: String?,
+    actionLabel: String,
+    onAction: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+) {
+    val colors = LegadoTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (message != null) {
+            Text(
+                text = message,
+                modifier = Modifier.weight(1f),
+                style = LegadoTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        if (secondaryLabel != null && onSecondaryAction != null) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clickable(role = Role.Button, onClick = onSecondaryAction)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = secondaryLabel,
+                    style = LegadoTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clickable(role = Role.Button, onClick = onAction)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = actionLabel,
+                style = LegadoTheme.typography.labelMedium,
+                color = colors.primary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 private data class SpeechFilterItem(
     val filter: SpeechPreviewFilter,
     val label: String,
@@ -361,7 +587,9 @@ private fun SpeechPreviewFilterChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
-        modifier = Modifier.minimumInteractiveComponentSize(),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
         label = {
             Text(
                 text = label,
@@ -438,7 +666,9 @@ private fun SpeechPreviewDegradeBanner(
             ) {
                 TextButton(
                     onClick = onRetry,
-                    modifier = Modifier.minimumInteractiveComponentSize(),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = content),
                 ) {
@@ -450,7 +680,9 @@ private fun SpeechPreviewDegradeBanner(
                 }
                 TextButton(
                     onClick = onOpenSettings,
-                    modifier = Modifier.minimumInteractiveComponentSize(),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = content),
                 ) {
@@ -519,7 +751,9 @@ private fun SpeechPreviewLoadFailedState(onRetry: () -> Unit) {
             )
             MediumTonalButton(
                 onClick = onRetry,
-                modifier = Modifier.minimumInteractiveComponentSize(),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                 text = retryText,
                 contentDescription = retryText,
             )
@@ -591,6 +825,7 @@ private fun SpeechPreviewSegmentCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .clickable(
                         onClickLabel = editActionLabel,
                         onClick = onClick,

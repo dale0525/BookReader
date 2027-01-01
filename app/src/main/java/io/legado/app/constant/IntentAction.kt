@@ -40,6 +40,12 @@ object IntentAction {
     /** 取消正在跑的听书音频下载。 */
     const val cancelDownloadReadAloudAudio = "cancelDownloadReadAloudAudio"
 
+    /** 整章预缓存：只写正式音频缓存，供慢速免费模型听书前预热。 */
+    const val preCacheChapter = "preCacheChapter"
+
+    /** 取消正在跑的整章预缓存；已落盘音频保留。 */
+    const val cancelPreCacheChapter = "cancelPreCacheChapter"
+
     /** 视频悬浮小窗：显示/隐藏切换。 */
     const val toggleVideoFloating = "toggleVideoFloating"
     const val upPlayMode = "upPlayMode"

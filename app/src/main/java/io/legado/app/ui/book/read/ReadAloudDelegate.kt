@@ -21,6 +21,7 @@ import io.legado.app.domain.model.readaloud.VoiceCatalogEntry
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
 import io.legado.app.domain.usecase.SyncReadAloudVoicesUseCase
+import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadAloudSessionStore
 import io.legado.app.model.ReadBook
@@ -144,6 +145,7 @@ class ReadAloudDelegate(
                         bgmVolume = io.legado.app.help.readaloud.cast.BgmPoolStore.volume(),
                         defaultReadAloudInterface = prefs.defaultInterface,
                         preDownloadNum = host.preDownloadNum,
+                        preSynthesisConcurrency = prefs.ttsConcurrency,
                         audioCacheCleanTime = prefs.audioCacheCleanTime,
                         readAloudParagraphInterval = prefs.ttsParagraphInterval,
                     )
@@ -349,7 +351,7 @@ class ReadAloudDelegate(
         host.updateState {
             it.copy(
                 preSynthesisConcurrency =
-                    readAloudSettingsRepository.currentSettings.ttsPreSynthesisConcurrency,
+                    readAloudSettingsRepository.currentSettings.ttsConcurrency,
             ).withSheet(ReadBookSheet.PreSynthesisConcurrencyConfig)
         }
     }
@@ -381,13 +383,18 @@ class ReadAloudDelegate(
     }
 
     fun applyPreSynthesisConcurrency(value: Int) {
+        val clamped = value.coerceIn(
+            ReadAloudSettings.TTS_CONCURRENCY_MIN,
+            ReadAloudSettings.TTS_CONCURRENCY_MAX,
+        )
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             readAloudSettingsRepository.update {
-                it.copy(ttsPreSynthesisConcurrency = value.coerceIn(1, 8))
+                it.copy(ttsPreSynthesisConcurrency = clamped)
             }
+            FishAudioCloudTtsProvider.updateConcurrency(clamped)
         }
         host.updateState {
-            it.copy(preSynthesisConcurrency = value).withSheet(ReadBookSheet.ReadAloudConfig)
+            it.copy(preSynthesisConcurrency = clamped).withSheet(ReadBookSheet.ReadAloudConfig)
         }
     }
 

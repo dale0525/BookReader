@@ -7,20 +7,30 @@
     <string name="fish_tts_status_not_configured">Not configured</string>
     <string name="fish_tts_status_configured">Configured · Not verified</string>
     <string name="fish_tts_status_invalid_key">Key error</string>
-    <string name="fish_tts_api_key_label">API Key</string>
-    <string name="fish_tts_api_key_hint">Get it from the fish.audio console; stored encrypted locally</string>
+    <string name="fish_tts_base_url_label">Gateway URL (Base URL)</string>
+    <string name="fish_tts_base_url_hint">Gateway address, e.g. https://your-gateway.example.com/v1</string>
+    <string name="fish_tts_base_url_required">Enter the gateway Base URL before testing the connection</string>
+    <string name="fish_tts_base_url_invalid">Gateway Base URL is invalid: use a full https:// address</string>
+    <string name="fish_tts_api_key_label">Gateway API Key</string>
+    <string name="fish_tts_api_key_hint">Get it from your gateway console; stored encrypted locally</string>
     <string name="fish_tts_show_key">Show API key</string>
     <string name="fish_tts_hide_key">Hide API key</string>
     <string name="fish_tts_model_title">Synthesis model</string>
     <string name="fish_tts_model_free_badge">Free pick</string>
     <string name="fish_tts_model_free_desc">Free quota · local speed</string>
+    <string name="fish_tts_model_secondary_badge">Free alt</string>
+    <string name="fish_tts_model_secondary_desc">Free quota · lightweight</string>
     <string name="fish_tts_model_paid_desc">Paid high SLA</string>
+    <string name="fish_tts_model_custom_title">Custom model</string>
+    <string name="fish_tts_model_custom_desc">Any model name your gateway supports</string>
+    <string name="fish_tts_model_custom_field_label">Model name</string>
+    <string name="fish_tts_model_custom_empty_hint">Model name cannot be empty</string>
     <string name="fish_tts_billing_hint">Switching to s3-pro bills against your Fish Audio account balance</string>
     <string name="fish_tts_privacy_note">With the free model, reading text is synthesized on Fish servers and is not guaranteed to be discarded after use</string>
     <string name="fish_tts_test_connection">Test</string>
     <string name="fish_tts_testing">Testing…</string>
     <string name="fish_tts_browse_voices">Browse voices</string>
-    <string name="fish_tts_api_key_required">Enter a Fish Audio API Key before testing or browsing online voices</string>
+    <string name="fish_tts_api_key_required">Enter the gateway API Key before testing the connection</string>
     <string name="fish_tts_connection_test_text">Hello</string>
 
     <!-- Fish Audio online voice browser -->
@@ -29,7 +39,7 @@
     <string name="fish_tts_close">Close</string>
     <string name="fish_tts_search_placeholder">Search voice name, style, or author</string>
     <string name="fish_tts_filter_chinese_popular">Chinese popular</string>
-    <string name="fish_tts_filter_mine">My voices</string>
+    <string name="fish_tts_filter_role">Character voices</string>
     <string name="fish_tts_filter_narrator">Narrator</string>
     <string name="fish_tts_filter_male">Male</string>
     <string name="fish_tts_filter_female">Female</string>
@@ -54,13 +64,19 @@
     <string name="fish_tts_browser_configure">Check settings</string>
     <string name="fish_tts_browser_switch_free">Switch back to s3-pro-free</string>
     <string name="fish_tts_browser_error_title">Could not load voices</string>
+    <string name="fish_tts_manual_voice_entry">Enter voice ID</string>
+    <string name="fish_tts_manual_voice_id_label">Voice ID (reference_id)</string>
+    <string name="fish_tts_manual_voice_id_placeholder">Paste the 32-character hex voice ID</string>
+    <string name="fish_tts_manual_voice_name_label">Display name (optional)</string>
+    <string name="fish_tts_manual_voice_id_invalid">Invalid voice ID: it must be 32 hexadecimal characters. Check that it was copied completely.</string>
+    <string name="fish_tts_manual_voice_cancel">Cancel</string>
 
     <!-- Fish Audio errors -->
     <string name="fish_tts_error_invalid_key">Your Fish Audio API Key is invalid or expired. Check the key on the cloud TTS page and save it again.</string>
     <string name="fish_tts_error_insufficient_balance">Your Fish Audio balance is empty. Switch back to the free s3-pro-free model, or top up your Fish Audio account.</string>
     <string name="fish_tts_error_permission_denied">This API Key has no permission to browse voices or call this model. Check the account that owns the key.</string>
     <string name="fish_tts_error_rate_limited">Requests are too frequent. Wait a few seconds and retry.</string>
-    <string name="fish_tts_error_bad_request">Fish Audio rejected the request. Make sure the model is s3-pro-free or s3-pro and the text is not empty.</string>
+    <string name="fish_tts_error_bad_request">Fish Audio rejected the request. Make sure the model name is valid and the text is not empty.</string>
     <string name="fish_tts_error_unavailable">Fish Audio is temporarily unavailable. Please try again later.</string>
     <string name="fish_tts_error_network">Could not reach Fish Audio. Check your network or proxy and retry.</string>
     <string name="fish_tts_error_unknown">Fish Audio returned an unknown error. Retry later or check your settings.</string>
@@ -78,4 +94,17 @@
     <string name="fish_tts_source_mine">Personal voice</string>
     <string name="fish_tts_source_online">Fish online voice</string>
     <string name="fish_tts_casting_entry">Pick Fish online voice</string>
+
+    <!-- Read-aloud chapter pre-cache -->
+    <string name="read_aloud_precache_hint_message">The free model generates slower per sentence. Pre-cache this chapter first for smoother playback.</string>
+    <string name="read_aloud_precache_action">Pre-cache chapter</string>
+    <string name="read_aloud_precache_action_ratio">Pre-cache %1$d/%2$d</string>
+    <string name="read_aloud_precache_running">Caching %1$d/%2$d sentences · Cancel</string>
+    <string name="read_aloud_precache_completed">Chapter cached %1$d/%2$d sentences</string>
+    <string name="read_aloud_precache_next_completed">Next chapter cached %1$d/%2$d sentences</string>
+    <string name="read_aloud_precache_next_chapter">Pre-cache next chapter too</string>
+    <string name="read_aloud_precache_failed">Failed %1$d sentences; kept %2$d/%3$d</string>
+    <string name="read_aloud_precache_cancelled">Caching cancelled; kept %1$d/%2$d</string>
+    <string name="read_aloud_precache_dismiss">Dismiss hint</string>
+    <string name="read_aloud_precache_progress_desc">Chapter cache progress</string>
 </resources>

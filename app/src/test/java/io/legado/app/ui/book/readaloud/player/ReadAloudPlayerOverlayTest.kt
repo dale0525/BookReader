@@ -7,10 +7,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import io.legado.app.R
 import io.legado.app.domain.model.settings.AppUiConfiguration
+import io.legado.app.help.readaloud.playback.ChapterPreCacheState
+import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.ui.theme.AppTheme
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
@@ -199,6 +206,226 @@ class ReadAloudPlayerOverlayTest {
 
         compose.runOnIdle { chapter.value = 1 }
         compose.onNodeWithText(message).assertExists()
+    }
+
+    @Test
+    fun `precache hint shows for slow free model and is dismissible per chapter`() {
+        val app = setUpApp()
+        val chapter = mutableStateOf(0)
+        val slowFree = mutableStateOf(true)
+        val preCache = mutableStateOf(
+            ChapterPreCacheState(
+                bookUrl = "book-1",
+                chapterIndex = 0,
+                status = ChapterPreCacheStatus.Idle,
+                cachedCount = 0,
+                totalCount = 24,
+            )
+        )
+        var preCacheClicks = 0
+        setOverlayContent {
+            ReadAloudPreCacheHintHost(
+                preCache = preCache.value,
+                chapterIndex = chapter.value,
+                isSlowFreeFishModel = slowFree.value,
+                onPreCache = { preCacheClicks++ },
+            )
+        }
+        val message = app.getString(R.string.read_aloud_precache_hint_message)
+        compose.onNodeWithText(message).assertExists()
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_action))
+            .performClick()
+        assertEquals(1, preCacheClicks)
+
+        // 本章关闭后不再出现，切到下一章重新提示。
+        compose.onNodeWithContentDescription(app.getString(R.string.read_aloud_precache_dismiss))
+            .performClick()
+        compose.onNodeWithText(message).assertDoesNotExist()
+        compose.runOnIdle { chapter.value = 1 }
+        compose.onNodeWithText(message).assertExists()
+
+        // 非免费慢模型、已全部缓存、正在缓存三种情况都不显示提示。
+        compose.runOnIdle { slowFree.value = false }
+        compose.onNodeWithText(message).assertDoesNotExist()
+        compose.runOnIdle { slowFree.value = true }
+        compose.onNodeWithText(message).assertExists()
+
+        compose.runOnIdle {
+            preCache.value = preCache.value.copy(cachedCount = 24, totalCount = 24)
+        }
+        compose.onNodeWithText(message).assertDoesNotExist()
+
+        compose.runOnIdle {
+            preCache.value = preCache.value.copy(
+                cachedCount = 5,
+                totalCount = 24,
+                status = ChapterPreCacheStatus.Running,
+            )
+        }
+        compose.onNodeWithText(message).assertDoesNotExist()
+    }
+
+    @Test
+    fun `precache hint keeps full copy and 48dp touch targets`() {
+        val app = setUpApp()
+        setOverlayContent {
+            ReadAloudPreCacheHintHost(
+                preCache = ChapterPreCacheState(
+                    bookUrl = "book-1",
+                    chapterIndex = 0,
+                    status = ChapterPreCacheStatus.Idle,
+                    cachedCount = 0,
+                    totalCount = 24,
+                ),
+                chapterIndex = 0,
+                isSlowFreeFishModel = true,
+                onPreCache = {},
+            )
+        }
+        val message = app.getString(R.string.read_aloud_precache_hint_message)
+        val messageNode = compose.onNodeWithText(message, useUnmergedTree = true)
+        messageNode.assertExists()
+        val layoutResults = mutableListOf<TextLayoutResult>()
+        messageNode.fetchSemanticsNode()
+            .config[SemanticsActions.GetTextLayoutResult]
+            .action
+            ?.invoke(layoutResults)
+        assertTrue("missing text layout result", layoutResults.isNotEmpty())
+        assertFalse("hint message overflows", layoutResults.first().hasVisualOverflow)
+
+        val actionLabel = app.getString(R.string.read_aloud_precache_action)
+        val actionBounds = compose.onNodeWithText(actionLabel).getUnclippedBoundsInRoot()
+        assertTrue("action width=${actionBounds.width}", actionBounds.width >= 48.dp)
+        assertTrue("action height=${actionBounds.height}", actionBounds.height >= 48.dp)
+
+        val dismissBounds = compose.onNodeWithContentDescription(
+            app.getString(R.string.read_aloud_precache_dismiss)
+        ).getUnclippedBoundsInRoot()
+        assertTrue("dismiss width=${dismissBounds.width}", dismissBounds.width >= 48.dp)
+        assertTrue("dismiss height=${dismissBounds.height}", dismissBounds.height >= 48.dp)
+    }
+
+    @Test
+    fun `precache status bar renders running with cancel action`() {
+        val app = setUpApp()
+        var cancels = 0
+        setOverlayContent {
+            ReadAloudPreCacheStatusBar(
+                preCache = ChapterPreCacheState(
+                    bookUrl = "book-1",
+                    chapterIndex = 0,
+                    status = ChapterPreCacheStatus.Running,
+                    cachedCount = 5,
+                    totalCount = 24,
+                ),
+                onPreCache = {},
+                onCancel = { cancels++ },
+            )
+        }
+        val runningLabel = app.getString(R.string.read_aloud_precache_running, 5, 24)
+        compose.onNodeWithText(runningLabel).assertIsDisplayed()
+        val cancelBounds = compose.onNodeWithText(runningLabel).getUnclippedBoundsInRoot()
+        assertTrue("cancel width=${cancelBounds.width}", cancelBounds.width >= 48.dp)
+        assertTrue("cancel height=${cancelBounds.height}", cancelBounds.height >= 48.dp)
+        compose.onNodeWithText(runningLabel).performClick()
+        assertEquals(1, cancels)
+    }
+
+    @Test
+    fun `precache status bar renders completed failed cancelled and idle actions`() {
+        val app = setUpApp()
+        val preCache = mutableStateOf(
+            ChapterPreCacheState(
+                bookUrl = "book-1",
+                chapterIndex = 0,
+                status = ChapterPreCacheStatus.Completed,
+                cachedCount = 24,
+                totalCount = 24,
+            )
+        )
+        val requests = mutableListOf<Boolean>()
+        setOverlayContent {
+            ReadAloudPreCacheStatusBar(
+                preCache = preCache.value,
+                onPreCache = { requests += it },
+                onCancel = {},
+            )
+        }
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_completed, 24, 24))
+            .assertIsDisplayed()
+
+        // 失败：保留已缓存句数并可重试。
+        compose.runOnIdle {
+            preCache.value = preCache.value.copy(
+                status = ChapterPreCacheStatus.Failed,
+                cachedCount = 22,
+                failedCount = 2,
+            )
+        }
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_failed, 2, 22, 24))
+            .assertIsDisplayed()
+        val retryBounds = compose.onNodeWithText(app.getString(R.string.retry))
+            .getUnclippedBoundsInRoot()
+        assertTrue("retry width=${retryBounds.width}", retryBounds.width >= 48.dp)
+        assertTrue("retry height=${retryBounds.height}", retryBounds.height >= 48.dp)
+        compose.onNodeWithText(app.getString(R.string.retry)).performClick()
+        assertEquals(listOf(false), requests)
+
+        // 取消：保留已缓存句数并可重试。
+        compose.runOnIdle {
+            preCache.value = preCache.value.copy(
+                status = ChapterPreCacheStatus.Cancelled,
+                cachedCount = 10,
+                failedCount = 0,
+            )
+        }
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_cancelled, 10, 24))
+            .assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.retry)).performClick()
+        assertEquals(listOf(false, false), requests)
+
+        // 空闲：主操作缓存本章，次要操作顺带缓存下一章。
+        compose.runOnIdle {
+            preCache.value = preCache.value.copy(
+                status = ChapterPreCacheStatus.Idle,
+                cachedCount = 3,
+                totalCount = 24,
+                nextChapterTotalCount = 20,
+            )
+        }
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_action_ratio, 3, 24))
+            .assertIsDisplayed()
+        val primaryBounds = compose
+            .onNodeWithText(app.getString(R.string.read_aloud_precache_action_ratio, 3, 24))
+            .getUnclippedBoundsInRoot()
+        assertTrue("primary width=${primaryBounds.width}", primaryBounds.width >= 48.dp)
+        assertTrue("primary height=${primaryBounds.height}", primaryBounds.height >= 48.dp)
+        val nextBounds = compose
+            .onNodeWithText(app.getString(R.string.read_aloud_precache_next_chapter))
+            .getUnclippedBoundsInRoot()
+        assertTrue("next width=${nextBounds.width}", nextBounds.width >= 48.dp)
+        assertTrue("next height=${nextBounds.height}", nextBounds.height >= 48.dp)
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_action_ratio, 3, 24))
+            .performClick()
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_next_chapter))
+            .performClick()
+        assertEquals(listOf(false, false, false, true), requests)
+
+        // 包含下一章完成时展示两行完成文案。
+        compose.runOnIdle {
+            preCache.value = preCache.value.copy(
+                status = ChapterPreCacheStatus.Completed,
+                cachedCount = 24,
+                includeNextChapter = true,
+                nextChapterCachedCount = 18,
+                nextChapterTotalCount = 20,
+            )
+        }
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_completed, 24, 24))
+            .assertIsDisplayed()
+        compose.onNodeWithText(
+            app.getString(R.string.read_aloud_precache_next_completed, 18, 20)
+        ).assertIsDisplayed()
     }
 
     @Test

@@ -15,13 +15,13 @@ import io.legado.app.domain.model.AiImageModels
 import io.legado.app.domain.model.AiTaskType
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
-import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.FishAudioConnectionState
 import io.legado.app.domain.model.readaloud.FishAudioConnectionStatusHolder
 import io.legado.app.domain.model.readaloud.matches
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.settings.ReadAloudSettings
+import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
 import io.legado.app.ui.book.readaloud.player.isReadAloudVoiceSelected
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -45,7 +45,9 @@ data class ReadAloudAiReadiness(
         fun isFishReady(engine: CloudTtsEngine?): Boolean = engine != null &&
             engine.enabled &&
             engine.apiKey.isNotBlank() &&
-            engine.model in CloudTtsFishAudio.ALLOWED_MODELS
+            engine.baseUrl.isNotBlank() &&
+            engine.model.isNotBlank() &&
+            runCatching { FishAudioCloudTtsProvider.fishBaseUrl(engine.baseUrl) }.isSuccess
     }
 }
 

@@ -1,9 +1,13 @@
 package io.legado.app.ui.book.readaloud.player
 
+import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.utils.GSON
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -106,5 +110,67 @@ class ReadAloudVoiceSelectionTest {
         val selection = GSON.toJson(SelectItem("系统音色", "com.example.tts"))
         assertTrue(isReadAloudVoiceSelected(systemVoice("com.example.tts"), null, selection))
         assertFalse(isReadAloudVoiceSelected(systemVoice(""), null, selection))
+    }
+
+    @Test
+    fun `active fish model resolves by active cloud engine id instead of first fish engine`() {
+        val engines = listOf(
+            CloudTtsEngine(
+                id = "fish-free",
+                name = "免费 Fish",
+                provider = CloudTtsProviderType.FishAudio,
+                model = CloudTtsFishAudio.FREE_MODEL,
+            ),
+            CloudTtsEngine(
+                id = "fish-paid",
+                name = "付费 Fish",
+                provider = CloudTtsProviderType.FishAudio,
+                model = CloudTtsFishAudio.PAID_MODEL,
+            ),
+        )
+        val activePaid = GSON.toJson(
+            ReadAloudEngineSelection(
+                engineType = ReadAloudVoice.ENGINE_CLOUD,
+                engineId = "fish-paid",
+                speakerId = "speaker-a",
+            )
+        )
+        val activeFree = GSON.toJson(
+            ReadAloudEngineSelection(
+                engineType = ReadAloudVoice.ENGINE_CLOUD,
+                engineId = "fish-free",
+                speakerId = "speaker-a",
+            )
+        )
+
+        assertEquals(CloudTtsFishAudio.PAID_MODEL, activeFishAudioModel(activePaid, engines))
+        assertFalse(CloudTtsFishAudio.isSlowFreeModel(activeFishAudioModel(activePaid, engines)))
+        assertTrue(CloudTtsFishAudio.isSlowFreeModel(activeFishAudioModel(activeFree, engines)))
+    }
+
+    @Test
+    fun `active fish model ignores fish engines when another provider or non-cloud engine is active`() {
+        val fish = CloudTtsEngine(
+            id = "fish-free",
+            name = "免费 Fish",
+            provider = CloudTtsProviderType.FishAudio,
+            model = CloudTtsFishAudio.FREE_MODEL,
+        )
+        val mimo = CloudTtsEngine(
+            id = "mimo-1",
+            name = "MiMo",
+            provider = CloudTtsProviderType.Mimo,
+            model = "mimo-v2.5-tts",
+        )
+        val activeMimo = GSON.toJson(
+            ReadAloudEngineSelection(
+                engineType = ReadAloudVoice.ENGINE_CLOUD,
+                engineId = "mimo-1",
+            )
+        )
+
+        assertEquals("", activeFishAudioModel(null, listOf(fish)))
+        assertEquals("", activeFishAudioModel("42", listOf(fish)))
+        assertEquals("", activeFishAudioModel(activeMimo, listOf(fish, mimo)))
     }
 }

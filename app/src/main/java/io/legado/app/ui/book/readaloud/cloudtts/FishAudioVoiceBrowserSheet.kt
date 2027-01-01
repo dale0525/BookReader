@@ -20,6 +20,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -31,13 +32,17 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -50,10 +55,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
+import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechIdentity
+import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
 import io.legado.app.help.readaloud.playback.FishAudioErrorKind
 import io.legado.app.help.readaloud.playback.FishAudioException
 import io.legado.app.help.readaloud.playback.FishAudioVoiceFeatureParser
@@ -61,6 +69,7 @@ import io.legado.app.help.readaloud.playback.FishAudioVoicePage
 import io.legado.app.help.readaloud.playback.FishAudioVoiceQuery
 import io.legado.app.help.readaloud.playback.PreviewAudioPlayer
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.SearchBar
 import io.legado.app.ui.widget.components.button.ToggleChip
 import io.legado.app.ui.widget.components.button.series.MediumOutlinedButton
@@ -94,7 +103,7 @@ import kotlinx.coroutines.withContext
 /** 在线音色选择器筛选条件（芯片顺序即设计稿顺序）。 */
 enum class FishAudioVoiceFilter {
     ChinesePopular,
-    Mine,
+    Role,
     Narrator,
     Male,
     Female,
@@ -125,7 +134,11 @@ enum class FishAudioVoiceErrorKind {
 }
 
 @Stable
-data class FishAudioVoiceError(val kind: FishAudioVoiceErrorKind)
+data class FishAudioVoiceError(
+    val kind: FishAudioVoiceErrorKind,
+    /** true 表示来自匿名公共 `/model` 目录查询，401/403 与用户网关 Key 无关。 */
+    val fromPublicCatalog: Boolean = false,
+)
 
 @Stable
 data class FishAudioVoiceItemUi(
@@ -210,11 +223,12 @@ internal fun fishAudioQueryFor(
             language = "zh",
             sortBy = "score",
         )
-        FishAudioVoiceFilter.Mine -> FishAudioVoiceQuery(
+        FishAudioVoiceFilter.Role -> FishAudioVoiceQuery(
             pageSize = pageSize,
             pageNumber = pageNumber,
             title = title,
-            self = true,
+            language = "zh",
+            tag = "character-voice",
         )
         FishAudioVoiceFilter.Narrator -> FishAudioVoiceQuery(
             pageSize = pageSize,
@@ -236,6 +250,9 @@ internal fun fishAudioQueryFor(
         )
     }
 }
+
+/** 公共在线音色查询固定匿名：任何错误都不归因到网关 API Key，绝不标记密钥异常。 */
+internal fun fishAudioBrowserErrorMarksKeyInvalid(kind: FishAudioVoiceErrorKind?): Boolean = false
 
 internal fun fishAudioVoiceErrorKindOf(error: Throwable): FishAudioVoiceErrorKind {
     val fish = generateSequence(error) { it.cause }
@@ -289,6 +306,46 @@ internal fun mergeFishAudioTraitsJson(
             sampleAudioUrl = sample,
         )
     )
+}
+
+/** 把在线音色描述映射为选择器行数据；手动输入与搜索结果共用。 */
+internal fun CloudTtsVoiceDescriptor.toFishAudioVoiceItem(
+    fromMine: Boolean = false,
+): FishAudioVoiceItemUi {
+    val config = runCatching {
+        GSON.fromJson(traitsJson, CloudTtsVoiceConfig::class.java)
+    }.getOrNull()
+    val resolvedGender = config?.voiceGender?.takeIf { it.isNotBlank() && it != "unknown" }
+        ?: gender.takeIf { it.isNotBlank() && it != "unknown" }
+        ?: "unknown"
+    val ageBand = config?.ageBand?.takeIf { it.isNotBlank() && it != "unknown" } ?: "unknown"
+    val tags = FishAudioVoiceFeatureParser
+        .filterTimbreTags(config?.timbreTags.orEmpty())
+        .toImmutableList()
+    val narratorScore = config?.narratorScore ?: 0
+    val sample = sampleAudioUrl?.takeIf { it.isNotBlank() }
+        ?: config?.sampleAudioUrl?.takeIf { it.isNotBlank() }
+    return FishAudioVoiceItemUi(
+        id = id,
+        displayName = displayName.ifBlank { id },
+        voiceGender = resolvedGender,
+        ageBand = ageBand,
+        timbreTags = tags,
+        narratorScore = narratorScore,
+        sampleAudioUrl = sample,
+        fromMine = fromMine,
+        descriptor = this,
+    )
+}
+
+/** 手动输入 32 位音色 ID：非法返回 null；合法直接构造可入池/锁定的行数据。 */
+internal fun buildManualFishAudioVoiceItem(
+    rawId: String,
+    displayName: String,
+): FishAudioVoiceItemUi? {
+    if (!FishAudioCloudTtsProvider.isValidManualVoiceId(rawId)) return null
+    val descriptor = FishAudioCloudTtsProvider.buildManualVoiceDescriptor(rawId, displayName)
+    return descriptor.toFishAudioVoiceItem()
 }
 
 /** 从在线音色描述构造落库音色（云 TTS 加入音色池与角色配音锁定共用）。 */
@@ -443,7 +500,7 @@ internal class FishAudioVoiceBrowserController(
     private fun loadMore() {
         val current = _state.value
         if (!current.visible || current.loading || current.loadingMore || !current.hasMore) return
-        val engine = this.engine ?: return
+        val engine = searchEngine()
         val nextPage = current.pageNumber + 1
         if ((nextPage.toLong() - 1L) * pageSize.toLong() >= maxVoiceOffset.toLong()) {
             _state.update { it.copy(hasMore = false) }
@@ -466,7 +523,7 @@ internal class FishAudioVoiceBrowserController(
                     val existing = latest.items.mapTo(HashSet()) { it.id }
                     val appended = page.voices
                         .filter { it.id !in existing }
-                        .map { it.toUiItem(fromMine = filter == FishAudioVoiceFilter.Mine) }
+                        .map { it.toFishAudioVoiceItem() }
                     latest.copy(
                         loadingMore = false,
                         items = (latest.items + appended).toImmutableList(),
@@ -482,7 +539,10 @@ internal class FishAudioVoiceBrowserController(
                     _state.update {
                         it.copy(
                             loadingMore = false,
-                            error = FishAudioVoiceError(fishAudioVoiceErrorKindOf(error)),
+                            error = FishAudioVoiceError(
+                                kind = fishAudioVoiceErrorKindOf(error),
+                                fromPublicCatalog = true,
+                            ),
                         )
                     }
                 }
@@ -490,28 +550,19 @@ internal class FishAudioVoiceBrowserController(
         }
     }
 
+    private fun searchEngine(): CloudTtsEngine = engine ?: CloudTtsEngine(
+        id = "fish-public-model",
+        name = "Fish Audio",
+        provider = CloudTtsProviderType.FishAudio,
+        baseUrl = CloudTtsFishAudio.PUBLIC_MODEL_BASE_URL,
+    )
+
     private fun runSearch(debounce: Boolean, clearNow: Boolean) {
         searchJob?.cancel()
         loadMoreJob?.cancel()
         val generation = ++searchGeneration
         val snapshot = _state.value
-        val engine = this.engine
-        if (engine == null || engine.apiKey.isBlank()) {
-            stopPreviewInternal()
-            _state.update {
-                it.copy(
-                    loading = false,
-                    loadingMore = false,
-                    items = persistentListOf(),
-                    hasMore = false,
-                    pageNumber = 0,
-                    error = FishAudioVoiceError(FishAudioVoiceErrorKind.NotConfigured),
-                    previewVoiceId = null,
-                    previewState = FishAudioPreviewState.Idle,
-                )
-            }
-            return
-        }
+        val engine = searchEngine()
         if (clearNow) {
             stopPreviewInternal()
             _state.update {
@@ -546,7 +597,7 @@ internal class FishAudioVoiceBrowserController(
                 val page = withContext(ioDispatcher) { searchVoices(engine, query) }
                 if (generation != searchGeneration) return@launch
                 val items = page.voices
-                    .map { it.toUiItem(fromMine = snapshot.filter == FishAudioVoiceFilter.Mine) }
+                    .map { it.toFishAudioVoiceItem() }
                     .toImmutableList()
                 val hasMore = page.hasMore &&
                     page.pageNumber.toLong() * page.pageSize.toLong() < maxVoiceOffset.toLong()
@@ -573,7 +624,10 @@ internal class FishAudioVoiceBrowserController(
                             items = persistentListOf(),
                             hasMore = false,
                             pageNumber = 0,
-                            error = FishAudioVoiceError(fishAudioVoiceErrorKindOf(error)),
+                            error = FishAudioVoiceError(
+                                kind = fishAudioVoiceErrorKindOf(error),
+                                fromPublicCatalog = true,
+                            ),
                         )
                     }
                 }
@@ -625,32 +679,6 @@ internal class FishAudioVoiceBrowserController(
         searchGeneration++
     }
 
-    private fun CloudTtsVoiceDescriptor.toUiItem(fromMine: Boolean): FishAudioVoiceItemUi {
-        val config = runCatching {
-            GSON.fromJson(traitsJson, CloudTtsVoiceConfig::class.java)
-        }.getOrNull()
-        val gender = config?.voiceGender?.takeIf { it.isNotBlank() && it != "unknown" }
-            ?: gender.takeIf { it.isNotBlank() && it != "unknown" }
-            ?: "unknown"
-        val ageBand = config?.ageBand?.takeIf { it.isNotBlank() && it != "unknown" } ?: "unknown"
-        val tags = FishAudioVoiceFeatureParser
-            .filterTimbreTags(config?.timbreTags.orEmpty())
-            .toImmutableList()
-        val narratorScore = config?.narratorScore ?: 0
-        val sample = sampleAudioUrl?.takeIf { it.isNotBlank() }
-            ?: config?.sampleAudioUrl?.takeIf { it.isNotBlank() }
-        return FishAudioVoiceItemUi(
-            id = id,
-            displayName = displayName.ifBlank { id },
-            voiceGender = gender,
-            ageBand = ageBand,
-            timbreTags = tags,
-            narratorScore = narratorScore,
-            sampleAudioUrl = sample,
-            fromMine = fromMine,
-            descriptor = this,
-        )
-    }
 }
 
 @Composable
@@ -712,6 +740,10 @@ internal fun FishAudioVoiceBrowserContent(
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val sheetHeight = (screenHeight * 0.85f).coerceAtLeast(420.dp)
     val secondary = LegadoTheme.colorScheme.onSurfaceVariant
+    var manualExpanded by remember { mutableStateOf(false) }
+    var manualVoiceId by remember { mutableStateOf("") }
+    var manualVoiceName by remember { mutableStateOf("") }
+    var manualVoiceIdInvalid by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
             .heightIn(min = 360.dp)
@@ -783,6 +815,107 @@ internal fun FishAudioVoiceBrowserContent(
                     checkedContentDescription = selectedLabel,
                     uncheckedContentDescription = unselectedLabel,
                 )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MediumTonalButton(
+                onClick = {
+                    manualExpanded = !manualExpanded
+                    manualVoiceIdInvalid = false
+                },
+                text = stringResource(R.string.fish_tts_manual_voice_entry),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = 48.dp)
+                    .testTag("fish_manual_voice_toggle"),
+            )
+        }
+        if (manualExpanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(LegadoTheme.colorScheme.surfaceContainerHigh)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AppTextField(
+                    value = manualVoiceId,
+                    onValueChange = { raw ->
+                        manualVoiceId = raw
+                        manualVoiceIdInvalid = false
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fish_manual_voice_id_field"),
+                    label = stringResource(R.string.fish_tts_manual_voice_id_label),
+                    placeholderText = stringResource(R.string.fish_tts_manual_voice_id_placeholder),
+                    singleLine = true,
+                )
+                AppTextField(
+                    value = manualVoiceName,
+                    onValueChange = { manualVoiceName = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fish_manual_voice_name_field"),
+                    label = stringResource(R.string.fish_tts_manual_voice_name_label),
+                    singleLine = true,
+                )
+                if (manualVoiceIdInvalid) {
+                    AppText(
+                        text = stringResource(R.string.fish_tts_manual_voice_id_invalid),
+                        style = LegadoTheme.typography.labelSmall,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = secondary,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MediumTonalButton(
+                        onClick = {
+                            manualExpanded = false
+                            manualVoiceId = ""
+                            manualVoiceName = ""
+                            manualVoiceIdInvalid = false
+                        },
+                        text = stringResource(R.string.fish_tts_manual_voice_cancel),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 48.dp)
+                            .testTag("fish_manual_voice_cancel"),
+                    )
+                    FishAudioFilledButton(
+                        onClick = {
+                            val item = buildManualFishAudioVoiceItem(manualVoiceId, manualVoiceName)
+                            if (item == null) {
+                                manualVoiceIdInvalid = true
+                            } else {
+                                manualVoiceIdInvalid = false
+                                manualExpanded = false
+                                manualVoiceId = ""
+                                manualVoiceName = ""
+                                onPrimaryAction(item)
+                            }
+                        },
+                        text = stringResource(
+                            when (state.mode) {
+                                FishAudioVoiceBrowserMode.AddToPool ->
+                                    R.string.fish_tts_voice_add_to_pool
+                                FishAudioVoiceBrowserMode.SelectAndLock ->
+                                    R.string.fish_tts_voice_select_and_lock
+                            }
+                        ),
+                        modifier = Modifier.testTag("fish_manual_voice_confirm"),
+                    )
+                }
             }
         }
         HorizontalDivider(
@@ -894,7 +1027,7 @@ internal fun FishAudioVoiceBrowserContent(
 @Composable
 private fun fishFilterLabel(filter: FishAudioVoiceFilter): String = when (filter) {
     FishAudioVoiceFilter.ChinesePopular -> stringResource(R.string.fish_tts_filter_chinese_popular)
-    FishAudioVoiceFilter.Mine -> stringResource(R.string.fish_tts_filter_mine)
+    FishAudioVoiceFilter.Role -> stringResource(R.string.fish_tts_filter_role)
     FishAudioVoiceFilter.Narrator -> stringResource(R.string.fish_tts_filter_narrator)
     FishAudioVoiceFilter.Male -> stringResource(R.string.fish_tts_filter_male)
     FishAudioVoiceFilter.Female -> stringResource(R.string.fish_tts_filter_female)
@@ -994,8 +1127,7 @@ private fun FishAudioBrowserErrorState(
     val secondary = LegadoTheme.colorScheme.onSurfaceVariant
     val switchFree = onSwitchToFreeModel
     val needsConfig = error.kind == FishAudioVoiceErrorKind.NotConfigured ||
-        error.kind == FishAudioVoiceErrorKind.InvalidApiKey ||
-        error.kind == FishAudioVoiceErrorKind.PermissionDenied
+        fishAudioVoiceErrorIsGatewayAuth(error)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1015,7 +1147,7 @@ private fun FishAudioBrowserErrorState(
             fontWeight = FontWeight.SemiBold,
         )
         AppText(
-            text = stringResource(fishAudioErrorMessageRes(error.kind)),
+            text = fishAudioErrorMessage(error),
             style = LegadoTheme.typography.bodyMedium,
             fontSize = 13.sp,
             lineHeight = 19.sp,
@@ -1051,8 +1183,7 @@ private fun FishAudioBrowserInlineError(
     val secondary = LegadoTheme.colorScheme.onSurfaceVariant
     val switchFree = onSwitchToFreeModel
     val needsConfig = error.kind == FishAudioVoiceErrorKind.NotConfigured ||
-        error.kind == FishAudioVoiceErrorKind.InvalidApiKey ||
-        error.kind == FishAudioVoiceErrorKind.PermissionDenied
+        fishAudioVoiceErrorIsGatewayAuth(error)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1061,7 +1192,7 @@ private fun FishAudioBrowserInlineError(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AppText(
-            text = stringResource(fishAudioErrorMessageRes(error.kind)),
+            text = fishAudioErrorMessage(error),
             modifier = Modifier.weight(1f),
             style = LegadoTheme.typography.labelSmall,
             fontSize = 12.sp,
@@ -1164,8 +1295,34 @@ private fun FishAudioPreviewButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    if (!enabled) {
+        // 无官方样本：保留 48dp 圆形禁用态占位，避免行尾出现空白洞。
+        val unavailable = stringResource(R.string.fish_tts_preview_unavailable)
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(LegadoTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            IconButton(
+                onClick = {},
+                enabled = false,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(48.dp),
+            ) {
+                AppIcon(
+                    imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
+                    contentDescription = unavailable,
+                    tint = LegadoTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+        return
+    }
     val description = when {
-        !enabled -> stringResource(R.string.fish_tts_preview_unavailable)
         previewState == FishAudioPreviewState.Playing -> stringResource(R.string.fish_tts_preview_pause)
         previewState == FishAudioPreviewState.Loading -> stringResource(R.string.fish_tts_preview_loading)
         else -> stringResource(R.string.fish_tts_preview_play)
@@ -1178,10 +1335,8 @@ private fun FishAudioPreviewButton(
     }
     val contentColor = if (playing) {
         LegadoTheme.colorScheme.onPrimary
-    } else if (enabled) {
-        LegadoTheme.colorScheme.onSurface
     } else {
-        LegadoTheme.colorScheme.onSurfaceVariant
+        LegadoTheme.colorScheme.onSurface
     }
     Box(
         modifier = Modifier
@@ -1269,6 +1424,24 @@ private fun fishVoicePersonaLine(item: FishAudioVoiceItemUi): String {
         }
     }
     return parts.distinct().joinToString(" · ")
+}
+
+/** 真实网关鉴权错误：只有非匿名目录来源的 401/403 才引导检查配置。 */
+internal fun fishAudioVoiceErrorIsGatewayAuth(error: FishAudioVoiceError): Boolean =
+    !error.fromPublicCatalog && (
+        error.kind == FishAudioVoiceErrorKind.InvalidApiKey ||
+            error.kind == FishAudioVoiceErrorKind.PermissionDenied
+        )
+
+@Composable
+private fun fishAudioErrorMessage(error: FishAudioVoiceError): String = when {
+    // 匿名公共 /model 目录 401/403 与用户网关 API Key 无关：只提示服务不可用 + 手动音色 ID。
+    error.fromPublicCatalog && (
+        error.kind == FishAudioVoiceErrorKind.InvalidApiKey ||
+            error.kind == FishAudioVoiceErrorKind.PermissionDenied
+        ) -> stringResource(R.string.fish_tts_error_unavailable) + " " +
+        stringResource(R.string.fish_tts_manual_voice_id_placeholder)
+    else -> stringResource(fishAudioErrorMessageRes(error.kind))
 }
 
 internal fun fishAudioErrorMessageRes(kind: FishAudioVoiceErrorKind): Int = when (kind) {

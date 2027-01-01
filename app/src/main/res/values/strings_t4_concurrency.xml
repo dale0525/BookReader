@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tts_concurrency_title">TTS concurrency</string>
+    <string name="tts_concurrency_summary">Concurrent TTS tasks (default 5; lower if rate-limited, higher to cache faster)</string>
+</resources>

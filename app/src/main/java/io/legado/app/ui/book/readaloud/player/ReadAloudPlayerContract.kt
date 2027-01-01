@@ -2,6 +2,7 @@ package io.legado.app.ui.book.readaloud.player
 
 import androidx.compose.runtime.Stable
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
+import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.ui.widget.components.player.PlayerChapterUi
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -62,6 +63,10 @@ data class ReadAloudPlayerUiState(
     val currentParagraphIndex: Int = -1,
     /** 全局「情绪语气演绎」开关；关闭时隐藏情绪微标签。 */
     val enableSpeechEmotion: Boolean = true,
+    /** 当前章整章预设缓存状态（只读投影）。 */
+    val preCache: ChapterPreCacheState = ChapterPreCacheState(),
+    /** 当前生效的 Fish 模型是否为慢速免费模型。 */
+    val isSlowFreeFishModel: Boolean = false,
 )
 
 @Stable

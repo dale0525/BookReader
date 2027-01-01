@@ -213,6 +213,11 @@ fun CloudTtsScreen(
                         )
                     }
                     if (state.selectedTab == CloudTtsTab.Engines) {
+                        TopBarActionButton(
+                            onClick = { showAddEngineSheet = true },
+                            imageVector = Icons.Default.Add,
+                            contentDescription = stringResource(R.string.cloud_tts_add_engine),
+                        )
                         AppActionMenu(
                             groups = persistentListOf(
                                 AppActionGroup(
@@ -271,57 +276,54 @@ fun CloudTtsScreen(
             )
         },
         floatingActionButton = {
-            // 批量操作放右下角折叠菜单：列表顶部那条横排按钮划到下面就够不着了
-            if (state.selectedTab == CloudTtsTab.Voices && state.voiceBatchMode) {
-                val selectedCount = state.selectedVoiceIds.size
-                AppFloatingActionButtonMenu(
-                    // 组件内部自带 horizontal 16 / vertical 24 的内边距，不抵消的话这颗
-                    // 会比平时那颗 FAB 往里缩，进出批量模式时位置一跳（用户说的「割裂」）。
-                    // 数值是量出来的：真机上两颗左沿都落在 1188px，纵向 24dp 会低 28px
-                    // （560dpi = 8dp），所以 x 补满 16、y 只补 16。
-                    modifier = Modifier.offset(x = 16.dp, y = 16.dp),
-                    expanded = voiceBatchMenuExpanded,
-                    onExpandedChange = { voiceBatchMenuExpanded = it },
-                    items = listOf(
-                        FabMenuItem(
-                            icon = Icons.Default.SelectAll,
-                            label = stringResource(R.string.select_all),
-                            action = { onIntent(CloudTtsIntent.ToggleSelectAllVoices) },
-                        ),
-                        FabMenuItem(
-                            icon = Icons.Default.PlaylistAdd,
-                            label = stringResource(
-                                R.string.cloud_tts_add_selected_to_pool, selectedCount,
+            // 引擎配置 Tab 不再保留右下角悬浮 FAB：它会压住 Fish 卡片底部按钮，
+            // 新增引擎入口已移到 TopBar actions。这里只服务音色预设 Tab。
+            if (state.selectedTab == CloudTtsTab.Voices) {
+                // 批量操作放右下角折叠菜单：列表顶部那条横排按钮划到下面就够不着了
+                if (state.voiceBatchMode) {
+                    val selectedCount = state.selectedVoiceIds.size
+                    AppFloatingActionButtonMenu(
+                        // 组件内部自带 horizontal 16 / vertical 24 的内边距，不抵消的话这颗
+                        // 会比平时那颗 FAB 往里缩，进出批量模式时位置一跳（用户说的「割裂」）。
+                        // 数值是量出来的：真机上两颗左沿都落在 1188px，纵向 24dp 会低 28px
+                        // （560dpi = 8dp），所以 x 补满 16、y 只补 16。
+                        modifier = Modifier.offset(x = 16.dp, y = 16.dp),
+                        expanded = voiceBatchMenuExpanded,
+                        onExpandedChange = { voiceBatchMenuExpanded = it },
+                        items = listOf(
+                            FabMenuItem(
+                                icon = Icons.Default.SelectAll,
+                                label = stringResource(R.string.select_all),
+                                action = { onIntent(CloudTtsIntent.ToggleSelectAllVoices) },
                             ),
-                            action = { onIntent(CloudTtsIntent.RequestAddToPool(emptyList())) },
-                        ),
-                        FabMenuItem(
-                            icon = Icons.Default.Delete,
-                            label = stringResource(
-                                R.string.cloud_tts_delete_selected_count, selectedCount,
+                            FabMenuItem(
+                                icon = Icons.Default.PlaylistAdd,
+                                label = stringResource(
+                                    R.string.cloud_tts_add_selected_to_pool, selectedCount,
+                                ),
+                                action = { onIntent(CloudTtsIntent.RequestAddToPool(emptyList())) },
                             ),
-                            action = { onIntent(CloudTtsIntent.RequestDeleteSelectedVoices) },
+                            FabMenuItem(
+                                icon = Icons.Default.Delete,
+                                label = stringResource(
+                                    R.string.cloud_tts_delete_selected_count, selectedCount,
+                                ),
+                                action = { onIntent(CloudTtsIntent.RequestDeleteSelectedVoices) },
+                            ),
+                            FabMenuItem(
+                                icon = Icons.Default.Close,
+                                label = stringResource(R.string.cancel),
+                                action = { onIntent(CloudTtsIntent.ToggleVoiceBatchMode) },
+                            ),
                         ),
-                        FabMenuItem(
-                            icon = Icons.Default.Close,
-                            label = stringResource(R.string.cancel),
-                            action = { onIntent(CloudTtsIntent.ToggleVoiceBatchMode) },
-                        ),
-                    ),
-                )
-            } else {
-                AppFloatingActionButton(
-                    onClick = {
-                        if (state.selectedTab == CloudTtsTab.Engines) showAddEngineSheet = true
-                        else onIntent(CloudTtsIntent.AddVoice)
-                    },
-                    icon = if (state.selectedTab == CloudTtsTab.Engines) Icons.Default.Add
-                        else Icons.Default.RecordVoiceOver,
-                    tooltipText = stringResource(
-                        if (state.selectedTab == CloudTtsTab.Engines) R.string.cloud_tts_add_engine
-                        else R.string.cloud_tts_add_voice
-                    ),
-                )
+                    )
+                } else {
+                    AppFloatingActionButton(
+                        onClick = { onIntent(CloudTtsIntent.AddVoice) },
+                        icon = Icons.Default.RecordVoiceOver,
+                        tooltipText = stringResource(R.string.cloud_tts_add_voice),
+                    )
+                }
             }
         },
     ) { padding ->
@@ -415,6 +417,18 @@ fun CloudTtsScreen(
                         onIntent = onIntent,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )
+                }
+                if (state.fishAudio.baseUrl.isNotBlank() &&
+                    fishOriginOf(state.fishAudio.baseUrl) == null
+                ) {
+                    item(key = "fish_audio_base_url_invalid") {
+                        AppText(
+                            text = stringResource(R.string.fish_tts_base_url_invalid),
+                            style = LegadoTheme.typography.labelSmall,
+                            color = LegadoTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        )
+                    }
                 }
                 item { EngineSectionTitle(R.string.cloud_tts_cloud_engines) }
                 items(state.engines, key = { "engine:${it.id}" }) { engine ->
@@ -687,10 +701,8 @@ fun CloudTtsScreen(
         fishBrowserController.updateAddedVoiceIds(state.fishAudioVoiceIds)
     }
     LaunchedEffect(fishBrowserState.error?.kind) {
-        val kind = fishBrowserState.error?.kind
-        if (kind == FishAudioVoiceErrorKind.InvalidApiKey ||
-            kind == FishAudioVoiceErrorKind.PermissionDenied
-        ) {
+        // 公共 /model 查询固定匿名：任何错误都不归因到网关 API Key，绝不误标密钥异常。
+        if (fishAudioBrowserErrorMarksKeyInvalid(fishBrowserState.error?.kind)) {
             onIntent(CloudTtsIntent.MarkFishAudioKeyInvalid)
         }
     }

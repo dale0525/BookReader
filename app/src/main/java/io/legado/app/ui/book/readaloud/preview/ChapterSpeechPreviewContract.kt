@@ -8,6 +8,7 @@ import io.legado.app.domain.model.readaloud.SpeechAiDegradeReason
 import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
+import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
@@ -165,6 +166,7 @@ data class ChapterSpeechPreviewUiState(
     val playingSegmentId: String? = null,
     val initialSegmentId: String? = null,
     val initialParagraphIndex: Int? = null,
+    val preCache: ChapterPreCacheState = ChapterPreCacheState(),
 ) {
     val countAll: Int get() = segments.size
     val countAiInferred: Int get() = segments.count { it.source == SpeechResolutionSource.Ai }
@@ -198,6 +200,8 @@ sealed interface ChapterSpeechPreviewIntent {
     data class CreateCharacter(val name: String) : ChapterSpeechPreviewIntent
     data object SaveSegmentEdit : ChapterSpeechPreviewIntent
     data class ToggleAudition(val segmentId: String) : ChapterSpeechPreviewIntent
+    data class PreCacheChapter(val includeNextChapter: Boolean = false) : ChapterSpeechPreviewIntent
+    data object CancelPreCacheChapter : ChapterSpeechPreviewIntent
 }
 
 sealed interface ChapterSpeechPreviewEffect {

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t4_precache_system_tts_running">正在用系统直读朗读，请先停止朗读再预缓存音频</string>
+    <string name="t4_precache_downloading_pending_play">音频下载中，完成后将自动开始朗读</string>
+    <string name="t4_precache_start_label">启动听书预缓存</string>
+    <string name="t4_precache_cancel_label">取消听书预缓存</string>
+    <string name="t4_precache_service_start_error">%1$s出错\n%2$s</string>
+    <string name="t4_precache_notification_title">听书预缓存</string>
+    <string name="t4_precache_notification_running">正在预缓存：%1$s（%2$d/%3$d）</string>
+    <string name="t4_precache_notification_preparing">正在准备：%1$s</string>
+    <string name="t4_precache_notification_completed">预缓存完成：%1$s</string>
+    <string name="t4_precache_notification_cancelled">已取消预缓存：%1$s</string>
+    <string name="t4_precache_notification_failed_with_reason">预缓存失败：%1$s</string>
+    <string name="t4_precache_notification_failed">预缓存失败：%1$s</string>
+</resources>

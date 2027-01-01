@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.readaloud.cloudtts
 
+import io.legado.app.R
 import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
@@ -32,6 +33,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -126,15 +128,19 @@ class FishAudioVoiceBrowserStateTest {
         assertEquals(1, requests.last().pageNumber)
         assertEquals("zh", requests.last().language)
 
-        controller.onIntent(FishAudioVoiceBrowserIntent.SelectFilter(FishAudioVoiceFilter.Mine))
+        // 匿名角色音筛选：language=zh & tag=character-voice，不再请求个人自建（self=true）。
+        controller.onIntent(FishAudioVoiceBrowserIntent.SelectFilter(FishAudioVoiceFilter.Role))
         advanceUntilIdle()
-        assertTrue(requests.last().self)
+        assertEquals("zh", requests.last().language)
+        assertEquals("character-voice", requests.last().tag)
+        assertFalse(requests.last().self)
 
         controller.onIntent(FishAudioVoiceBrowserIntent.QueryChanged("青松"))
         advanceUntilIdle()
         assertEquals("青松", requests.last().title)
-        assertTrue(requests.last().self)
-        assertTrue(controller.state.value.items.all { it.fromMine })
+        assertEquals("character-voice", requests.last().tag)
+        assertFalse(requests.last().self)
+        assertTrue(controller.state.value.items.none { it.fromMine })
 
         controller.onIntent(FishAudioVoiceBrowserIntent.SelectFilter(FishAudioVoiceFilter.Female))
         advanceUntilIdle()
@@ -209,27 +215,114 @@ class FishAudioVoiceBrowserStateTest {
     }
 
     @Test
-    fun missingApiKeyShowsNotConfiguredWithoutSendingRequest() = runTest {
-        var calls = 0
+    fun anonymousSearchWorksWithoutApiKeyAndNeverReportsNotConfigured() = runTest {
+        val sentEngines = mutableListOf<CloudTtsEngine>()
+        val requests = mutableListOf<FishAudioVoiceQuery>()
         val controller = FishAudioVoiceBrowserController(
             scope = this,
             preview = FakePreviewPlayer(),
             mainDispatcher = UnconfinedTestDispatcher(testScheduler),
             ioDispatcher = StandardTestDispatcher(testScheduler),
-        ) { _, _ ->
-            calls++
-            error("must not request without key")
+        ) { searchEngine, query ->
+            sentEngines += searchEngine
+            requests += query
+            page(query, listOf(descriptor("v-public")), hasMore = false)
         }
+        // 未配置引擎（engine=null）：匿名浏览 /model，不再被空 Key 拦截。
         controller.open(null, FishAudioVoiceBrowserMode.AddToPool)
         advanceUntilIdle()
         assertTrue(controller.state.value.visible)
-        assertEquals(FishAudioVoiceErrorKind.NotConfigured, controller.state.value.error?.kind)
-        assertEquals(0, calls)
+        assertNull(controller.state.value.error)
+        assertEquals(1, sentEngines.size)
+        assertEquals("", sentEngines.single().apiKey)
+        assertEquals(CloudTtsProviderType.FishAudio, sentEngines.single().provider)
+        assertEquals(CloudTtsFishAudio.PUBLIC_MODEL_BASE_URL, sentEngines.single().baseUrl)
+        assertEquals(listOf("v-public"), controller.state.value.items.map { it.id })
 
+        // 空白 Key 的已配置引擎也走同一条匿名路径，不被拦截。
         controller.open(engine(apiKey = "   "), FishAudioVoiceBrowserMode.SelectAndLock)
         advanceUntilIdle()
-        assertEquals(FishAudioVoiceErrorKind.NotConfigured, controller.state.value.error?.kind)
-        assertEquals(0, calls)
+        assertNull(controller.state.value.error)
+        assertEquals(2, sentEngines.size)
+        assertEquals("   ", sentEngines.last().apiKey)
+        assertEquals(2, requests.size)
+    }
+
+    @Test
+    fun anonymousSearchErrorsNeverMarkKeyInvalid() {
+        assertFalse(fishAudioBrowserErrorMarksKeyInvalid(null))
+        FishAudioVoiceErrorKind.entries.forEach { kind ->
+            assertFalse("anonymous $kind must not mark key invalid", fishAudioBrowserErrorMarksKeyInvalid(kind))
+        }
+    }
+
+    @Test
+    fun anonymousCatalogAuthErrorsStayDecoupledFromGatewayKeyErrors() = runTest {
+        // 真实网关鉴权错误保留密钥/配置检查引导。
+        assertEquals(
+            R.string.fish_tts_error_invalid_key,
+            fishAudioErrorMessageRes(FishAudioVoiceErrorKind.InvalidApiKey),
+        )
+        assertEquals(
+            R.string.fish_tts_error_permission_denied,
+            fishAudioErrorMessageRes(FishAudioVoiceErrorKind.PermissionDenied),
+        )
+        assertTrue(
+            fishAudioVoiceErrorIsGatewayAuth(
+                FishAudioVoiceError(FishAudioVoiceErrorKind.InvalidApiKey)
+            )
+        )
+        assertFalse(
+            fishAudioVoiceErrorIsGatewayAuth(
+                FishAudioVoiceError(
+                    kind = FishAudioVoiceErrorKind.InvalidApiKey,
+                    fromPublicCatalog = true,
+                )
+            )
+        )
+        // 匿名 /model 目录查询的 401/403 标记公共目录来源，绝不诱导改网关 Key。
+        listOf(
+            401 to FishAudioVoiceErrorKind.InvalidApiKey,
+            403 to FishAudioVoiceErrorKind.PermissionDenied,
+        ).forEach { (status, expected) ->
+            val controller = FishAudioVoiceBrowserController(
+                scope = this,
+                preview = FakePreviewPlayer(),
+                mainDispatcher = UnconfinedTestDispatcher(testScheduler),
+                ioDispatcher = StandardTestDispatcher(testScheduler),
+            ) { _, _ -> throw FishAudioError.classify(status) }
+            controller.open(engine(), FishAudioVoiceBrowserMode.AddToPool)
+            advanceUntilIdle()
+            val error = controller.state.value.error
+            assertNotNull(error)
+            assertEquals(expected, error?.kind)
+            assertTrue("HTTP $status must be anonymous catalog error", error!!.fromPublicCatalog)
+            assertFalse(fishAudioVoiceErrorIsGatewayAuth(error))
+            assertFalse(fishAudioBrowserErrorMarksKeyInvalid(error.kind))
+        }
+    }
+
+    @Test
+    fun manualVoiceIdValidationBuildsVoiceItem() {
+        val valid = "0123456789abcdef0123456789abcdef"
+        val item = buildManualFishAudioVoiceItem(" $valid ", "手动音色")
+        assertNotNull(item)
+        requireNotNull(item)
+        assertEquals(valid, item.id)
+        assertEquals("手动音色", item.displayName)
+        assertEquals(valid, item.descriptor.id)
+        assertEquals("手动音色", item.descriptor.displayName)
+        assertTrue(item.descriptor.styles.isNotEmpty())
+
+        // 未填名称时回退为音色 ID 本身。
+        val unnamed = buildManualFishAudioVoiceItem(valid, "  ")
+        assertNotNull(unnamed)
+        assertEquals(valid, unnamed!!.displayName)
+
+        // 长度不足、非十六进制、空串都拒绝。
+        assertNull(buildManualFishAudioVoiceItem("short", "非法"))
+        assertNull(buildManualFishAudioVoiceItem("z".repeat(32), "非法"))
+        assertNull(buildManualFishAudioVoiceItem("", ""))
     }
 
     @Test
@@ -597,6 +690,293 @@ class FishAudioVoiceBrowserStateTest {
             )
         )
         assertTrue(fresh.upserts.isEmpty())
+    }
+
+    @Test
+    fun switchingGatewayOriginPersistsBlankKeyToNewGateway() = runTest {
+        val gateway = RecordingCloudTtsEngineGateway()
+        val gatewayA = "https://gw-a.example.com/v1"
+        val gatewayB = "https://gw-b.example.com/v1"
+        val existingA = engine(apiKey = "sk-a").copy(baseUrl = gatewayA)
+        val boundState = FishAudioQuickConfigUi(
+            engineId = existingA.id,
+            apiKey = "sk-a",
+            baseUrl = gatewayA,
+            model = CloudTtsFishAudio.FREE_MODEL,
+            status = FishAudioQuickStatus.Connected,
+            statusFingerprint = fishAudioConfigFingerprint(
+                "sk-a",
+                CloudTtsFishAudio.FREE_MODEL,
+                gatewayA,
+            ),
+        )
+
+        // 网关 A → 网关 B（不同 origin）：草稿立即清空旧 Key，0ms 落盘，不把 A 的 Key 带给 B。
+        val draftB = boundState.withBaseUrlForGateway(gatewayB)
+        assertEquals("", draftB.apiKey)
+        assertEquals(FishAudioQuickStatus.NotConfigured, draftB.status)
+        assertEquals(0L, fishAudioSaveDelayMillis(draftB.apiKey))
+        val savedB = persistFishAudioEngineConfig(
+            engineGateway = gateway,
+            existing = existingA,
+            current = draftB,
+            apiKeyInput = draftB.apiKey,
+            modelInput = draftB.model,
+            baseUrlInput = draftB.baseUrl,
+            now = 1000L,
+        )
+        assertEquals(gatewayB, savedB?.baseUrl)
+        assertEquals("", savedB?.apiKey)
+        assertEquals(1, gateway.upserts.size)
+        assertEquals(gatewayB, gateway.upserts.single().baseUrl)
+        assertEquals("", gateway.upserts.single().apiKey)
+
+        // 纵深防御：即便调用方把旧 Key 与新网关一起传入，也绝不把 A 的 Key 保存到 B。
+        val forcedGateway = RecordingCloudTtsEngineGateway()
+        val forced = persistFishAudioEngineConfig(
+            engineGateway = forcedGateway,
+            existing = existingA,
+            current = draftB,
+            apiKeyInput = "sk-a",
+            modelInput = CloudTtsFishAudio.FREE_MODEL,
+            baseUrlInput = gatewayB,
+            now = 1000L,
+        )
+        assertEquals(gatewayB, forced?.baseUrl)
+        assertEquals("", forced?.apiKey)
+        assertEquals(1, forcedGateway.upserts.size)
+        assertEquals("", forcedGateway.upserts.single().apiKey)
+
+        // 同 origin 去/加 /v1：保留原 Key，正常保存。
+        val sameOriginGateway = RecordingCloudTtsEngineGateway()
+        val removedV1 = boundState.withBaseUrlForGateway("https://gw-a.example.com/")
+        assertEquals("sk-a", removedV1.apiKey)
+        val savedSameOrigin = persistFishAudioEngineConfig(
+            engineGateway = sameOriginGateway,
+            existing = existingA,
+            current = removedV1,
+            apiKeyInput = removedV1.apiKey,
+            modelInput = removedV1.model,
+            baseUrlInput = removedV1.baseUrl,
+            now = 1000L,
+        )
+        assertEquals("https://gw-a.example.com/", savedSameOrigin?.baseUrl)
+        assertEquals("sk-a", savedSameOrigin?.apiKey)
+        assertEquals("sk-a", sameOriginGateway.upserts.single().apiKey)
+    }
+
+    @Test
+    fun boundDraftKeyNeverPersistsToDifferentGateway() = runTest {
+        val gateway = RecordingCloudTtsEngineGateway()
+        val gatewayA = "https://gw-a.example.com/v1"
+        val gatewayB = "https://gw-b.example.com/v1"
+        val gatewayC = "https://gw-c.example.com/v1"
+        val existingA = engine(apiKey = "sk-a").copy(baseUrl = gatewayA)
+        val draftAtC = FishAudioQuickConfigUi(
+            engineId = existingA.id,
+            apiKey = "sk-b",
+            apiKeyBoundOrigin = fishOriginOf(gatewayB),
+            baseUrl = gatewayC,
+            model = CloudTtsFishAudio.FREE_MODEL,
+        )
+        // 未保存草稿里的 keyB 绑定的是 B；即使绕过编辑器更新直接保存/测试到 C，也必须被清空。
+        val saved = persistFishAudioEngineConfig(
+            engineGateway = gateway,
+            existing = existingA,
+            current = draftAtC,
+            apiKeyInput = "sk-b",
+            modelInput = CloudTtsFishAudio.FREE_MODEL,
+            baseUrlInput = gatewayC,
+            now = 1000L,
+        )
+        assertEquals(gatewayC, saved?.baseUrl)
+        assertEquals("", saved?.apiKey)
+        assertEquals(1, gateway.upserts.size)
+        assertEquals("", gateway.upserts.single().apiKey)
+        assertTrue(gateway.upserts.none { it.apiKey == "sk-b" })
+    }
+
+    @Test
+    fun invalidIntermediateGatewayNeverErasesTrustedOriginBeforeGatewaySwitch() = runTest {
+        val gateway = RecordingCloudTtsEngineGateway()
+        val gatewayA = "https://gw-a.example.com/v1"
+        val gatewayB = "https://gw-b.example.com/v1"
+        val existingA = engine(apiKey = "sk-a").copy(baseUrl = gatewayA)
+        var draft = FishAudioQuickConfigUi(
+            engineId = existingA.id,
+            apiKey = "sk-a",
+            baseUrl = gatewayA,
+            model = CloudTtsFishAudio.FREE_MODEL,
+            status = FishAudioQuickStatus.Connected,
+            statusFingerprint = fishAudioConfigFingerprint(
+                "sk-a",
+                CloudTtsFishAudio.FREE_MODEL,
+                gatewayA,
+            ),
+        )
+
+        // 有效网关 A + Key → 输入非空但不可解析的中间态 "https://"，等待 600ms 防抖到点。
+        val previousA = if (fishAudioGatewayOrigin(draft.baseUrl) != null) {
+            draft.baseUrl
+        } else {
+            existingA.baseUrl
+        }
+        draft = draft.withBaseUrlForGateway("https://", previousA)
+        assertEquals("sk-a", draft.apiKey)
+        val rejectedInvalid = persistFishAudioEngineConfig(
+            engineGateway = gateway,
+            existing = existingA,
+            current = draft,
+            apiKeyInput = draft.apiKey,
+            modelInput = draft.model,
+            baseUrlInput = draft.baseUrl,
+            now = 1000L,
+        )
+        assertNull(rejectedInvalid)
+        assertTrue("无效中间态不得落盘覆盖 A", gateway.upserts.isEmpty())
+        assertEquals(gatewayA, existingA.baseUrl)
+        assertEquals("", effectiveFishAudioGatewayKey("sk-a", existingA, "https://"))
+
+        // 随后改 B：回退到 DB 里仍可信的 A，origin A != B 仍 100% 触发并自动清空旧 Key。
+        val trustedFallback = if (fishAudioGatewayOrigin(draft.baseUrl) != null) {
+            draft.baseUrl
+        } else {
+            existingA.baseUrl
+        }
+        val draftB = draft.withBaseUrlForGateway(gatewayB, trustedFallback)
+        assertEquals("", draftB.apiKey)
+        assertEquals(FishAudioQuickStatus.NotConfigured, draftB.status)
+        assertNull(draftB.statusFingerprint)
+        val savedB = persistFishAudioEngineConfig(
+            engineGateway = gateway,
+            existing = existingA,
+            current = draftB,
+            apiKeyInput = draftB.apiKey,
+            modelInput = draftB.model,
+            baseUrlInput = draftB.baseUrl,
+            now = 2000L,
+        )
+        assertEquals(gatewayB, savedB?.baseUrl)
+        assertEquals("", savedB?.apiKey)
+        assertEquals(1, gateway.upserts.size)
+        assertEquals(gatewayB, gateway.upserts.single().baseUrl)
+        assertEquals("", gateway.upserts.single().apiKey)
+
+        // 无效地址下显式清空 Key：保留 A 的可信地址，只清空 Key。
+        val clearedKey = persistFishAudioEngineConfig(
+            engineGateway = gateway,
+            existing = existingA,
+            current = draft.copy(apiKey = ""),
+            apiKeyInput = "",
+            modelInput = draft.model,
+            baseUrlInput = "https://",
+            now = 3000L,
+        )
+        assertEquals(gatewayA, clearedKey?.baseUrl)
+        assertEquals("", clearedKey?.apiKey)
+    }
+
+    @Test
+    fun fishEngineConfigNeverPersistsBlankBaseUrl() = runTest {
+        val gateway = RecordingCloudTtsEngineGateway()
+        assertNull(
+            persistFishAudioEngineConfig(
+                engineGateway = gateway,
+                existing = null,
+                current = FishAudioQuickConfigUi(),
+                apiKeyInput = "sk-new",
+                modelInput = CloudTtsFishAudio.FREE_MODEL,
+                baseUrlInput = "   ",
+            )
+        )
+        assertTrue("new engine with blank base url must not be persisted", gateway.upserts.isEmpty())
+
+        val existing = engine(apiKey = "sk-old").copy(baseUrl = "https://gw.example.com/v1")
+        val unchanged = persistFishAudioEngineConfig(
+            engineGateway = gateway,
+            existing = existing,
+            current = FishAudioQuickConfigUi(
+                engineId = existing.id,
+                apiKey = existing.apiKey,
+                model = existing.model,
+                baseUrl = "",
+            ),
+            apiKeyInput = existing.apiKey,
+            modelInput = existing.model,
+            baseUrlInput = "   ",
+        )
+        assertEquals(existing.baseUrl, unchanged?.baseUrl)
+        assertTrue("unchanged fallback must not rewrite engine", gateway.upserts.isEmpty())
+
+        val cleared = persistFishAudioEngineConfig(
+            engineGateway = gateway,
+            existing = existing,
+            current = FishAudioQuickConfigUi(
+                engineId = existing.id,
+                apiKey = "",
+                model = existing.model,
+                baseUrl = "",
+            ),
+            apiKeyInput = "",
+            modelInput = existing.model,
+            baseUrlInput = "   ",
+        )
+        assertEquals("", cleared?.apiKey)
+        assertEquals(existing.baseUrl, cleared?.baseUrl)
+        assertEquals(1, gateway.upserts.size)
+        assertEquals(existing.baseUrl, gateway.upserts.single().baseUrl)
+
+        // 清空网关地址后填写新 Key：绝不回填旧网关地址保存。
+        assertNull(
+            persistFishAudioEngineConfig(
+                engineGateway = gateway,
+                existing = existing,
+                current = FishAudioQuickConfigUi(
+                    engineId = existing.id,
+                    apiKey = "sk-new",
+                    model = existing.model,
+                    baseUrl = "",
+                ),
+                apiKeyInput = "sk-new",
+                modelInput = existing.model,
+                baseUrlInput = "   ",
+            )
+        )
+        // 清空网关地址后改模型：同样拒绝回填旧网关地址。
+        assertNull(
+            persistFishAudioEngineConfig(
+                engineGateway = gateway,
+                existing = existing,
+                current = FishAudioQuickConfigUi(
+                    engineId = existing.id,
+                    apiKey = existing.apiKey,
+                    model = CloudTtsFishAudio.PAID_MODEL,
+                    baseUrl = "",
+                ),
+                apiKeyInput = existing.apiKey,
+                modelInput = CloudTtsFishAudio.PAID_MODEL,
+                baseUrlInput = "",
+            )
+        )
+        // 清空网关地址时即使同时清空 Key，也不允许借机改写模型。
+        assertNull(
+            persistFishAudioEngineConfig(
+                engineGateway = gateway,
+                existing = existing,
+                current = FishAudioQuickConfigUi(
+                    engineId = existing.id,
+                    apiKey = "",
+                    model = CloudTtsFishAudio.PAID_MODEL,
+                    baseUrl = "",
+                ),
+                apiKeyInput = "",
+                modelInput = CloudTtsFishAudio.PAID_MODEL,
+                baseUrlInput = "",
+            )
+        )
+        assertEquals(1, gateway.upserts.size)
+        assertTrue(gateway.upserts.none { it.apiKey == "sk-new" })
+        assertEquals(existing.baseUrl, gateway.upserts.single().baseUrl)
     }
 
     @Test

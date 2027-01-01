@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -99,6 +100,8 @@ import io.legado.app.core.ui.player.PlayerMorphAppearance
 import io.legado.app.core.ui.player.PlayerMorphCover
 import io.legado.app.core.ui.player.TrackPlayerMorphCoverPage
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
+import io.legado.app.help.readaloud.playback.ChapterPreCacheState
+import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.ui.book.readaloud.ReadAloudTimerConfig
 import io.legado.app.ui.book.readaloud.ReadAloudTimerSheet
 import io.legado.app.ui.book.readaloud.ReadAloudVoiceSheet
@@ -118,6 +121,7 @@ import io.legado.app.ui.widget.components.player.PlayerBackground
 import io.legado.app.ui.widget.components.player.PlayerProgressSlider
 import io.legado.app.ui.widget.components.player.PlayerTocPage
 import io.legado.app.ui.widget.components.player.playerBgModeLabel
+import io.legado.app.ui.widget.components.progressIndicator.AppLinearProgressIndicator
 import io.legado.app.ui.widget.components.text.AppText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -142,6 +146,8 @@ fun ReadAloudPlayerScreenContent(
     onRetryAiAnalysis: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onOpenVoiceCasting: () -> Unit = {},
+    onPreCacheChapter: (Boolean) -> Unit = {},
+    onCancelPreCache: () -> Unit = {},
 ) {
     val horizontalPagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     TrackPlayerMorphCoverPage(horizontalPagerState)
@@ -174,9 +180,10 @@ fun ReadAloudPlayerScreenContent(
     val density = LocalDensity.current
     var degradeHintVisible by remember { mutableStateOf(false) }
     var degradeHintHeight by remember { mutableStateOf(0.dp) }
+    var preCacheChromeHeight by remember { mutableStateOf(0.dp) }
     val pageContentPadding = PaddingValues(
         top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 88.dp +
-            (if (degradeHintVisible) degradeHintHeight else 0.dp),
+            (if (degradeHintVisible) degradeHintHeight else 0.dp) + preCacheChromeHeight,
         bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 216.dp,
     )
     val overlayHazeStyle = HazeLegado.ultraThinPlus(
@@ -257,6 +264,29 @@ fun ReadAloudPlayerScreenContent(
                             }
                             .padding(horizontal = 16.dp, vertical = 4.dp),
                     )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { size ->
+                                preCacheChromeHeight = with(density) { size.height.toDp() }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ReadAloudPreCacheHintHost(
+                            preCache = state.preCache,
+                            chapterIndex = state.chapterIndex,
+                            isSlowFreeFishModel = state.isSlowFreeFishModel,
+                            onPreCache = { onPreCacheChapter(false) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        ReadAloudPreCacheStatusBar(
+                            preCache = state.preCache,
+                            onPreCache = onPreCacheChapter,
+                            onCancel = onCancelPreCache,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         },
@@ -950,6 +980,7 @@ private fun ReadAloudDegradeHintBar(
         }
         HintDismissButton(
             color = colors.content,
+            description = stringResource(R.string.read_aloud_degrade_dismiss),
             onClick = onDismiss,
         )
     }
@@ -964,6 +995,7 @@ private fun HintTextAction(
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -981,12 +1013,13 @@ private fun HintTextAction(
 @Composable
 private fun HintDismissButton(
     color: Color,
+    description: String,
     onClick: () -> Unit,
 ) {
-    val description = stringResource(R.string.read_aloud_degrade_dismiss)
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description },
@@ -998,6 +1031,314 @@ private fun HintDismissButton(
             tint = color,
             modifier = Modifier.size(16.dp),
         )
+    }
+}
+
+/** 慢速免费模型未缓存时的温和引导提示：同款 MD3 圆角琥珀条，不阻断播放，用户可逐章关闭。 */
+@Composable
+internal fun ReadAloudPreCacheHintHost(
+    preCache: ChapterPreCacheState,
+    chapterIndex: Int,
+    isSlowFreeFishModel: Boolean,
+    onPreCache: () -> Unit,
+    modifier: Modifier = Modifier,
+    onVisibilityChanged: (Boolean) -> Unit = {},
+) {
+    var dismissed by remember(chapterIndex) { mutableStateOf(false) }
+    val visible = chapterIndex >= 0 &&
+        isSlowFreeFishModel &&
+        !preCache.isAllCached &&
+        preCache.status != ChapterPreCacheStatus.Running &&
+        !dismissed
+    val currentOnVisibilityChanged by rememberUpdatedState(onVisibilityChanged)
+    LaunchedEffect(visible) { currentOnVisibilityChanged(visible) }
+    if (!visible) return
+    ReadAloudPreCacheHintBar(
+        onDismiss = { dismissed = true },
+        onPreCache = onPreCache,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ReadAloudPreCacheHintBar(
+    onDismiss: () -> Unit,
+    onPreCache: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = degradeHintColors()
+    val actionLabel = stringResource(R.string.read_aloud_precache_action)
+    val dismissDescription = stringResource(R.string.read_aloud_precache_dismiss)
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(colors.container, shape)
+            .border(1.dp, colors.border, shape)
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            AppIcon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = null,
+                tint = colors.content,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .size(16.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            AppText(
+                text = stringResource(R.string.read_aloud_precache_hint_message),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(top = 4.dp),
+                style = LegadoTheme.typography.labelMedium,
+                color = colors.content,
+            )
+            HintDismissButton(
+                color = colors.content,
+                description = dismissDescription,
+                onClick = onDismiss,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            HintTextAction(
+                text = actionLabel,
+                color = colors.content,
+                onClick = onPreCache,
+            )
+        }
+    }
+}
+
+/** 整章缓存进度与操作：空闲/运行/完成/失败/取消各有清晰文案与可重试入口。 */
+@Composable
+internal fun ReadAloudPreCacheStatusBar(
+    preCache: ChapterPreCacheState,
+    onPreCache: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val status = preCache.status
+    val hasContent = status != ChapterPreCacheStatus.Idle ||
+        preCache.totalCount > 0 ||
+        preCache.cachedCount > 0 ||
+        preCache.failedCount > 0
+    if (!hasContent) return
+    val colors = LegadoTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceContainerHigh.copy(alpha = 0.86f), shape)
+            .border(1.dp, colors.outlineVariant.copy(alpha = 0.4f), shape)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        when {
+            status == ChapterPreCacheStatus.Running -> {
+                val progress = if (preCache.totalCount > 0) {
+                    (preCache.cachedCount.toFloat() / preCache.totalCount).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                AppLinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    progress = progress,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button, onClick = onCancel)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    AppText(
+                        text = stringResource(
+                            R.string.read_aloud_precache_running,
+                            preCache.cachedCount,
+                            preCache.totalCount,
+                        ),
+                        style = LegadoTheme.typography.labelMedium,
+                        color = colors.onSurface,
+                    )
+                }
+            }
+
+            status == ChapterPreCacheStatus.Failed -> {
+                ReadAloudPreCacheRowWithAction(
+                    message = stringResource(
+                        R.string.read_aloud_precache_failed,
+                        preCache.failedCount,
+                        preCache.cachedCount,
+                        preCache.totalCount,
+                    ),
+                    actionLabel = stringResource(R.string.retry),
+                    onAction = { onPreCache(false) },
+                )
+            }
+
+            status == ChapterPreCacheStatus.Cancelled -> {
+                ReadAloudPreCacheRowWithAction(
+                    message = stringResource(
+                        R.string.read_aloud_precache_cancelled,
+                        preCache.cachedCount,
+                        preCache.totalCount,
+                    ),
+                    actionLabel = stringResource(R.string.retry),
+                    onAction = { onPreCache(false) },
+                )
+            }
+
+            preCache.isAllCached || status == ChapterPreCacheStatus.Completed -> {
+                Column(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    AppText(
+                        text = stringResource(
+                            R.string.read_aloud_precache_completed,
+                            preCache.cachedCount,
+                            preCache.totalCount,
+                        ),
+                        style = LegadoTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    if (preCache.includeNextChapter && preCache.nextChapterTotalCount > 0) {
+                        AppText(
+                            text = stringResource(
+                                R.string.read_aloud_precache_next_completed,
+                                preCache.nextChapterCachedCount,
+                                preCache.nextChapterTotalCount,
+                            ),
+                            style = LegadoTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (!preCache.includeNextChapter) {
+                    ReadAloudPreCacheRowWithAction(
+                        message = null,
+                        actionLabel = stringResource(R.string.read_aloud_precache_next_chapter),
+                        onAction = { onPreCache(true) },
+                        tonal = true,
+                    )
+                }
+            }
+
+            else -> {
+                val label = if (preCache.totalCount > 0) {
+                    stringResource(
+                        R.string.read_aloud_precache_action_ratio,
+                        preCache.cachedCount,
+                        preCache.totalCount,
+                    )
+                } else {
+                    stringResource(R.string.read_aloud_precache_action)
+                }
+                ReadAloudPreCacheRowWithAction(
+                    message = null,
+                    actionLabel = label,
+                    onAction = { onPreCache(false) },
+                    secondaryLabel = stringResource(R.string.read_aloud_precache_next_chapter),
+                    onSecondaryAction = { onPreCache(true) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadAloudPreCacheRowWithAction(
+    message: String?,
+    actionLabel: String,
+    onAction: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    tonal: Boolean = false,
+) {
+    val colors = LegadoTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (message != null) {
+            AppText(
+                text = message,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
+                style = LegadoTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        if (secondaryLabel != null && onSecondaryAction != null) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(role = Role.Button, onClick = onSecondaryAction)
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AppText(
+                    text = secondaryLabel,
+                    style = LegadoTheme.typography.labelMedium,
+                    color = colors.primary,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (tonal) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(role = Role.Button, onClick = onAction)
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AppText(
+                    text = actionLabel,
+                    style = LegadoTheme.typography.labelMedium,
+                    color = colors.primary,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(colors.primary)
+                    .clickable(role = Role.Button, onClick = onAction)
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AppText(
+                    text = actionLabel,
+                    style = LegadoTheme.typography.labelMediumEmphasized,
+                    color = colors.onPrimary,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

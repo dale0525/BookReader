@@ -2,12 +2,29 @@ package io.legado.app.domain.model.readaloud
 
 /** Fish Audio S3-Pro 的模型与情绪标签唯一来源：provider、profile、情绪映射共用。 */
 object CloudTtsFishAudio {
+    /** 兼容保留的官方地址；合成必须显式填写网关地址，不会静默回落到这里。 */
     const val DEFAULT_BASE_URL = "https://api.fish.audio"
-    const val FREE_MODEL = "s3-pro-free"
-    const val PAID_MODEL = "s3-pro"
-    val MODELS: List<String> = listOf(FREE_MODEL, PAID_MODEL)
+
+    /** 匿名公共音色查询固定地址（不携带任何网关 Key）。 */
+    const val PUBLIC_MODEL_BASE_URL = "https://api.fish.audio"
+    const val GATEWAY_BASE_URL_PLACEHOLDER = "https://your-gateway.example.com/v1"
+
+    const val FREE_MODEL = "fishaudio/s3-pro-free"
+    const val SECONDARY_FREE_MODEL = "fishaudio/s2.1-pro-free"
+    const val PAID_MODEL = "fishaudio/s3-pro"
+    val MODELS: List<String> = listOf(FREE_MODEL, SECONDARY_FREE_MODEL, PAID_MODEL)
+
+    /** 预设模型集合；合成已解封为允许任意 OpenAI 兼容模型名，仅保留供 UI 过渡使用。 */
     val ALLOWED_MODELS: Set<String> = MODELS.toSet()
     val AUDIO_FORMATS: List<String> = listOf("mp3")
+
+    /** 规范化后匹配免费模型或 `-free` 后缀，供慢模型提示与占位判断。 */
+    fun isSlowFreeModel(model: String): Boolean {
+        val normalized = model.trim().lowercase()
+        return normalized == FREE_MODEL.lowercase() ||
+            normalized == SECONDARY_FREE_MODEL.lowercase() ||
+            normalized.endsWith("-free")
+    }
 
     /** 官方标准情绪方括号标签白名单；不在白名单内的 tag 一律不注入。 */
     val EMOTION_TAGS: Set<String> = setOf(
@@ -137,7 +154,7 @@ val CloudTtsProviderType.profile: CloudTtsProviderProfile
         CloudTtsProviderType.FishAudio -> CloudTtsProviderProfile(
             displayName = "Fish Audio",
             defaultModel = CloudTtsFishAudio.FREE_MODEL,
-            modelLabel = "模型（免费 s3-pro-free / 付费 s3-pro）",
+            modelLabel = "模型（免费 ${CloudTtsFishAudio.FREE_MODEL} / 付费 ${CloudTtsFishAudio.PAID_MODEL}）",
             modelOptions = CloudTtsFishAudio.MODELS,
             audioFormats = CloudTtsFishAudio.AUDIO_FORMATS,
             voiceCatalogType = CloudTtsVoiceCatalogType.Remote,

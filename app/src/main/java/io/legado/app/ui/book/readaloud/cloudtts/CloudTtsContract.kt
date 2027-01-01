@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.runtime.Stable
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
 import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
@@ -59,34 +60,70 @@ enum class FishAudioQuickStatus { NotConfigured, Configured, Connected, InvalidK
 internal fun fishAudioConfigFingerprint(apiKey: String, model: String, baseUrl: String): String =
     "${apiKey.trim()}\n${model.trim()}\n${baseUrl.trim()}"
 
+/** 发起连接测试前对本地输入的完整性检查（缺网关地址 / 地址非法 / 缺密钥），不发送无效请求。 */
+enum class FishAudioConnectionTestBlocker { None, MissingBaseUrl, InvalidBaseUrl, MissingApiKey }
+
+internal fun FishAudioQuickConfigUi.connectionTestBlocker(): FishAudioConnectionTestBlocker = when {
+    baseUrl.isBlank() -> FishAudioConnectionTestBlocker.MissingBaseUrl
+    runCatching { FishAudioCloudTtsProvider.fishBaseUrl(baseUrl) }.isFailure ->
+        FishAudioConnectionTestBlocker.InvalidBaseUrl
+    apiKey.isBlank() -> FishAudioConnectionTestBlocker.MissingApiKey
+    else -> FishAudioConnectionTestBlocker.None
+}
+
 @Stable
 data class FishAudioQuickConfigUi(
     val engineId: String? = null,
     val apiKey: String = "",
+    val apiKeyBoundOrigin: String? = null,
+    val baseUrl: String = "",
     val model: String = CloudTtsFishAudio.FREE_MODEL,
+    val customModelExpanded: Boolean = false,
     val status: FishAudioQuickStatus = FishAudioQuickStatus.NotConfigured,
     val testing: Boolean = false,
     /** 本地草稿（用户正在输入/切换）优先于数据库快照，避免回调刷新覆盖未保存输入。 */
     val dirty: Boolean = false,
-    /** Connected / InvalidKey 只对这份指纹成立；改 Key 或模型后清空并回到「待验证」。 */
+    /** Connected / InvalidKey 只对这份指纹成立；改 Key、地址或模型后清空并回到「待验证」。 */
     val statusFingerprint: String? = null,
 )
 
+internal fun FishAudioQuickConfigUi.withBaseUrl(value: String): FishAudioQuickConfigUi {
+    val changed = value.trim() != baseUrl.trim()
+    return copy(
+        baseUrl = value,
+        status = when {
+            apiKey.isBlank() -> FishAudioQuickStatus.NotConfigured
+            changed -> FishAudioQuickStatus.Configured
+            else -> status
+        },
+        statusFingerprint = if (changed) null else statusFingerprint,
+        dirty = true,
+    )
+}
+
 internal fun FishAudioQuickConfigUi.withApiKey(value: String): FishAudioQuickConfigUi {
     val keyUnchanged = value.trim() == apiKey.trim()
+    val boundOrigin = when {
+        value.isBlank() -> null
+        keyUnchanged && apiKeyBoundOrigin != null -> apiKeyBoundOrigin
+        else -> fishOriginOf(baseUrl)
+    }
     return when {
         value.isBlank() -> copy(
             apiKey = value,
+            apiKeyBoundOrigin = null,
             status = FishAudioQuickStatus.NotConfigured,
             statusFingerprint = null,
             dirty = true,
         )
         keyUnchanged && status != FishAudioQuickStatus.NotConfigured -> copy(
             apiKey = value,
+            apiKeyBoundOrigin = boundOrigin,
             dirty = true,
         )
         else -> copy(
             apiKey = value,
+            apiKeyBoundOrigin = boundOrigin,
             status = FishAudioQuickStatus.Configured,
             statusFingerprint = null,
             dirty = true,
@@ -95,10 +132,12 @@ internal fun FishAudioQuickConfigUi.withApiKey(value: String): FishAudioQuickCon
 }
 
 internal fun FishAudioQuickConfigUi.withModel(model: String): FishAudioQuickConfigUi {
-    if (model !in CloudTtsFishAudio.ALLOWED_MODELS) return this
-    val changed = model != this.model
+    val normalized = model.trim()
+    if (normalized.isEmpty()) return this
+    val changed = normalized != this.model
     return copy(
-        model = model,
+        model = normalized,
+        customModelExpanded = normalized !in CloudTtsFishAudio.MODELS,
         status = when {
             apiKey.isBlank() -> FishAudioQuickStatus.NotConfigured
             changed -> FishAudioQuickStatus.Configured
@@ -119,13 +158,16 @@ internal fun FishAudioQuickConfigUi.alignToTestedFishEngine(
 ): FishAudioQuickConfigUi {
     if (engine.provider != CloudTtsProviderType.FishAudio) return this
     if (dirty) return this
-    val testedModel = engine.model.takeIf { it in CloudTtsFishAudio.ALLOWED_MODELS }
-        ?: CloudTtsFishAudio.FREE_MODEL
-    val fingerprint = fishAudioConfigFingerprint(engine.apiKey, testedModel, engine.baseUrl)
-    if (fishAudioConfigFingerprint(apiKey, model, engine.baseUrl) == fingerprint) return this
+    val testedModel = engine.model.trim().ifBlank { CloudTtsFishAudio.FREE_MODEL }
+    val testedBaseUrl = engine.baseUrl.trim()
+    val fingerprint = fishAudioConfigFingerprint(engine.apiKey, testedModel, testedBaseUrl)
+    if (fishAudioConfigFingerprint(apiKey, model, baseUrl) == fingerprint) return this
     return copy(
         apiKey = engine.apiKey.trim(),
+        apiKeyBoundOrigin = if (engine.apiKey.isBlank()) null else fishOriginOf(testedBaseUrl),
+        baseUrl = testedBaseUrl,
         model = testedModel,
+        customModelExpanded = testedModel !in CloudTtsFishAudio.MODELS,
         status = if (engine.apiKey.isBlank()) {
             FishAudioQuickStatus.NotConfigured
         } else {
@@ -159,7 +201,7 @@ internal fun FishAudioQuickConfigUi.beginConnectionTestSnapshot(
 internal fun FishAudioQuickConfigUi.isConnectionTestResultFresh(
     snapshot: FishAudioConnectionTestSnapshot,
     currentGeneration: Long,
-    currentBaseUrl: String,
+    currentBaseUrl: String = baseUrl,
 ): Boolean = snapshot.generation == currentGeneration &&
     fishAudioConfigFingerprint(apiKey, model, currentBaseUrl) == snapshot.fingerprint
 
@@ -171,15 +213,15 @@ internal fun FishAudioQuickConfigUi.applyConnectionTestResult(
     snapshot: FishAudioConnectionTestSnapshot,
     currentGeneration: Long,
     engine: CloudTtsEngine,
-    currentBaseUrl: String,
+    currentBaseUrl: String = baseUrl,
     success: Boolean,
     invalidKey: Boolean = false,
 ): FishAudioQuickConfigUi {
     if (!isConnectionTestResultFresh(snapshot, currentGeneration, currentBaseUrl)) return this
     return if (success) {
-        afterConnectionTestSuccess(engine)
+        afterConnectionTestSuccess(engine, currentBaseUrl)
     } else {
-        afterConnectionTestFailure(engine, invalidKey)
+        afterConnectionTestFailure(engine, invalidKey, currentBaseUrl)
     }
 }
 
@@ -223,9 +265,10 @@ internal fun CloudTtsUiState.finishConnectionTest(): CloudTtsUiState =
 
 internal fun FishAudioQuickConfigUi.afterConnectionTestSuccess(
     engine: CloudTtsEngine,
+    currentBaseUrl: String = baseUrl,
 ): FishAudioQuickConfigUi {
     val fingerprint = fishAudioConfigFingerprint(engine.apiKey, engine.model, engine.baseUrl)
-    if (fishAudioConfigFingerprint(apiKey, model, engine.baseUrl) != fingerprint) return this
+    if (fishAudioConfigFingerprint(apiKey, model, currentBaseUrl) != fingerprint) return this
     return copy(
         status = FishAudioQuickStatus.Connected,
         statusFingerprint = fingerprint,
@@ -235,9 +278,10 @@ internal fun FishAudioQuickConfigUi.afterConnectionTestSuccess(
 internal fun FishAudioQuickConfigUi.afterConnectionTestFailure(
     engine: CloudTtsEngine,
     invalidKey: Boolean,
+    currentBaseUrl: String = baseUrl,
 ): FishAudioQuickConfigUi {
     val fingerprint = fishAudioConfigFingerprint(engine.apiKey, engine.model, engine.baseUrl)
-    if (fishAudioConfigFingerprint(apiKey, model, engine.baseUrl) != fingerprint) return this
+    if (fishAudioConfigFingerprint(apiKey, model, currentBaseUrl) != fingerprint) return this
     return when {
         invalidKey -> copy(
             status = FishAudioQuickStatus.InvalidKey,
@@ -320,6 +364,7 @@ data class CloudTtsEngineEditorUi(
     val provider: String = "mimo",
     val baseUrl: String = "",
     val apiKey: String = "",
+    val apiKeyBoundOrigin: String? = null,
     val secretKey: String = "",
     val region: String = "",
     val appId: String = "",
@@ -411,8 +456,10 @@ sealed interface CloudTtsIntent {
     /** 保存默认试听文本（试听悬浮窗的「确定」）。 */
     data class SavePreviewText(val text: String) : CloudTtsIntent
     data object Save : CloudTtsIntent
+    data class UpdateFishAudioBaseUrl(val value: String) : CloudTtsIntent
     data class UpdateFishAudioApiKey(val value: String) : CloudTtsIntent
     data class SelectFishAudioModel(val model: String) : CloudTtsIntent
+    data class SetFishAudioCustomModelExpanded(val expanded: Boolean) : CloudTtsIntent
     data object TestFishAudioConnection : CloudTtsIntent
     data object OpenFishAudioVoiceBrowser : CloudTtsIntent
     data object MarkFishAudioKeyInvalid : CloudTtsIntent
@@ -429,7 +476,7 @@ sealed interface CloudTtsEffect {
     data object OpenHttpTtsImportPicker : CloudTtsEffect
     data object OpenHttpTtsExportPicker : CloudTtsEffect
     data class OpenHttpTtsLogin(val engineId: Long) : CloudTtsEffect
-    data class ShowFishAudioVoiceBrowser(val engine: CloudTtsEngine) : CloudTtsEffect
+    data class ShowFishAudioVoiceBrowser(val engine: CloudTtsEngine?) : CloudTtsEffect
 }
 
 sealed interface CloudTtsDialog {

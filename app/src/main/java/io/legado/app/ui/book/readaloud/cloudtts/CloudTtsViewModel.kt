@@ -41,6 +41,7 @@ import io.legado.app.help.http.text
 import io.legado.app.help.readaloud.cast.VoicePoolStore
 import io.legado.app.help.readaloud.playback.HttpTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.CloudTtsAudioSynthesizer
+import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
 import io.legado.app.help.readaloud.playback.SystemTtsFileSynthesizer
 import io.legado.app.help.readaloud.playback.SystemTtsVoiceCatalog
 import io.legado.app.lib.dialogs.SelectItem
@@ -324,7 +325,7 @@ class CloudTtsViewModel(
             CloudTtsIntent.DismissPoolPicker -> _uiState.update { it.copy(poolPicker = null) }
             is CloudTtsIntent.ConfirmAddToPool -> addVoicesToPool(intent.poolId)
             is CloudTtsIntent.EditVoice -> editVoice(intent.id)
-            is CloudTtsIntent.UpdateEngineEditor -> _uiState.update { it.copy(engineEditor = intent.editor) }
+            is CloudTtsIntent.UpdateEngineEditor -> updateEngineEditor(intent.editor)
             is CloudTtsIntent.UpdateVoiceEditor -> _uiState.update { it.copy(voiceEditor = intent.editor) }
             CloudTtsIntent.DismissEngineEditor -> _uiState.update { it.copy(engineEditor = null) }
             CloudTtsIntent.DismissVoiceEditor -> _uiState.update { it.copy(voiceEditor = null) }
@@ -339,8 +340,11 @@ class CloudTtsViewModel(
             is CloudTtsIntent.PreviewVoice -> previewVoice(intent.id, intent.text)
             is CloudTtsIntent.SavePreviewText -> savePreviewText(intent.text)
             CloudTtsIntent.Save -> if (_uiState.value.engineEditor != null) saveEngine() else saveVoice()
+            is CloudTtsIntent.UpdateFishAudioBaseUrl -> updateFishAudioBaseUrl(intent.value)
             is CloudTtsIntent.UpdateFishAudioApiKey -> updateFishAudioApiKey(intent.value)
             is CloudTtsIntent.SelectFishAudioModel -> selectFishAudioModel(intent.model)
+            is CloudTtsIntent.SetFishAudioCustomModelExpanded ->
+                setFishAudioCustomModelExpanded(intent.expanded)
             CloudTtsIntent.TestFishAudioConnection -> testFishAudioConnection()
             CloudTtsIntent.OpenFishAudioVoiceBrowser -> openFishAudioVoiceBrowser()
             is CloudTtsIntent.AddFishAudioVoice -> addFishAudioVoice(intent.descriptor)
@@ -348,6 +352,16 @@ class CloudTtsViewModel(
             CloudTtsIntent.DismissError -> _uiState.update { it.copy(activeDialog = null) }
             CloudTtsIntent.CopyError -> copyError()
             is CloudTtsIntent.ReportError -> showError(intent.message)
+        }
+    }
+
+    private fun updateEngineEditor(editor: CloudTtsEngineEditorUi) {
+        val existing = editor.editingEngineId?.let { id -> engines.firstOrNull { it.id == id } }
+        val previous = _uiState.value.engineEditor
+        val next = editor.withFishAudioGatewayKeyGuard(existing, previous)
+        _uiState.update { it.copy(engineEditor = next) }
+        if (editor.apiKey.isNotBlank() && next.apiKey.isBlank()) {
+            toast(application.getString(R.string.fish_tts_api_key_required))
         }
     }
 
@@ -360,6 +374,7 @@ class CloudTtsViewModel(
                 provider = engine.provider.storageValue,
                 baseUrl = engine.baseUrl,
                 apiKey = engine.apiKey,
+                apiKeyBoundOrigin = initialApiKeyBoundOrigin(engine.apiKey, engine.baseUrl),
                 secretKey = engine.secretKey,
                 region = engine.region,
                 appId = engine.appId,
@@ -596,11 +611,7 @@ class CloudTtsViewModel(
         _uiState.update { it.finishConnectionTest() }
     }
 
-    private fun currentFishBaseUrl(fish: FishAudioQuickConfigUi, fallback: String = ""): String =
-        engines.firstOrNull {
-            it.provider == CloudTtsProviderType.FishAudio &&
-                (fish.engineId == null || it.id == fish.engineId)
-        }?.baseUrl ?: fallback
+    private fun currentFishBaseUrl(fish: FishAudioQuickConfigUi): String = fish.baseUrl.trim()
 
     /**
      * 引擎连接测试。Fish Audio 直接合成极短有效文本（不先拉 fetchVoices，也不强制音色），
@@ -641,7 +652,7 @@ class CloudTtsViewModel(
             val snapshot = fishSnapshot ?: return@onSuccess
             var applied = false
             _uiState.update { state ->
-                val currentBaseUrl = currentFishBaseUrl(state.fishAudio, fallback = engine.baseUrl)
+                val currentBaseUrl = currentFishBaseUrl(state.fishAudio)
                 if (!state.fishAudio.isConnectionTestResultFresh(
                         snapshot,
                         fishTestGeneration,
@@ -683,7 +694,7 @@ class CloudTtsViewModel(
                 kind == FishAudioVoiceErrorKind.PermissionDenied
             var applied = false
             _uiState.update { state ->
-                val currentBaseUrl = currentFishBaseUrl(state.fishAudio, fallback = engine.baseUrl)
+                val currentBaseUrl = currentFishBaseUrl(state.fishAudio)
                 if (!state.fishAudio.isConnectionTestResultFresh(
                         snapshot,
                         fishTestGeneration,
@@ -731,6 +742,7 @@ class CloudTtsViewModel(
                     persistFishAudioConfig(
                         apiKeyInput = fish.apiKey,
                         modelInput = fish.model,
+                        baseUrlInput = fish.baseUrl,
                         notifyError = false,
                     )
                 }
@@ -830,6 +842,17 @@ class CloudTtsViewModel(
             it.storageValue == editor.provider
         } ?: return null.also { toast(application.getString(R.string.cloud_tts_select_provider)) }
         if (editor.name.isBlank()) return null.also { toast(application.getString(R.string.cloud_tts_engine_name_required)) }
+        val old = editor.editingEngineId?.let { id -> engines.firstOrNull { it.id == id } }
+        if (!editor.fishAudioGatewayEditAllowed(old)) {
+            val messageRes = when {
+                provider != CloudTtsProviderType.FishAudio ->
+                    R.string.cloud_tts_api_key_required
+                editor.baseUrl.isBlank() -> R.string.fish_tts_base_url_required
+                fishOriginOf(editor.baseUrl) == null -> R.string.fish_tts_base_url_invalid
+                else -> R.string.fish_tts_api_key_required
+            }
+            return null.also { toast(application.getString(messageRes)) }
+        }
         if (editor.apiKey.isBlank()) return null.also { toast(application.getString(R.string.cloud_tts_api_key_required)) }
         if (provider == CloudTtsProviderType.AwsPolly && editor.secretKey.isBlank()) {
             return null.also { toast(application.getString(R.string.cloud_tts_aws_secret_required)) }
@@ -840,7 +863,6 @@ class CloudTtsViewModel(
         if (provider == CloudTtsProviderType.Volcengine && editor.appId.isBlank()) {
             return null.also { toast(application.getString(R.string.cloud_tts_volc_app_id_required)) }
         }
-        val old = editor.editingEngineId?.let { id -> engines.firstOrNull { it.id == id } }
         val now = System.currentTimeMillis()
         return CloudTtsEngine(
             id = old?.id ?: Uuid.random().toString(),
@@ -1489,6 +1511,39 @@ class CloudTtsViewModel(
         )
     }
 
+    private fun updateFishAudioBaseUrl(value: String) {
+        fishTestGeneration++
+        val previous = _uiState.value.fishAudio
+        // 草稿地址被清空时回退到已绑定引擎的地址，避免「清空→输入新网关」漏判跨 origin。
+        val previousGatewayBaseUrl = if (fishAudioGatewayOrigin(previous.baseUrl) != null) {
+            previous.baseUrl
+        } else {
+            engines.firstOrNull {
+                it.provider == CloudTtsProviderType.FishAudio &&
+                    (previous.engineId == null || it.id == previous.engineId)
+            }?.baseUrl ?: previous.baseUrl
+        }
+        val originChanged = fishAudioGatewayOriginChanged(previousGatewayBaseUrl, value)
+        if (value.trim() != previous.baseUrl.trim() || value.isBlank()) {
+            FishAudioConnectionStatusHolder.clear()
+        }
+        _uiState.update { state ->
+            state.copy(
+                fishAudio = state.fishAudio.withBaseUrlForGateway(
+                    value = value,
+                    previousGatewayBaseUrl = previousGatewayBaseUrl,
+                )
+            )
+        }
+        val clearedKey = previous.apiKey.isNotBlank() && _uiState.value.fishAudio.apiKey.isBlank()
+        if (originChanged || clearedKey) {
+            toast(application.getString(R.string.fish_tts_api_key_required))
+        }
+        scheduleFishAudioSave(
+            delayMillis = if (value.isBlank()) 0L else fishAudioSaveDelayMillis(_uiState.value.fishAudio.apiKey),
+        )
+    }
+
     private fun updateFishAudioApiKey(value: String) {
         fishTestGeneration++
         val previous = _uiState.value.fishAudio
@@ -1503,15 +1558,22 @@ class CloudTtsViewModel(
     }
 
     private fun selectFishAudioModel(model: String) {
-        if (model !in CloudTtsFishAudio.ALLOWED_MODELS) return
+        val normalized = model.trim()
+        if (normalized.isEmpty()) return
         fishTestGeneration++
-        if (model != _uiState.value.fishAudio.model) {
+        if (normalized != _uiState.value.fishAudio.model) {
             FishAudioConnectionStatusHolder.clear()
         }
         _uiState.update { state ->
-            state.copy(fishAudio = state.fishAudio.withModel(model))
+            state.copy(fishAudio = state.fishAudio.withModel(normalized))
         }
         scheduleFishAudioSave()
+    }
+
+    private fun setFishAudioCustomModelExpanded(expanded: Boolean) {
+        _uiState.update { state ->
+            state.copy(fishAudio = state.fishAudio.copy(customModelExpanded = expanded))
+        }
     }
 
     private fun scheduleFishAudioSave(
@@ -1525,6 +1587,7 @@ class CloudTtsViewModel(
             persistFishAudioConfig(
                 apiKeyInput = fish.apiKey,
                 modelInput = fish.model,
+                baseUrlInput = fish.baseUrl,
                 notifyError = false,
             )
         }
@@ -1533,20 +1596,50 @@ class CloudTtsViewModel(
     private suspend fun persistFishAudioConfig(
         apiKeyInput: String = _uiState.value.fishAudio.apiKey,
         modelInput: String = _uiState.value.fishAudio.model,
+        baseUrlInput: String = _uiState.value.fishAudio.baseUrl,
         notifyError: Boolean = false,
         requireKey: Boolean = false,
     ): CloudTtsEngine? {
-        val key = apiKeyInput.trim()
-        val missingRequiredKey = key.isBlank() && requireKey
-        if (missingRequiredKey && notifyError) {
-            toast(application.getString(R.string.fish_tts_api_key_required))
-        }
-        val model = modelInput.takeIf { it in CloudTtsFishAudio.ALLOWED_MODELS }
-            ?: CloudTtsFishAudio.FREE_MODEL
+        val rawKey = apiKeyInput.trim()
+        val requestedBaseUrl = baseUrlInput.trim()
+        val model = modelInput.trim().ifBlank { CloudTtsFishAudio.FREE_MODEL }
         val fish = _uiState.value.fishAudio
         val existing = engines.firstOrNull {
             it.provider == CloudTtsProviderType.FishAudio &&
                 (fish.engineId == null || it.id == fish.engineId)
+        }
+        val invalidBaseUrl = requestedBaseUrl.isNotBlank() && fishOriginOf(requestedBaseUrl) == null
+        if (invalidBaseUrl) {
+            if (notifyError) toast(application.getString(R.string.fish_tts_base_url_invalid))
+            val sameModel = existing != null &&
+                model == existing.model.trim().ifBlank { CloudTtsFishAudio.FREE_MODEL }
+            // 无效中间态地址绝不落盘覆盖可信 existing.baseUrl；仅显式清空 Key 时保留原地址清 Key。
+            if (existing == null || rawKey.isNotBlank() || !sameModel) return null
+        }
+        val baseUrl = if (invalidBaseUrl) existing?.baseUrl.orEmpty().trim() else requestedBaseUrl
+        val targetBaseUrl = baseUrl.ifBlank { existing?.baseUrl.orEmpty() }
+        val boundOrigin = fish.apiKeyBoundOrigin
+        val keyInput = if (boundOrigin != null && rawKey.isNotBlank() &&
+            rawKey == fish.apiKey.trim() && fishOriginOf(targetBaseUrl) != boundOrigin
+        ) "" else rawKey
+        // 跨网关改地址时旧网关 Key 一律作废，绝不自动带给新网关。
+        val key = effectiveFishAudioGatewayKey(
+            rawApiKey = keyInput,
+            existing = existing,
+            baseUrl = targetBaseUrl,
+        )
+        val missingRequiredKey = key.isBlank() && requireKey
+        if (missingRequiredKey && notifyError) {
+            toast(application.getString(R.string.fish_tts_api_key_required))
+        }
+        // 显式空白网关地址时只允许清空 Key，绝不把新 Key / 模型回填到旧网关地址。
+        val rejectedBlankBaseUrl = existing != null && baseUrl.isBlank() && (
+            model != existing.model.trim().ifBlank { CloudTtsFishAudio.FREE_MODEL } ||
+                (key.isNotBlank() && key != existing.apiKey.trim())
+            )
+        if (rejectedBlankBaseUrl) {
+            toast(application.getString(R.string.fish_tts_base_url_required))
+            return null
         }
         return try {
             val engine = persistFishAudioEngineConfig(
@@ -1555,11 +1648,14 @@ class CloudTtsViewModel(
                 current = fish,
                 apiKeyInput = key,
                 modelInput = model,
+                baseUrlInput = baseUrl,
             )
             _uiState.update { state ->
                 val current = state.fishAudio
-                // 落库期间用户已改写草稿：保留新输入，绝不用旧被测 Key/模型回写覆盖。
-                if (current.apiKey.trim() != key || current.model != model) {
+                // 落库期间用户已改写草稿：保留新输入，绝不用旧被测 Key/地址/模型回写覆盖。
+                if (current.apiKey.trim() != rawKey || current.model != model ||
+                    current.baseUrl.trim() != requestedBaseUrl
+                ) {
                     return@update state.copy(
                         fishAudio = current.copy(engineId = engine?.id ?: current.engineId),
                     )
@@ -1582,6 +1678,11 @@ class CloudTtsViewModel(
                     fishAudio = current.copy(
                         engineId = engine?.id ?: current.engineId,
                         apiKey = key,
+                        apiKeyBoundOrigin = initialApiKeyBoundOrigin(
+                            key,
+                            engine?.baseUrl?.takeIf(String::isNotBlank) ?: targetBaseUrl,
+                        ),
+                        baseUrl = baseUrl,
                         model = model,
                         status = status,
                         statusFingerprint = if (keepStatus) fingerprint else null,
@@ -1602,9 +1703,20 @@ class CloudTtsViewModel(
         if (_uiState.value.testing) return@launch
         fishSaveJob?.cancel()
         val fish = _uiState.value.fishAudio
-        if (fish.apiKey.isBlank()) {
-            persistFishAudioConfig(notifyError = true, requireKey = true)
-            return@launch
+        when (fish.connectionTestBlocker()) {
+            FishAudioConnectionTestBlocker.MissingBaseUrl -> {
+                toast(application.getString(R.string.fish_tts_base_url_required))
+                return@launch
+            }
+            FishAudioConnectionTestBlocker.InvalidBaseUrl -> {
+                toast(application.getString(R.string.fish_tts_base_url_invalid))
+                return@launch
+            }
+            FishAudioConnectionTestBlocker.MissingApiKey -> {
+                persistFishAudioConfig(notifyError = true, requireKey = true)
+                return@launch
+            }
+            FishAudioConnectionTestBlocker.None -> Unit
         }
         val generation = fishTestGeneration + 1
         val launch = _uiState.value.beginFishConnectionTest(
@@ -1614,7 +1726,11 @@ class CloudTtsViewModel(
         fishTestGeneration = generation
         _uiState.value = launch.state
         try {
-            val engine = persistFishAudioConfig(notifyError = true, requireKey = true) ?: return@launch
+            val engine = persistFishAudioConfig(
+                baseUrlInput = fish.baseUrl,
+                notifyError = true,
+                requireKey = true,
+            ) ?: return@launch
             testEngineConnection(engine, launch.fishSnapshot)
         } finally {
             finishEngineConnectionTest()
@@ -1623,7 +1739,8 @@ class CloudTtsViewModel(
 
     private fun openFishAudioVoiceBrowser() = viewModelScope.launch {
         fishSaveJob?.cancel()
-        val engine = persistFishAudioConfig(notifyError = true, requireKey = true) ?: return@launch
+        // 在线音色库为匿名公共接口：未填网关地址 / Key 也能直接浏览与试听。
+        val engine = persistFishAudioConfig(notifyError = false, requireKey = false)
         _effects.tryEmit(CloudTtsEffect.ShowFishAudioVoiceBrowser(engine))
     }
 
@@ -1634,7 +1751,7 @@ class CloudTtsViewModel(
             it.provider == CloudTtsProviderType.FishAudio &&
                 (fish.engineId == null || it.id == fish.engineId)
         }
-        val baseUrl = engine?.baseUrl.orEmpty()
+        val baseUrl = currentFishBaseUrl(fish).ifBlank { engine?.baseUrl.orEmpty() }
         _uiState.update { state ->
             val current = state.fishAudio
             state.copy(
@@ -1669,15 +1786,18 @@ class CloudTtsViewModel(
                 current.copy(
                     engineId = null,
                     apiKey = "",
+                    apiKeyBoundOrigin = null,
+                    baseUrl = "",
                     model = CloudTtsFishAudio.FREE_MODEL,
+                    customModelExpanded = false,
                     status = FishAudioQuickStatus.NotConfigured,
                     statusFingerprint = null,
                 )
             }
         } else {
-            val model = engine.model.takeIf { it in CloudTtsFishAudio.ALLOWED_MODELS }
-                ?: CloudTtsFishAudio.FREE_MODEL
-            val fingerprint = fishAudioConfigFingerprint(engine.apiKey, model, engine.baseUrl)
+            val model = engine.model.trim().ifBlank { CloudTtsFishAudio.FREE_MODEL }
+            val baseUrl = engine.baseUrl.trim()
+            val fingerprint = fishAudioConfigFingerprint(engine.apiKey, model, baseUrl)
             val keepStatus = current.engineId == engine.id &&
                 current.statusFingerprint == fingerprint &&
                 (current.status == FishAudioQuickStatus.Connected ||
@@ -1685,7 +1805,10 @@ class CloudTtsViewModel(
             current.copy(
                 engineId = engine.id,
                 apiKey = engine.apiKey,
+                apiKeyBoundOrigin = initialApiKeyBoundOrigin(engine.apiKey, baseUrl),
+                baseUrl = baseUrl,
                 model = model,
+                customModelExpanded = model !in CloudTtsFishAudio.MODELS,
                 status = when {
                     engine.apiKey.isBlank() -> FishAudioQuickStatus.NotConfigured
                     keepStatus -> current.status
@@ -1788,16 +1911,44 @@ internal suspend fun persistFishAudioEngineConfig(
     apiKeyInput: String,
     modelInput: String,
     now: Long = System.currentTimeMillis(),
+    baseUrlInput: String = current.baseUrl,
 ): CloudTtsEngine? {
-    val key = apiKeyInput.trim()
-    if (existing == null && key.isBlank()) return null
-    val model = modelInput.takeIf { it in CloudTtsFishAudio.ALLOWED_MODELS }
-        ?: CloudTtsFishAudio.FREE_MODEL
-    val engine = CloudTtsEngine(
+    val model = modelInput.trim().ifBlank { CloudTtsFishAudio.FREE_MODEL }
+    val explicitBaseUrl = baseUrlInput.trim()
+    val invalidExplicitBaseUrl = explicitBaseUrl.isNotBlank() && fishOriginOf(explicitBaseUrl) == null
+    if (invalidExplicitBaseUrl) {
+        val sameModel = existing != null &&
+            model == existing.model.trim().ifBlank { CloudTtsFishAudio.FREE_MODEL }
+        // 无效中间态地址绝不落盘；仅显式清空 Key 时保持原可信地址清 Key。
+        if (existing == null || apiKeyInput.trim().isNotBlank() || !sameModel) return null
+    }
+    val baseUrl = when {
+        invalidExplicitBaseUrl -> existing?.baseUrl?.trim().orEmpty()
+        explicitBaseUrl.isNotBlank() -> explicitBaseUrl
+        else -> existing?.baseUrl?.trim().orEmpty()
+    }
+    val boundOrigin = current.apiKeyBoundOrigin
+    val keyInput = if (boundOrigin != null && apiKeyInput.isNotBlank() &&
+        apiKeyInput.trim() == current.apiKey.trim() && fishOriginOf(baseUrl) != boundOrigin
+    ) "" else apiKeyInput
+    // 网关 origin 变化时，旧网关 Key 不能随保存落到新网关。
+    val key = effectiveFishAudioGatewayKey(
+        rawApiKey = keyInput,
+        existing = existing,
+        baseUrl = baseUrl,
+    )
+    // 显式空白 baseUrl：只允许清空 Key；新 Key / 改模型绝不回填绑定到旧网关地址。
+    if (explicitBaseUrl.isBlank() && existing != null) {
+        val sameModel = model == existing.model.trim().ifBlank { CloudTtsFishAudio.FREE_MODEL }
+        val newKey = key.isNotBlank() && key != existing.apiKey.trim()
+        if (!sameModel || newKey) return null
+    }
+    if (existing == null && (key.isBlank() || baseUrl.isBlank())) return null
+    val candidate = CloudTtsEngine(
         id = existing?.id ?: current.engineId ?: Uuid.random().toString(),
         name = existing?.name?.takeIf(String::isNotBlank) ?: "Fish Audio",
         provider = CloudTtsProviderType.FishAudio,
-        baseUrl = existing?.baseUrl.orEmpty(),
+        baseUrl = baseUrl,
         apiKey = key,
         secretKey = existing?.secretKey.orEmpty(),
         region = existing?.region.orEmpty(),
@@ -1808,8 +1959,152 @@ internal suspend fun persistFishAudioEngineConfig(
         createdAt = existing?.createdAt ?: now,
         updatedAt = now,
     )
-    if (existing != engine) engineGateway.upsert(engine)
+    if (existing == null) {
+        engineGateway.upsert(candidate)
+        return candidate
+    }
+    if (existing == candidate.copy(updatedAt = existing.updatedAt)) return existing
+    val updatedAt = if (candidate.updatedAt <= existing.updatedAt) existing.updatedAt + 1 else candidate.updatedAt
+    val engine = candidate.copy(updatedAt = updatedAt)
+    engineGateway.upsert(engine)
     return engine
+}
+
+/** Fish 网关 origin（scheme://host:effectivePort）；空白或不可解析/不合法的地址返回 null。 */
+internal fun fishOriginOf(raw: String): String? {
+    val url = runCatching { FishAudioCloudTtsProvider.fishBaseUrl(raw) }.getOrNull() ?: return null
+    return "${url.scheme.lowercase()}://${url.host.lowercase()}:${url.port}"
+}
+
+/** 初始绑定 origin：原 Key 为空或无有效网关地址时为 null。 */
+internal fun initialApiKeyBoundOrigin(apiKey: String, baseUrl: String): String? =
+    if (apiKey.isBlank()) null else fishOriginOf(baseUrl)
+
+/**
+ * 通用引擎编辑器草稿守卫：Key 绑定输入时的 origin，改地址跨 origin / 无效地址立即清空；
+ * 同时把历史旧 Key 的校验作为纵深兜底。
+ */
+internal fun CloudTtsEngineEditorUi.withFishAudioGatewayKeyGuard(
+    existing: CloudTtsEngine?,
+    previous: CloudTtsEngineEditorUi? = null,
+): CloudTtsEngineEditorUi {
+    val provider = CloudTtsProviderType.entries.firstOrNull {
+        it.storageValue == this.provider
+    } ?: return this
+    if (provider != CloudTtsProviderType.FishAudio) {
+        return if (apiKeyBoundOrigin != null) copy(apiKeyBoundOrigin = null) else this
+    }
+    if (apiKey.isBlank()) {
+        return if (apiKeyBoundOrigin != null) copy(apiKeyBoundOrigin = null) else this
+    }
+    val newOrigin = fishOriginOf(baseUrl)
+    val keyChanged = previous != null && apiKey != previous.apiKey
+    val baseUrlChanged = previous != null && baseUrl.trim() != previous.baseUrl.trim()
+    var boundOrigin = when {
+        keyChanged -> newOrigin
+        else -> apiKeyBoundOrigin ?: previous?.apiKeyBoundOrigin
+    }
+    if (baseUrlChanged && boundOrigin != null &&
+        (newOrigin == null || newOrigin != boundOrigin)
+    ) {
+        return copy(apiKey = "", apiKeyBoundOrigin = null)
+    }
+    if (!fishAudioGatewayKeyAllowedFor(existing, boundOrigin)) {
+        return copy(apiKey = "", apiKeyBoundOrigin = null)
+    }
+    if (boundOrigin == null && newOrigin != null) boundOrigin = newOrigin
+    return if (boundOrigin != apiKeyBoundOrigin) {
+        copy(apiKeyBoundOrigin = boundOrigin)
+    } else this
+}
+
+/** 通用编辑器保存/测试入口：FishAudio 地址需合法，且跨 origin/无效地址不得沿用旧 Key。 */
+internal fun CloudTtsEngineEditorUi.fishAudioGatewayEditAllowed(
+    existing: CloudTtsEngine?,
+): Boolean {
+    val provider = CloudTtsProviderType.entries.firstOrNull {
+        it.storageValue == this.provider
+    } ?: return true
+    if (provider != CloudTtsProviderType.FishAudio) return true
+    if (apiKey.isBlank() || baseUrl.isBlank() || fishOriginOf(baseUrl) == null) return false
+    return fishAudioGatewayKeyAllowed(existing)
+}
+
+/** 通用编辑器保存/测试前的 origin 纵深校验：旧 Key 不得落到新网关或无效地址。 */
+internal fun CloudTtsEngineEditorUi.fishAudioGatewayKeyAllowed(
+    existing: CloudTtsEngine?,
+): Boolean = fishAudioGatewayKeyAllowedFor(existing, apiKeyBoundOrigin)
+
+private fun CloudTtsEngineEditorUi.fishAudioGatewayKeyAllowedFor(
+    existing: CloudTtsEngine?,
+    boundOrigin: String?,
+): Boolean {
+    val provider = CloudTtsProviderType.entries.firstOrNull {
+        it.storageValue == this.provider
+    } ?: return true
+    if (provider != CloudTtsProviderType.FishAudio) return true
+    val draftKey = apiKey.trim()
+    if (draftKey.isEmpty()) return true
+    val newOrigin = fishOriginOf(baseUrl)
+    if (boundOrigin != null) {
+        return newOrigin != null && newOrigin == boundOrigin
+    }
+    val old = existing?.takeIf { it.provider == CloudTtsProviderType.FishAudio } ?: return true
+    if (draftKey != old.apiKey.trim()) return true
+    return newOrigin != null && newOrigin == fishOriginOf(old.baseUrl)
+}
+
+/** 网关 origin（scheme://host:effectivePort）；无法解析时返回 null。 */
+internal fun fishAudioGatewayOrigin(baseUrl: String): String? = fishOriginOf(baseUrl)
+
+/** 仅当新旧地址都能解析且 origin 不同时才算跨网关；同 origin 改路径（补/去 /v1、末尾 /）不算。 */
+internal fun fishAudioGatewayOriginChanged(previousBaseUrl: String, newBaseUrl: String): Boolean {
+    val previous = fishAudioGatewayOrigin(previousBaseUrl) ?: return false
+    val next = fishAudioGatewayOrigin(newBaseUrl) ?: return false
+    return previous != next
+}
+
+/** 跨网关改地址时绑定旧网关的 Key 立即作废；同 origin 的写法变化保留原 Key。 */
+internal fun FishAudioQuickConfigUi.withBaseUrlForGateway(
+    value: String,
+    previousGatewayBaseUrl: String = baseUrl,
+): FishAudioQuickConfigUi {
+    val updated = withBaseUrl(value).let {
+        if (it.apiKey.isBlank()) it.copy(apiKeyBoundOrigin = null) else it
+    }
+    if (updated.apiKey.isBlank()) return updated
+    val newOrigin = fishOriginOf(value)
+    val trustedOrigin = apiKeyBoundOrigin ?: fishAudioGatewayOrigin(previousGatewayBaseUrl)
+    if (newOrigin == null) {
+        // 无效中间态保留最后一个可信草稿 origin，避免打字途中丢 Key，同时记住换域前的 origin。
+        return if (trustedOrigin != null && updated.apiKeyBoundOrigin != trustedOrigin) {
+            updated.copy(apiKeyBoundOrigin = trustedOrigin)
+        } else updated
+    }
+    if (trustedOrigin != null && newOrigin != trustedOrigin) {
+        return updated.copy(
+            apiKey = "",
+            apiKeyBoundOrigin = null,
+            status = FishAudioQuickStatus.NotConfigured,
+            statusFingerprint = null,
+            dirty = true,
+        )
+    }
+    return updated.copy(apiKeyBoundOrigin = newOrigin)
+}
+
+/** 跨网关保存时，与旧引擎相同的旧 Key 一律视为空 Key，绝不带给新网关。 */
+internal fun effectiveFishAudioGatewayKey(
+    rawApiKey: String,
+    existing: CloudTtsEngine?,
+    baseUrl: String,
+): String {
+    val key = rawApiKey.trim()
+    if (existing == null || key.isBlank()) return key
+    val existingOrigin = fishOriginOf(existing.baseUrl)
+    val nextOrigin = fishOriginOf(baseUrl)
+    if (existingOrigin != null && nextOrigin == existingOrigin) return key
+    return if (key == existing.apiKey.trim()) "" else key
 }
 
 private fun String.isHttpTtsImportUri(): Boolean {

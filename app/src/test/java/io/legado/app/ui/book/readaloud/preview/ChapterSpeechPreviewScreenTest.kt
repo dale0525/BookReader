@@ -2,14 +2,19 @@ package io.legado.app.ui.book.readaloud.preview
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import io.legado.app.R
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -18,6 +23,8 @@ import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.settings.AppUiConfiguration
+import io.legado.app.help.readaloud.playback.ChapterPreCacheState
+import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.ui.theme.AppTheme
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
@@ -80,6 +87,7 @@ class ChapterSpeechPreviewScreenTest {
         enableSpeechEmotion: Boolean = true,
         loadingSegmentId: String? = null,
         playingSegmentId: String? = null,
+        preCache: ChapterPreCacheState = ChapterPreCacheState(),
     ): ChapterSpeechPreviewUiState = ChapterSpeechPreviewUiState(
         chapterTitle = "第一章 初见",
         isLoading = false,
@@ -99,6 +107,7 @@ class ChapterSpeechPreviewScreenTest {
         degrade = degrade,
         loadingSegmentId = loadingSegmentId,
         playingSegmentId = playingSegmentId,
+        preCache = preCache,
     )
 
     private fun sampleSegments() = persistentListOf(
@@ -242,6 +251,82 @@ class ChapterSpeechPreviewScreenTest {
     }
 
     @Test
+    fun `interactive controls meet minimum 48dp touch target`() {
+        val app = setUpApp()
+        setScreenContent(
+            state = sampleState(
+                segments = sampleSegments(),
+                degrade = SpeechPreviewDegradeUi(SpeechAiDegradeReason.Failed),
+                preCache = ChapterPreCacheState(
+                    bookUrl = "book-1",
+                    chapterIndex = 0,
+                    status = ChapterPreCacheStatus.Running,
+                    cachedCount = 5,
+                    totalCount = 24,
+                ),
+            ),
+        )
+        val boundsList = listOf(
+            "back" to compose.onNodeWithContentDescription(app.getString(R.string.back))
+                .getUnclippedBoundsInRoot(),
+            "precache" to compose.onNodeWithContentDescription(
+                app.getString(R.string.read_aloud_precache_action)
+            ).getUnclippedBoundsInRoot(),
+            "reanalyze" to compose.onNodeWithContentDescription(
+                app.getString(R.string.speech_preview_ai_reanalyze)
+            ).getUnclippedBoundsInRoot(),
+            "filter-all" to compose.onNodeWithText(
+                app.getString(R.string.speech_preview_filter_all, 4)
+            ).getUnclippedBoundsInRoot(),
+            "filter-ai" to compose.onNodeWithText(
+                app.getString(R.string.speech_preview_filter_ai, 2)
+            ).getUnclippedBoundsInRoot(),
+            "filter-pending" to compose.onNodeWithText(
+                app.getString(R.string.speech_preview_filter_pending, 1)
+            ).getUnclippedBoundsInRoot(),
+            "filter-locked" to compose.onNodeWithText(
+                app.getString(R.string.speech_preview_filter_locked, 1)
+            ).getUnclippedBoundsInRoot(),
+            "precache-cancel" to compose.onNodeWithText(
+                app.getString(R.string.read_aloud_precache_running, 5, 24)
+            ).getUnclippedBoundsInRoot(),
+            "degrade-retry" to compose.onNodeWithText(
+                app.getString(R.string.speech_preview_retry)
+            ).getUnclippedBoundsInRoot(),
+            "degrade-settings" to compose.onNodeWithText(
+                app.getString(R.string.speech_preview_check_settings)
+            ).getUnclippedBoundsInRoot(),
+            "segment-card" to compose.onNodeWithText("第一句旁白。")
+                .getUnclippedBoundsInRoot(),
+            "audition" to compose.onAllNodesWithContentDescription(
+                app.getString(R.string.speech_preview_audition_play)
+            )[0].getUnclippedBoundsInRoot(),
+        )
+        boundsList.forEach { (name, bounds) ->
+            assertTrue("$name width=${bounds.width}", bounds.width >= 48.dp)
+            assertTrue("$name height=${bounds.height}", bounds.height >= 48.dp)
+        }
+    }
+
+    @Test
+    fun `load failed retry meets minimum 48dp touch target`() {
+        val app = setUpApp()
+        setScreenContent(
+            state = ChapterSpeechPreviewUiState(
+                chapterTitle = "第一章 初见",
+                isLoading = false,
+                loadFailed = true,
+                segments = persistentListOf(),
+            ),
+        )
+        val retry = compose.onNodeWithText(app.getString(R.string.speech_preview_retry))
+        retry.assertExists()
+        val bounds = retry.getUnclippedBoundsInRoot()
+        assertTrue("retry width=${bounds.width}", bounds.width >= 48.dp)
+        assertTrue("retry height=${bounds.height}", bounds.height >= 48.dp)
+    }
+
+    @Test
     fun `renders audition tri-state and emits card and audition intents`() {
         val app = setUpApp()
         val intents = mutableListOf<ChapterSpeechPreviewIntent>()
@@ -369,6 +454,163 @@ class ChapterSpeechPreviewScreenTest {
             .assertCountEquals(0)
         compose.onNodeWithText("旁白音色").assertExists()
         compose.onAllNodesWithText("清朗少年音").assertCountEquals(2)
+    }
+
+    @Test
+    fun `top bar precache action emits precache intent`() {
+        val app = setUpApp()
+        val intents = mutableListOf<ChapterSpeechPreviewIntent>()
+        setScreenContent(
+            state = sampleState(segments = sampleSegments()),
+            onIntent = { intents += it },
+        )
+        val cache = compose.onNodeWithContentDescription(
+            app.getString(R.string.read_aloud_precache_action)
+        )
+        cache.assertExists()
+        val bounds = cache.getUnclippedBoundsInRoot()
+        assertTrue("width=${bounds.width}", bounds.width >= 48.dp)
+        assertTrue("height=${bounds.height}", bounds.height >= 48.dp)
+        cache.performClick()
+        assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter()))
+    }
+
+    @Test
+    fun `precache progress row covers idle running completed failed and cancelled`() {
+        val app = setUpApp()
+        val state = mutableStateOf(
+            sampleState(
+                segments = sampleSegments(),
+                preCache = ChapterPreCacheState(
+                    bookUrl = "book-1",
+                    chapterIndex = 0,
+                    status = ChapterPreCacheStatus.Idle,
+                    cachedCount = 3,
+                    totalCount = 24,
+                ),
+            )
+        )
+        val intents = mutableListOf<ChapterSpeechPreviewIntent>()
+        compose.setContent {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                AppTheme(AppUiConfiguration()) {
+                    ChapterSpeechPreviewScreen(
+                        state = state.value,
+                        onIntent = { intents += it },
+                        effects = emptyFlow(),
+                        onBackClick = {},
+                        onOpenSettings = {},
+                    )
+                }
+            }
+        }
+        // 空闲：展示比例主操作与「顺带缓存下一章」次要操作。
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_action_ratio, 3, 24))
+            .performClick()
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_next_chapter))
+            .performClick()
+        assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter()))
+        assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter(true)))
+
+        // 正在缓存：展示进度文案，点击取消。
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                preCache = state.value.preCache.copy(
+                    cachedCount = 5,
+                    status = ChapterPreCacheStatus.Running,
+                )
+            )
+        }
+        val cancelBounds = compose
+            .onNodeWithText(app.getString(R.string.read_aloud_precache_running, 5, 24))
+            .getUnclippedBoundsInRoot()
+        assertTrue("cancel width=${cancelBounds.width}", cancelBounds.width >= 48.dp)
+        assertTrue("cancel height=${cancelBounds.height}", cancelBounds.height >= 48.dp)
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_running, 5, 24))
+            .performClick()
+        assertTrue(intents.contains(ChapterSpeechPreviewIntent.CancelPreCacheChapter))
+
+        // 完成：展示 24/24。
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                preCache = state.value.preCache.copy(
+                    status = ChapterPreCacheStatus.Completed,
+                    cachedCount = 24,
+                )
+            )
+        }
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_completed, 24, 24))
+            .assertExists()
+
+        // 失败：保留已缓存句数并提供重试。
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                preCache = state.value.preCache.copy(
+                    status = ChapterPreCacheStatus.Failed,
+                    cachedCount = 22,
+                    failedCount = 2,
+                )
+            )
+        }
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_failed, 2, 22, 24))
+            .assertExists()
+        val failedRetryBounds = compose.onNodeWithText(app.getString(R.string.retry))
+            .getUnclippedBoundsInRoot()
+        assertTrue("failed-retry width=${failedRetryBounds.width}", failedRetryBounds.width >= 48.dp)
+        assertTrue(
+            "failed-retry height=${failedRetryBounds.height}",
+            failedRetryBounds.height >= 48.dp,
+        )
+        compose.onNodeWithText(app.getString(R.string.retry)).performClick()
+
+        // 取消：保留已缓存句数并提供重试。
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                preCache = state.value.preCache.copy(
+                    status = ChapterPreCacheStatus.Cancelled,
+                    cachedCount = 10,
+                    failedCount = 0,
+                )
+            )
+        }
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_cancelled, 10, 24))
+            .assertExists()
+        val cancelledRetryBounds = compose.onNodeWithText(app.getString(R.string.retry))
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "cancelled-retry width=${cancelledRetryBounds.width}",
+            cancelledRetryBounds.width >= 48.dp,
+        )
+        assertTrue(
+            "cancelled-retry height=${cancelledRetryBounds.height}",
+            cancelledRetryBounds.height >= 48.dp,
+        )
+        compose.onNodeWithText(app.getString(R.string.retry)).performClick()
+    }
+
+    @Test
+    fun `precache row controls meet minimum touch size`() {
+        val app = setUpApp()
+        setScreenContent(
+            state = sampleState(
+                segments = sampleSegments(),
+                preCache = ChapterPreCacheState(
+                    bookUrl = "book-1",
+                    chapterIndex = 0,
+                    status = ChapterPreCacheStatus.Idle,
+                    cachedCount = 3,
+                    totalCount = 24,
+                ),
+            ),
+        )
+        listOf(
+            app.getString(R.string.read_aloud_precache_action_ratio, 3, 24),
+            app.getString(R.string.read_aloud_precache_next_chapter),
+        ).forEach { label ->
+            val bounds = compose.onNodeWithText(label).getUnclippedBoundsInRoot()
+            assertTrue("$label width=${bounds.width}", bounds.width >= 48.dp)
+            assertTrue("$label height=${bounds.height}", bounds.height >= 48.dp)
+        }
     }
 
     @Test

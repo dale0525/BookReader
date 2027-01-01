@@ -192,7 +192,8 @@ internal fun cloudTtsAudioCacheSourceKey(
     val engineOptionsDigest = sha256Hex(engine.optionsJson)
     val traitsDigest = sha256Hex(voice.traitsJson)
     return "cloud:${voice.id}:${voice.revision}:" +
-        "provider:$engineProvider:model:$engineModel:base:$engineBaseUrl:options:$engineOptionsDigest:" +
+        "proto:chat-completions-v1:provider:$engineProvider:model:$engineModel:base:$engineBaseUrl:" +
+        "options:$engineOptionsDigest:" +
         "${CloudTtsEmotionMapper.VERSION}:$effectiveEmotion:emotionEnabled:$enableSpeechEmotion:" +
         "${CharacterPerformanceInstructionBuilder.VERSION}:$characterId:$characterUpdatedAt:" +
         "${CloudTtsRoleInstructionMapper.VERSION}:${roleType.storageValue}:" +
@@ -209,8 +210,9 @@ internal fun speakFileKeyMaterial(sourceKey: String, speechRate: Int, content: S
 
 private fun normalizeCacheBaseUrl(engine: CloudTtsEngine): String =
     if (engine.provider == CloudTtsProviderType.FishAudio) {
-        // 与真实请求同一套结构化规范化：默认地址、尾斜杠、重复 /v1 别名必须命中同一缓存键。
-        FishAudioCloudTtsProvider.fishBaseUrl(engine.baseUrl).toString()
+        // 与真实请求同一套结构化规范化：尾斜杠、/v1 别名必须命中同一缓存键；空地址保持空串，不回落公共地址。
+        val raw = engine.baseUrl.trim()
+        if (raw.isEmpty()) "" else FishAudioCloudTtsProvider.fishBaseUrl(raw).toString()
     } else {
         engine.baseUrl.trim().trimEnd('/')
     }

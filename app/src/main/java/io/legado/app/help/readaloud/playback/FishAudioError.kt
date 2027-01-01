@@ -88,35 +88,41 @@ internal object FishAudioError {
         }
     }
 
-    private fun userMessage(kind: FishAudioErrorKind, httpStatus: Int): String =
-        when (kind) {
+    private fun userMessage(kind: FishAudioErrorKind, httpStatus: Int): String {
+        val status = if (httpStatus > 0) "，HTTP $httpStatus" else ""
+        return when (kind) {
             FishAudioErrorKind.InvalidApiKey ->
-                "Fish Audio 请求失败（InvalidApiKey，HTTP $httpStatus）：密钥无效，" +
+                "Fish Audio 请求失败（InvalidApiKey$status）：网关密钥无效，" +
                     "请到 Fish Audio 配置页检查 API Key 是否填写正确。"
 
             FishAudioErrorKind.InsufficientBalance ->
-                "Fish Audio 请求失败（InsufficientBalance，HTTP $httpStatus）：余额不足，" +
-                    "请检查账户余额；如果本来想用免费额度，请确认模型没有被误切换成付费的 s3-pro。"
+                "Fish Audio 请求失败（InsufficientBalance$status）：余额不足，" +
+                    "请检查网关账户余额；如果本来想用免费额度，请确认没有误切到付费模型。"
 
             FishAudioErrorKind.PermissionDenied ->
-                "Fish Audio 请求失败（PermissionDenied，HTTP $httpStatus）：权限不足，" +
-                    "当前 API Key 没有调用该模型或音色的权限。"
+                "Fish Audio 请求失败（PermissionDenied$status）：权限不足，" +
+                    "当前 API Key 或网关没有调用该模型或音色的权限。"
 
             FishAudioErrorKind.BadRequest ->
-                "Fish Audio 请求失败（BadRequest，HTTP $httpStatus）：请求或文本异常，" +
-                    "请检查这一句是否为空白或只有标点，稍后重试。"
+                "Fish Audio 请求失败（BadRequest$status）：请求参数、模型或地址无效，" +
+                    "请检查这一句文本、模型名与网关地址后重试。"
 
             FishAudioErrorKind.RateLimited ->
-                "Fish Audio 请求失败（RateLimited，HTTP $httpStatus）：并发超限，" +
-                    "免费层最多 5 路并发，客户端已自动退避重试，请稍候。"
+                "Fish Audio 请求失败（RateLimited$status）：请求过多或并发受限，" +
+                    "客户端已自动退避重试，请稍候。"
 
-            FishAudioErrorKind.ServiceUnavailable ->
-                "Fish Audio 请求失败（ServiceUnavailable，HTTP $httpStatus）：服务暂时不可用，请稍后重试。"
+            FishAudioErrorKind.ServiceUnavailable -> when (httpStatus) {
+                524 -> "Fish Audio 请求失败（ServiceUnavailable$status）：Cloudflare 524 网关超时，" +
+                    "建议稍后重试或提前缓存本章。"
+                502, 503, 504 -> "Fish Audio 请求失败（ServiceUnavailable$status）：网关暂不可用，请稍后重试。"
+                else -> "Fish Audio 请求失败（ServiceUnavailable$status）：服务暂时不可用，请稍后重试。"
+            }
 
             FishAudioErrorKind.Network ->
                 "Fish Audio 请求失败（Network）：无法连接服务，请检查网络后重试。"
 
             FishAudioErrorKind.Unknown ->
-                "Fish Audio 请求失败（Unknown，HTTP $httpStatus）：服务返回未知错误，请稍后重试或检查配置。"
+                "Fish Audio 请求失败（Unknown$status）：服务返回未知错误，请稍后重试或检查配置。"
         }
+    }
 }
