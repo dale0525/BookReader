@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.model.PlaybackTimer
@@ -15,6 +16,7 @@ import io.legado.app.domain.model.settings.ReadAloudTimerMode
 import io.legado.app.help.config.AppConfigStore
 import io.legado.app.help.config.compatDsString
 import io.legado.app.help.config.compatDsValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -47,45 +49,53 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
      * PendingOverlayCore 的 diff 过滤丢掉标记写入。
      */
     override suspend fun ensureAudioPreDownloadNumMigrated() {
-        AppConfigStore.atomicUpdateAndAwait(
-            read = { preferences ->
-                AudioPreDownloadMigrationSnapshot(
-                    settings = preferences.toReadAloudSettings(),
-                    migrated = preferences.compatDsValue(
-                        ReadAloudKeys.AudioPreDownloadNumMigrated,
-                        false,
-                    ),
-                    hasAudioKey = ReadAloudKeys.AudioPreDownloadNum in preferences,
-                    legacyPreDownloadNum = preferences.compatDsValue(
-                        intPreferencesKey(PreferKey.preDownloadNum),
-                        Int.MIN_VALUE,
-                    ).takeUnless { it == Int.MIN_VALUE },
-                )
-            },
-            toPrefMap = { snapshot ->
-                buildMap {
-                    putAll(snapshot.settings.toPrefMap())
-                    if (!snapshot.hasAudioKey) remove(PreferKey.audioPreDownloadNum)
-                    put(AUDIO_PRE_DOWNLOAD_NUM_MIGRATION_KEY, snapshot.migrated)
-                }
-            },
-            transform = { snapshot ->
-                when {
-                    snapshot.migrated -> snapshot
-                    snapshot.hasAudioKey -> snapshot.copy(migrated = true)
-                    else -> snapshot.copy(
-                        settings = snapshot.settings.copy(
-                            audioPreDownloadNum = (snapshot.legacyPreDownloadNum ?: 10).coerceIn(
-                                ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
-                                ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
-                            )
+        try {
+            AppConfigStore.atomicUpdateAndAwait(
+                read = { preferences ->
+                    AudioPreDownloadMigrationSnapshot(
+                        settings = preferences.toReadAloudSettings(),
+                        migrated = preferences.compatDsValue(
+                            ReadAloudKeys.AudioPreDownloadNumMigrated,
+                            false,
                         ),
-                        migrated = true,
-                        hasAudioKey = true,
+                        hasAudioKey = ReadAloudKeys.AudioPreDownloadNum in preferences,
+                        legacyPreDownloadNum = preferences.compatDsValue(
+                            intPreferencesKey(PreferKey.preDownloadNum),
+                            Int.MIN_VALUE,
+                        ).takeUnless { it == Int.MIN_VALUE },
                     )
-                }
-            },
-        )
+                },
+                toPrefMap = { snapshot ->
+                    buildMap {
+                        putAll(snapshot.settings.toPrefMap())
+                        if (!snapshot.hasAudioKey) remove(PreferKey.audioPreDownloadNum)
+                        put(AUDIO_PRE_DOWNLOAD_NUM_MIGRATION_KEY, snapshot.migrated)
+                    }
+                },
+                transform = { snapshot ->
+                    when {
+                        snapshot.migrated -> snapshot
+                        snapshot.hasAudioKey -> snapshot.copy(migrated = true)
+                        else -> snapshot.copy(
+                            settings = snapshot.settings.copy(
+                                audioPreDownloadNum = (snapshot.legacyPreDownloadNum ?: 10).coerceIn(
+                                    ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
+                                    ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
+                                )
+                            ),
+                            migrated = true,
+                            hasAudioKey = true,
+                        )
+                    }
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 写盘失败时 AppConfigStore 已回滚 pending overlay，且迁移标记尚未写入；
+            // 读取仍通过 compatAudioPreDownloadNum() 得到旧值回退，下次启动/读取会重试迁移。
+            AppLog.put("听书预下载数迁移失败，保留回退值并在下次重试", e)
+        }
     }
 
     /** 听书预下载章节数：统一写 audioPreDownloadNum（0..100）并落一次性迁移标记。 */

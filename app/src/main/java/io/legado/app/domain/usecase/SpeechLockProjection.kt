@@ -2,76 +2,18 @@ package io.legado.app.domain.usecase
 
 import io.legado.app.domain.gateway.ChapterSpeechGateway
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
-import io.legado.app.domain.model.readaloud.ChapterSpeechAnalysis
 import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.ContentSplitPolicy
-import io.legado.app.domain.model.readaloud.ReadAloudSplitSymbol
 import io.legado.app.domain.model.readaloud.SpeechIdentity
-import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
-import io.legado.app.help.readaloud.segment.RuleBasedSpeechSegmenter
 
 /**
- * 跨划分方式兼容的 Rule resolverVersion 候选。
+ * 读取当前章节所有可投影的 userLocked 段。
  *
- * R2 把旧 `default` 映射到 `smart_merge`、旧 `symbols` 映射到 `sentence`，并删除了
- * `paragraph` / `page` 模式；缓存键里仍保留旧 policy.identifier，因此切换/升级后必须
- * 主动探测这些兼容版本的 Rule 分析行，才能把用户锁定按正文范围投影到新分析行。
+ * 生产仓储通过按章 DAO 查询一次性返回所有 contentHash/resolverVersion 的锁定段；
+ * 简化测试网关未实现该接口时，只回退到当前 contentHash 的批量分析查询，不再按兼容
+ * resolverVersion 逐个猜测探测（旧划分方式 contentHash 不同，必须走按章查询）。
  */
-internal fun compatibleRuleResolverVersions(policy: ContentSplitPolicy): List<String> {
-    val sentenceEnds = ReadAloudSplitSymbol.sentenceEnds
-    val symbolVariants = LinkedHashSet<Set<Char>>()
-    symbolVariants.add(sentenceEnds)
-    symbolVariants.add(policy.symbols)
-    symbolVariants.add(emptySet())
-    // 旧「按符号」模式可能持久化过任意子集；覆盖常见句末标点子集与单标点，生产批量查询不依赖此列表。
-    val ends = sentenceEnds.toList()
-    for (mask in 1 until (1 shl ends.size)) {
-        symbolVariants.add(ends.filterIndexed { index, _ -> mask and (1 shl index) != 0 }.toSet())
-    }
-    ReadAloudSplitSymbol.entries.forEach { symbolVariants.add(setOf(it.symbol)) }
-    val allSymbols = ReadAloudSplitSymbol.entries.map { it.symbol }
-    for (i in allSymbols.indices) {
-        for (j in i + 1 until allSymbols.size) {
-            symbolVariants.add(setOf(allSymbols[i], allSymbols[j]))
-        }
-    }
-    val modeValues = listOf("smart_merge", "sentence", "default", "paragraph", "page", "symbols")
-    val identifiers = LinkedHashSet<String>()
-    identifiers += policy.identifier
-    identifiers += ContentSplitPolicy(
-        mode = ReadAloudContentSplitMode.SmartMerge,
-        symbols = sentenceEnds,
-        allowRoleSplits = true,
-    ).identifier
-    identifiers += ContentSplitPolicy(
-        mode = ReadAloudContentSplitMode.Sentence,
-        symbols = sentenceEnds,
-        allowRoleSplits = true,
-    ).identifier
-    for (mode in modeValues) {
-        for (allowRoleSplits in listOf(true, false)) {
-            for (symbols in symbolVariants) {
-                identifiers += buildString {
-                    append(mode)
-                    append(':')
-                    append(if (allowRoleSplits) '1' else '0')
-                    append(':')
-                    append(symbols.sorted().joinToString(""))
-                }
-            }
-        }
-    }
-    return identifiers.map { "${RuleBasedSpeechSegmenter.VERSION}:$it" }.distinct()
-}
-
-/**
- * 读取当前章节所有可投影的 userLocked 段：
- * - 生产仓储一次查出同 contentHash 的所有分析行；
- * - 测试/简化网关未实现批量查询时，按兼容的 Rule resolverVersion 逐个探测。
- *
- * 每个锁都必须通过当前段落文本范围校验（paragraphIndex/start/end 与 text 完全一致），
- * 防止正文改动后把旧锁错误投影到错位的文本上。
- */
+@Suppress("UNUSED_PARAMETER")
 internal suspend fun ChapterSpeechGateway.loadProjectableUserLocks(
     bookUrl: String,
     chapterIndex: Int,
@@ -79,44 +21,27 @@ internal suspend fun ChapterSpeechGateway.loadProjectableUserLocks(
     paragraphs: List<CanonicalSpeechParagraph>,
     policy: ContentSplitPolicy,
 ): List<ChapterSpeechSegment> {
-    val analyses: List<ChapterSpeechAnalysis> = getAnalysesForChapter(
-        bookUrl = bookUrl,
-        chapterIndex = chapterIndex,
-        contentHash = contentHash,
-    ) ?: compatibleRuleResolverVersions(policy).mapNotNull { version ->
-        getAnalysis(
-            bookUrl = bookUrl,
-            chapterIndex = chapterIndex,
-            contentHash = contentHash,
-            resolverVersion = version,
-        )
+    getUserLockedSegmentsForChapter(bookUrl, chapterIndex)?.let { locks ->
+        return locks.filter { it.userLocked }
     }
     val seen = HashSet<String>()
-    val locks = ArrayList<ChapterSpeechSegment>()
-    for (analysis in analyses) {
-        if (!seen.add(analysis.id)) continue
+    val result = ArrayList<ChapterSpeechSegment>()
+    getAnalysesForChapter(bookUrl, chapterIndex, contentHash).orEmpty().forEach { analysis ->
+        if (!seen.add(analysis.id)) return@forEach
         getSegments(analysis.id).forEach { segment ->
-            if (!segment.userLocked) return@forEach
-            val paragraph = paragraphs.firstOrNull { it.index == segment.paragraphIndex }
-                ?: return@forEach
-            if (segment.start < 0 || segment.end <= segment.start ||
-                segment.end > paragraph.text.length
-            ) {
-                return@forEach
-            }
-            if (paragraph.text.substring(segment.start, segment.end) != segment.text) {
-                return@forEach
-            }
-            locks += segment
+            if (segment.userLocked) result += segment
         }
     }
-    return locks
+    return result
 }
 
 /**
- * 把通过文本校验的 userLocked 段按正文范围投影到 [baseSegments]：
- * 重叠的新锁优先（updatedAt 更新者胜出），旧锁被裁切或替换，未锁定段被切分；
- * 最终所有段重新挂到当前 [analysisId]，保证无重叠、不丢字。
+ * 把 userLocked 段按绝对正文区间 [chapterStart, chapterEnd) 投影到当前 [baseSegments]。
+ *
+ * - 旧锁的 `chapterPosition` 是绝对坐标，不依赖旧 `paragraphIndex/start/end`；
+ * - 先用当前段落索引校验原文（区间必须连续覆盖且与锁文本完全一致）；
+ * - 按当前段落交集切出锁片段；多锁冲突按 `updatedAt` / `createdAt` 新者胜出；
+ * - 最终所有段重新挂到当前 [analysisId]，无重叠、不丢字。
  */
 internal fun projectUserLocksOnto(
     baseSegments: List<ChapterSpeechSegment>,
@@ -125,54 +50,208 @@ internal fun projectUserLocksOnto(
     paragraphs: List<CanonicalSpeechParagraph>,
 ): List<ChapterSpeechSegment> {
     if (locks.isEmpty()) return baseSegments
-    val verified = locks.mapNotNull { lock ->
-        val paragraph = paragraphs.firstOrNull { it.index == lock.paragraphIndex } ?: return@mapNotNull null
-        if (lock.start < 0 || lock.end <= lock.start || lock.end > paragraph.text.length) {
-            return@mapNotNull null
+    val layout = ChapterTextLayout(paragraphs)
+    val pieces = ArrayList<ChapterSpeechSegment>()
+    for (lock in locks) {
+        pieces += layout.projectLock(lock)
+    }
+    if (pieces.isEmpty()) return baseSegments
+    val acceptedByParagraph = resolveProjectedLockConflicts(pieces, analysisId)
+    if (acceptedByParagraph.isEmpty()) return baseSegments
+    return applyAcceptedLocks(baseSegments, acceptedByParagraph, analysisId)
+}
+
+/**
+ * 从当前分析片段重建段落布局（每段必须按 start 连续覆盖整段）。
+ * 仓储事务内用它从待写入片段还原当前正文索引，以便按绝对区间校验跨 contentHash 锁。
+ */
+internal fun paragraphsFromSegments(segments: List<ChapterSpeechSegment>): List<CanonicalSpeechParagraph> {
+    if (segments.isEmpty()) return emptyList()
+    return segments.groupBy(ChapterSpeechSegment::paragraphIndex).mapNotNull { (index, group) ->
+        val sorted = group.sortedWith(compareBy({ it.start }, { it.end }, { it.chapterPosition }))
+        val first = sorted.firstOrNull() ?: return@mapNotNull null
+        val paragraphStart = first.chapterPosition - first.start
+        val text = StringBuilder()
+        var cursor = 0
+        for (segment in sorted) {
+            if (segment.start != cursor) return@mapNotNull null
+            text.append(segment.text)
+            cursor = segment.end
         }
-        if (paragraph.text.substring(lock.start, lock.end) != lock.text) {
-            return@mapNotNull null
+        CanonicalSpeechParagraph(index, text.toString(), paragraphStart)
+    }
+}
+
+private class ChapterTextLayout(paragraphs: List<CanonicalSpeechParagraph>) {
+    private val sorted = paragraphs
+        .filter { it.text.isNotEmpty() }
+        .sortedWith(compareBy({ it.chapterPosition }, { it.index }))
+    private val starts = IntArray(sorted.size) { sorted[it].chapterPosition }
+
+    private fun lastParagraphAtOrBefore(position: Int): Int {
+        var low = 0
+        var high = starts.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (starts[mid] <= position) low = mid + 1 else high = mid
         }
-        lock.copy(chapterPosition = paragraph.chapterPosition + lock.start)
-    }.sortedWith(
+        return low - 1
+    }
+
+    private fun textInAbsoluteRange(start: Int, end: Int): String? {
+        if (start < 0 || end <= start) return null
+        var index = lastParagraphAtOrBefore(start)
+        if (index < 0) return null
+        val builder = StringBuilder(end - start)
+        var cursor = start
+        while (cursor < end) {
+            if (index >= sorted.size) return null
+            val paragraph = sorted[index]
+            val paragraphStart = paragraph.chapterPosition
+            val paragraphEnd = paragraphStart + paragraph.text.length
+            if (cursor < paragraphStart) return null
+            if (cursor >= paragraphEnd) {
+                index++
+                continue
+            }
+            val takeEnd = minOf(end, paragraphEnd)
+            builder.append(
+                paragraph.text,
+                cursor - paragraphStart,
+                takeEnd - paragraphStart,
+            )
+            cursor = takeEnd
+            index++
+        }
+        return if (cursor == end) builder.toString() else null
+    }
+
+    fun projectLock(lock: ChapterSpeechSegment): List<ChapterSpeechSegment> {
+        if (lock.text.isEmpty()) return emptyList()
+        val absStart = lock.chapterPosition
+        val absEnd = absStart + lock.text.length
+        if (absStart < 0 || absEnd <= absStart) return emptyList()
+        if (textInAbsoluteRange(absStart, absEnd) != lock.text) return emptyList()
+        val result = ArrayList<ChapterSpeechSegment>(2)
+        var index = lastParagraphAtOrBefore(absStart)
+        if (index < 0) index = 0
+        while (index < sorted.size) {
+            val paragraph = sorted[index]
+            val paragraphStart = paragraph.chapterPosition
+            val paragraphEnd = paragraphStart + paragraph.text.length
+            if (paragraphStart >= absEnd) break
+            if (paragraphEnd > absStart) {
+                val overlapStart = maxOf(absStart, paragraphStart)
+                val overlapEnd = minOf(absEnd, paragraphEnd)
+                if (overlapEnd > overlapStart) {
+                    val localStart = overlapStart - paragraphStart
+                    val localEnd = overlapEnd - paragraphStart
+                    result += lock.copy(
+                        paragraphIndex = paragraph.index,
+                        start = localStart,
+                        end = localEnd,
+                        chapterPosition = overlapStart,
+                        text = paragraph.text.substring(localStart, localEnd),
+                    )
+                }
+            }
+            index++
+        }
+        return result
+    }
+}
+
+private fun resolveProjectedLockConflicts(
+    pieces: List<ChapterSpeechSegment>,
+    analysisId: String,
+): Map<Int, List<ChapterSpeechSegment>> {
+    val acceptedByParagraph = HashMap<Int, MutableList<ChapterSpeechSegment>>()
+    val ordered = pieces.sortedWith(
         compareByDescending<ChapterSpeechSegment> { it.updatedAt }
-            .thenByDescending { it.createdAt },
+            .thenByDescending { it.createdAt }
+            .thenByDescending { it.analysisId == analysisId }
+            .thenBy { it.id },
     )
-    if (verified.isEmpty()) return baseSegments
-    val accepted = ArrayList<ChapterSpeechSegment>()
-    for (lock in verified) {
-        var pieces = listOf(lock)
-        for (existing in accepted) {
-            pieces = pieces.flatMap { piece ->
-                subtractRange(
-                    segment = piece,
-                    paragraphIndex = existing.paragraphIndex,
-                    cutStart = existing.start,
-                    cutEnd = existing.end,
-                    analysisId = analysisId,
-                )
+    for (piece in ordered) {
+        val accepted = acceptedByParagraph.getOrPut(piece.paragraphIndex) { ArrayList() }
+        val remaining = subtractAcceptedRanges(piece, accepted, analysisId)
+        for (part in remaining) {
+            insertSortedByStart(accepted, part)
+        }
+    }
+    return acceptedByParagraph
+}
+
+private fun subtractAcceptedRanges(
+    piece: ChapterSpeechSegment,
+    accepted: List<ChapterSpeechSegment>,
+    analysisId: String,
+): List<ChapterSpeechSegment> {
+    if (accepted.isEmpty()) return listOf(rekey(piece, analysisId))
+    var low = 0
+    var high = accepted.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (accepted[mid].end <= piece.start) low = mid + 1 else high = mid
+    }
+    val result = ArrayList<ChapterSpeechSegment>(2)
+    var cursor = piece.start
+    var index = low
+    while (index < accepted.size && accepted[index].start < piece.end) {
+        val cut = accepted[index]
+        if (cut.start > cursor) {
+            result += slice(piece, cursor, minOf(cut.start, piece.end), analysisId)
+        }
+        cursor = maxOf(cursor, cut.end)
+        if (cursor >= piece.end) break
+        index++
+    }
+    if (cursor < piece.end) {
+        result += slice(piece, cursor, piece.end, analysisId)
+    }
+    return result
+}
+
+private fun insertSortedByStart(
+    accepted: MutableList<ChapterSpeechSegment>,
+    segment: ChapterSpeechSegment,
+) {
+    var low = 0
+    var high = accepted.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (accepted[mid].start <= segment.start) low = mid + 1 else high = mid
+    }
+    accepted.add(low, segment)
+}
+
+private fun applyAcceptedLocks(
+    baseSegments: List<ChapterSpeechSegment>,
+    acceptedByParagraph: Map<Int, List<ChapterSpeechSegment>>,
+    analysisId: String,
+): List<ChapterSpeechSegment> {
+    val baseByParagraph = baseSegments.groupBy(ChapterSpeechSegment::paragraphIndex)
+    val paragraphIndexes = (baseByParagraph.keys + acceptedByParagraph.keys).sorted()
+    val result = ArrayList<ChapterSpeechSegment>(baseSegments.size + acceptedByParagraph.values.sumOf { it.size })
+    for (paragraphIndex in paragraphIndexes) {
+        val accepted = acceptedByParagraph[paragraphIndex].orEmpty()
+        var remaining = baseByParagraph[paragraphIndex].orEmpty()
+            .map { rekey(it, analysisId) }
+        for (lock in accepted) {
+            remaining = remaining.flatMap { segment ->
+                subtractRange(segment, paragraphIndex, lock.start, lock.end, analysisId)
             }
         }
-        pieces.forEach { piece ->
-            accepted += rekey(piece, analysisId)
-        }
+        val combined = (accepted + remaining).sortedWith(
+            compareBy({ it.paragraphIndex }, { it.start }, { it.end }),
+        )
+        result += combined
     }
-    var remaining = baseSegments
-    for (lock in accepted) {
-        remaining = remaining.flatMap { segment ->
-            subtractRange(
-                segment = segment,
-                paragraphIndex = lock.paragraphIndex,
-                cutStart = lock.start,
-                cutEnd = lock.end,
-                analysisId = analysisId,
-            )
-        }
-    }
-    val combined = accepted + remaining
-    val sorted = combined.sortedWith(
-        compareBy(ChapterSpeechSegment::paragraphIndex, ChapterSpeechSegment::start),
-    )
+    validateNoOverlap(result)
+    return result
+}
+
+private fun validateNoOverlap(sorted: List<ChapterSpeechSegment>) {
     var previous: ChapterSpeechSegment? = null
     for (segment in sorted) {
         val prev = previous
@@ -184,7 +263,6 @@ internal fun projectUserLocksOnto(
         }
         previous = segment
     }
-    return sorted
 }
 
 private fun subtractRange(

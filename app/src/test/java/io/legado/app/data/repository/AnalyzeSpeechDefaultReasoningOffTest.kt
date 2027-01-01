@@ -277,6 +277,7 @@ class AnalyzeSpeechDefaultReasoningOffTest {
     fun `legacy reasoning parser maps old settings value and ignores blank`() {
         assertEquals(AiReasoningLevel.HIGH, parseLegacySpeechAnalysisReasoningLevel("high"))
         assertEquals(AiReasoningLevel.OFF, parseLegacySpeechAnalysisReasoningLevel("off"))
+        assertEquals(AiReasoningLevel.AUTO, parseLegacySpeechAnalysisReasoningLevel("auto"))
         assertEquals(null, parseLegacySpeechAnalysisReasoningLevel(null))
         assertEquals(null, parseLegacySpeechAnalysisReasoningLevel("  "))
     }

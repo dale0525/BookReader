@@ -29,6 +29,15 @@ import io.legado.app.help.readaloud.segment.AiSpeechAtomizer
 import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
 
+data class SpeechAnalysisSnapshot(
+    val preset: AiTaskPresetConfig,
+    val effectiveParams: AiGenerationParams,
+    val effectiveReasoning: AiReasoningLevel,
+    val policyIdentifier: String,
+    val resolverVersion: String,
+    val profiles: List<BookCharacterProfile>,
+)
+
 class RefineSpeechWithAiUseCase(
     private val aiProfileGateway: AiProfileGateway,
     private val aiTextGateway: AiTextGateway,
@@ -36,17 +45,17 @@ class RefineSpeechWithAiUseCase(
     private val chapterSpeechGateway: ChapterSpeechGateway,
 ) {
 
-    private data class SpeechAnalysisSnapshot(
-        val preset: AiTaskPresetConfig,
-        val effectiveParams: AiGenerationParams,
-        val effectiveReasoning: AiReasoningLevel,
-        val resolverVersion: String,
-    )
-
     /**
-     * 一次性解析任务预设、有效推理档位、policy.identifier 与角色/提示词指纹；
-     * AI 请求与 resolverVersion 必须消费同一份快照，避免解析期间预设变化导致版本与请求不一致。
+     * 一次性解析任务预设、有效推理档位、policy.identifier、角色列表与 resolverVersion；
+     * 查缓存、AI 请求与写库全程消费同一份不可变快照，避免中途切换配置/角色造成串缓存。
      */
+    internal suspend fun prepareSnapshot(
+        bookUrl: String,
+        mode: SpeechAnalysisMode,
+        policy: ContentSplitPolicy,
+        reasoningLevel: AiReasoningLevel?,
+    ): SpeechAnalysisSnapshot = buildAnalysisSnapshot(bookUrl, mode, policy, reasoningLevel)
+
     private suspend fun buildAnalysisSnapshot(
         bookUrl: String,
         mode: SpeechAnalysisMode,
@@ -56,7 +65,7 @@ class RefineSpeechWithAiUseCase(
         val preset = resolvePreset()
         val effectiveParams = speechAnalysisParams(preset, reasoningLevel)
         val effectiveReasoning = effectiveReasoningLevel(preset, reasoningLevel)
-        val profiles = activeProfiles(bookUrl)
+        val profiles = activeProfiles(bookUrl).toList()
         val characterRevision = profiles
             .sortedBy(BookCharacterProfile::id)
             .joinToString("|") { "${it.id}:${it.updatedAt}" }
@@ -76,7 +85,9 @@ class RefineSpeechWithAiUseCase(
             preset = preset,
             effectiveParams = effectiveParams,
             effectiveReasoning = effectiveReasoning,
+            policyIdentifier = policy.identifier,
             resolverVersion = version,
+            profiles = profiles,
         )
     }
 
@@ -108,31 +119,31 @@ class RefineSpeechWithAiUseCase(
          * 仍不覆盖 userLocked=true 的锁定段，请求失败时不写库。
          */
         forceRefresh: Boolean = false,
+        snapshot: SpeechAnalysisSnapshot? = null,
     ): ChapterSpeechAnalysisResult {
         if (mode == SpeechAnalysisMode.Rule) {
             return analysisResult.copy(
                 segments = projectEmotion(analysisResult.segments, enableSpeechEmotion),
             )
         }
+        val analysisSnapshot = snapshot ?: buildAnalysisSnapshot(
+            bookUrl = analysisResult.analysis.bookUrl,
+            mode = mode,
+            policy = policy,
+            reasoningLevel = reasoningLevel,
+        )
         val fullAiCacheHit = !forceRefresh &&
             mode == SpeechAnalysisMode.AiUnderstanding &&
             analysisResult.fromCache &&
             analysisResult.segments.all { it.userLocked || it.source == SpeechResolutionSource.Ai }
         val queuedNow = queuedSegmentIdsProvider?.invoke() ?: queuedSegmentIds
         // 全 AI 缓存命中只跳过 AI 网络生成，不跳过下方的权威锁事务合并与情绪边界投影。
-        var analysisSnapshot: SpeechAnalysisSnapshot? = null
         val refined = if (fullAiCacheHit) {
             analysisResult.segments
         } else {
-            val profiles = activeProfiles(analysisResult.analysis.bookUrl)
-            val snapshot = buildAnalysisSnapshot(
-                bookUrl = analysisResult.analysis.bookUrl,
-                mode = mode,
-                policy = policy,
-                reasoningLevel = reasoningLevel,
-            ).also { analysisSnapshot = it }
-            val preset = snapshot.preset
-            val effectiveParams = snapshot.effectiveParams
+            val profiles = analysisSnapshot.profiles
+            val preset = analysisSnapshot.preset
+            val effectiveParams = analysisSnapshot.effectiveParams
             val protected = analysisResult.segments.any(ChapterSpeechSegment::userLocked) ||
                 queuedNow.isNotEmpty()
             when (mode) {
@@ -169,15 +180,7 @@ class RefineSpeechWithAiUseCase(
         // 相关/旧 AI 配置版本最新 DB 片段，按正文范围保留最新 userLocked=true 与已入队段。
         val relatedResolverVersions = buildList {
             add(ruleResolverVersion(policy))
-            val resolvedVersion = analysisSnapshot?.resolverVersion ?: runCatching {
-                buildAnalysisSnapshot(
-                    bookUrl = analysisResult.analysis.bookUrl,
-                    mode = mode,
-                    policy = policy,
-                    reasoningLevel = reasoningLevel,
-                ).resolverVersion
-            }.getOrNull()
-            resolvedVersion?.let(::add)
+            add(analysisSnapshot.resolverVersion)
         }.filter { it != analysisResult.analysis.resolverVersion }
             .distinct()
         val status = if (refined.any { segment ->

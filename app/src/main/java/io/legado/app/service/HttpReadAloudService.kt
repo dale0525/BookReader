@@ -44,6 +44,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.repository.BookRepository
+import io.legado.app.domain.gateway.ChapterSpeechGateway
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.model.AiReasoningLevel
@@ -52,10 +53,12 @@ import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.domain.model.readaloud.ContentSplitPolicies
 import io.legado.app.domain.model.readaloud.ContentSplitPolicy
+import io.legado.app.domain.model.readaloud.ReadAloudContentSplitter
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCue
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackCursor
 import io.legado.app.domain.model.readaloud.ReadAloudPlaybackQueue
+import io.legado.app.domain.model.readaloud.ReadAloudSplitUnit
 import io.legado.app.domain.model.readaloud.mergeSmartSpeechUnits
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.RoutedSpeechVoice
@@ -73,6 +76,7 @@ import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
 import io.legado.app.domain.usecase.PrepareChapterSpeechPlanUseCase
+import io.legado.app.domain.usecase.ruleResolverVersion
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.feature.reader.core.cast.CastMarkers
 import io.legado.app.feature.reader.core.readaloud.ReaderReadAloudChapter
@@ -2291,13 +2295,25 @@ internal object ChapterPreCachePlanLoader {
 
 }
 /**
- * 预缓存统一的计划/队列构建：计划为空或队列构建失败时回退到单旁白 SmartMerge（~250 字），
- * 仍无法构建则显式抛错，绝不静默回退到未合并逐句合成。
+ * 预缓存统一的计划/队列构建：计划为空或队列构建失败时按当前 splitMode 回退：
+ * - SmartMerge：单旁白合并（~250 字）；
+ * - Sentence：保持逐句不合并；
+ * 若章节已有 userLocked 锁且回退无法保留，显式抛错；仍无法构建也显式抛错。
  */
 internal data class PreCacheSpeechQueue(
     val queue: ReadAloudPlaybackQueue,
     val contentList: List<String>,
 )
+
+/** 挂起调用的 runCatching 变体：只捕获业务异常，绝不吞掉协程取消。 */
+private suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
 
 internal suspend fun buildPreCacheSpeechQueue(
     bookUrl: String,
@@ -2319,11 +2335,19 @@ internal suspend fun buildPreCacheSpeechQueue(
         enableSpeechEmotion = enableSpeechEmotion,
         readOnly = readOnly,
     )
-    val initialQueue = runCatching { buildPreCachePlaybackQueue(bookUrl, plan) }
+    val initialQueue = runCatchingCancellable { buildPreCachePlaybackQueue(bookUrl, plan) }
         .getOrDefault(ReadAloudPlaybackQueue.Empty)
     val queue = if (!initialQueue.isEmpty) {
         initialQueue
     } else {
+        val existingLocks = loadExistingUserLocks(
+            bookUrl, chapterIndex, canonicalParagraphs, splitPolicy,
+        )
+        if (existingLocks.isNotEmpty()) {
+            throw NoStackTraceException(
+                "预缓存回退无法保留既有锁定朗读片段：book=$bookUrl chapter=$chapterIndex"
+            )
+        }
         val fallbackPlan = buildFallbackNarratorPlan(
             bookUrl = bookUrl,
             chapterIndex = chapterIndex,
@@ -2331,7 +2355,7 @@ internal suspend fun buildPreCacheSpeechQueue(
             chapterText = chapterText,
             splitPolicy = splitPolicy,
         )
-        runCatching { buildPreCachePlaybackQueue(bookUrl, fallbackPlan) }
+        runCatchingCancellable { buildPreCachePlaybackQueue(bookUrl, fallbackPlan) }
             .getOrDefault(ReadAloudPlaybackQueue.Empty)
     }
     if (queue.isEmpty) {
@@ -2355,11 +2379,11 @@ private suspend fun buildPreCacheSpeechPlan(
 ): List<SpeechPlanItem> {
     if (bookUrl.isEmpty() || paragraphs.isEmpty()) return emptyList()
     if (!readOnly) {
-        runCatching { LegacyVoiceBindingBackfill.backfill(bookUrl) }
+        runCatchingCancellable { LegacyVoiceBindingBackfill.backfill(bookUrl) }
     }
     val multiSpeakerOn = ReadConfig.useMultiSpeaker
     // 关闭多角色时仍生成统一旁白计划，预缓存与实时播放共用同一份 ~250 字合并队列。
-    val rulePlan = runCatching {
+    val rulePlan = runCatchingCancellable {
         val prepareSpeechPlan: PrepareChapterSpeechPlanUseCase =
             GlobalContext.get().get<PrepareChapterSpeechPlanUseCase>()
         prepareSpeechPlan(
@@ -2377,7 +2401,7 @@ private suspend fun buildPreCacheSpeechPlan(
     }.onFailure {
         AppLog.put("生成多角色朗读计划失败，使用原朗读方式", it)
     }.getOrDefault(emptyList())
-    val overlay = runCatching {
+    val overlay = runCatchingCancellable {
         CastSpeechOverlay.apply(
             bookUrl = bookUrl,
             chapterIndex = chapterIndex,
@@ -2403,7 +2427,7 @@ private suspend fun buildFallbackNarratorPlan(
     splitPolicy: ContentSplitPolicy,
 ): List<SpeechPlanItem> {
     if (canonicalParagraphs.isEmpty()) return emptyList()
-    val narrator = runCatching {
+    val narrator = runCatchingCancellable {
         val buildSpeechPlan: BuildSpeechPlanUseCase =
             GlobalContext.get().get<BuildSpeechPlanUseCase>()
         buildSpeechPlan.narrationVoice(bookUrl, useMultiSpeaker = false)
@@ -2415,23 +2439,28 @@ private suspend fun buildFallbackNarratorPlan(
         contentHash = contentHash,
         resolverVersion = "precache-fallback:${splitPolicy.identifier}",
     )
-    val items = canonicalParagraphs.mapNotNull { paragraph ->
-        if (paragraph.text.isEmpty()) return@mapNotNull null
+    val splitUnits = ReadAloudContentSplitter.splitParagraphs(
+        paragraphs = canonicalParagraphs.map {
+            ReadAloudSplitUnit(it.text, it.chapterPosition)
+        },
+        policy = splitPolicy,
+    )
+    val items = splitUnits.mapIndexed { index, unit ->
         val segment = ChapterSpeechSegment(
             id = SpeechIdentity.segmentId(
                 analysisId = analysisId,
-                paragraphIndex = paragraph.index,
+                paragraphIndex = index,
                 start = 0,
-                end = paragraph.text.length,
+                end = unit.text.length,
             ),
             analysisId = analysisId,
             bookUrl = bookUrl,
             chapterIndex = chapterIndex,
-            paragraphIndex = paragraph.index,
+            paragraphIndex = index,
             start = 0,
-            end = paragraph.text.length,
-            chapterPosition = paragraph.chapterPosition,
-            text = paragraph.text,
+            end = unit.text.length,
+            chapterPosition = unit.chapterPosition,
+            text = unit.text,
             roleType = SpeechRoleType.Narrator,
             characterId = null,
             characterName = "",
@@ -2446,7 +2475,52 @@ private suspend fun buildFallbackNarratorPlan(
             fallbackVoices = narrator.fallbackVoices,
         )
     }
-    return mergeSmartSpeechUnits(items, chapterText = chapterText)
+    return if (splitPolicy.mode == ReadAloudContentSplitMode.SmartMerge) {
+        mergeSmartSpeechUnits(items, chapterText = chapterText)
+    } else {
+        items
+    }
+}
+
+/**
+ * 回退路径不能静默丢弃既有 userLocked 锁：按章查询所有锁定段（不猜 resolverVersion）。
+ * 简化测试未注册网关时视为无锁；生产网关查询失败则显式失败。
+ */
+private suspend fun loadExistingUserLocks(
+    bookUrl: String,
+    chapterIndex: Int,
+    canonicalParagraphs: List<CanonicalSpeechParagraph>,
+    splitPolicy: ContentSplitPolicy,
+): List<ChapterSpeechSegment> {
+    val gateway = runCatchingCancellable {
+        GlobalContext.get().get<ChapterSpeechGateway>()
+    }.getOrNull() ?: return emptyList()
+    return try {
+        gateway.getUserLockedSegmentsForChapter(bookUrl, chapterIndex)?.let { locks ->
+            return locks.filter { it.userLocked }
+        }
+        val contentHash = SpeechIdentity.chapterContentHash(canonicalParagraphs)
+        val analyses = gateway.getAnalysesForChapter(bookUrl, chapterIndex, contentHash).orEmpty()
+            .ifEmpty {
+                listOfNotNull(
+                    gateway.getAnalysis(
+                        bookUrl = bookUrl,
+                        chapterIndex = chapterIndex,
+                        contentHash = contentHash,
+                        resolverVersion = ruleResolverVersion(splitPolicy),
+                    )
+                )
+            }
+        analyses
+            .flatMap { gateway.getSegments(it.id) }
+            .filter { it.userLocked }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        throw NoStackTraceException(
+            "预缓存回退无法确认锁定朗读片段：book=$bookUrl chapter=$chapterIndex (${e.localizedMessage})",
+        )
+    }
 }
 
 private suspend fun buildPreCachePlaybackQueue(
@@ -2464,7 +2538,7 @@ private suspend fun buildPreCachePlaybackQueue(
         AppLog.put("读取章标题音色失败，标题使用默认引擎\n${e.localizedMessage}", e)
         SpeechVoiceSelection()
     }
-    return runCatching {
+    return runCatchingCancellable {
         ReadAloudPlaybackQueue.from(plan, narration)
     }.onFailure {
         AppLog.put("创建多角色播放队列失败，使用原朗读方式\n${it.localizedMessage}", it)

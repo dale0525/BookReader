@@ -295,6 +295,9 @@ class ReadAloudBookSessionTest {
     @Test
     fun multiSpeakerOffCancelsInFlightPreAnalysisAndBlocksScheduling() {
         val session = ReadAloudBookSession()
+        session.adopt(ReadAloudBookSession.Snapshot(
+            book = a, chapterIndex = 5, environment = environment(), paragraphIndent = "　　",
+        ))
         val jobField = ReadAloudBookSession::class.java.getDeclaredField("preAnalysisJob").apply {
             isAccessible = true
         }
@@ -316,6 +319,8 @@ class ReadAloudBookSessionTest {
             reasoningLevel = null,
             policy = ContentSplitPolicies.forMode(ReadAloudContentSplitMode.SmartMerge),
             enableSpeechEmotion = true,
+            expectedGeneration = session.currentGeneration(),
+            bookUrl = a.bookUrl,
         )
         assertNull(jobField.get(session))
     }

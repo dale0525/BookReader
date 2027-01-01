@@ -105,8 +105,14 @@ class ReadAloudBookSession : KoinComponent {
     init {
         // 关闭多角色朗读时必须立即取消在途/过期的下一章 AI 预分析，避免继续消耗 AI 配额。
         preAnalysisScope.launch {
-            readAloudSettings.settings.collect { settings ->
-                if (!settings.useMultiSpeaker) cancelPreAnalysis()
+            try {
+                readAloudSettings.settings.collect { settings ->
+                    if (!settings.useMultiSpeaker) cancelPreAnalysis()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("监听朗读设置失败", e)
             }
         }
     }

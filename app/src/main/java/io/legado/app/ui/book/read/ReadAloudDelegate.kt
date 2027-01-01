@@ -2,6 +2,7 @@ package io.legado.app.ui.book.read
 
 import android.content.Context
 import io.legado.app.R
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.data.repository.ReadAloudSettingsRepository
 import io.legado.app.data.repository.ReadSettingsRepository
@@ -25,6 +26,7 @@ import io.legado.app.ui.book.readaloud.ReadAloudPlayerOverlayBus
 import io.legado.app.utils.TTSCacheUtils
 import io.legado.app.utils.postEvent
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.combine
@@ -95,44 +97,50 @@ class ReadAloudDelegate(
     /** 订阅朗读设置，投影进 UiState。VM 构造时调一次。 */
     fun collectPreferences() {
         scope.launch {
-            readAloudSettingsRepository.ensureAudioPreDownloadNumMigrated()
-            readAloudSettingsRepository.preferences.collect { prefs ->
-                host.updateState {
-                    it.copy(
-                        readAloudIgnoreAudioFocus = prefs.ignoreAudioFocus,
-                        readAloudPauseOnPhoneCall = prefs.pauseReadAloudWhilePhoneCalls,
-                        readAloudWakeLock = prefs.readAloudWakeLock,
-                        readAloudKeepOnExit = prefs.keepReadAloudOnExit,
-                        showReadAloudCapsule = prefs.showReadAloudCapsule,
-                        capsuleAutoCollapse = prefs.capsuleAutoCollapse,
-                        readAloudCapsuleOffsetX = prefs.capsuleOffsetX,
-                        readAloudCapsuleOffsetY = prefs.capsuleOffsetY,
-                        readAloudMediaButtonPerNext = prefs.mediaButtonPerNext,
-                        readAloudByPage = prefs.readAloudByPage,
-                        readAloudContentSplitMode = prefs.contentSplitMode,
-                        readAloudContentSplitSymbols = prefs.contentSplitSymbols.toImmutableSet(),
-                        readAloudSystemMediaCompat =
-                            prefs.systemMediaControlCompatibilityChange,
-                        readAloudAndroidMediaControl = prefs.androidMediaControlEnabled,
-                        readAloudStreamAudio = prefs.streamReadAloudAudio,
-                        readAloudTtsFollowSys = prefs.ttsFollowSys,
-                        readAloudTtsSpeechRate = prefs.ttsSpeechRate,
-                        readAloudTtsTimer = prefs.ttsTimer,
-                        readAloudFinishCurrentChapterAfterTimer =
-                            prefs.finishCurrentChapterAfterTimer,
-                        readAloudTimerMode = prefs.timerMode,
-                        readAloudTimerChapters = prefs.timerChapters,
-                        speechAnalysisMode = prefs.speechAnalysisMode,
-                        useMultiSpeaker = prefs.useMultiSpeaker,
-                        enableSpeechEmotion = prefs.enableSpeechEmotion,
-                        readChapterTitle = prefs.readChapterTitle,
-                        defaultReadAloudInterface = prefs.defaultInterface,
-                        preDownloadNum = prefs.audioPreDownloadNum,
-                        preSynthesisConcurrency = prefs.ttsConcurrency,
-                        audioCacheCleanTime = prefs.audioCacheCleanTime,
-                        readAloudParagraphInterval = prefs.ttsParagraphInterval,
-                    )
+            try {
+                readAloudSettingsRepository.ensureAudioPreDownloadNumMigrated()
+                readAloudSettingsRepository.preferences.collect { prefs ->
+                    host.updateState {
+                        it.copy(
+                            readAloudIgnoreAudioFocus = prefs.ignoreAudioFocus,
+                            readAloudPauseOnPhoneCall = prefs.pauseReadAloudWhilePhoneCalls,
+                            readAloudWakeLock = prefs.readAloudWakeLock,
+                            readAloudKeepOnExit = prefs.keepReadAloudOnExit,
+                            showReadAloudCapsule = prefs.showReadAloudCapsule,
+                            capsuleAutoCollapse = prefs.capsuleAutoCollapse,
+                            readAloudCapsuleOffsetX = prefs.capsuleOffsetX,
+                            readAloudCapsuleOffsetY = prefs.capsuleOffsetY,
+                            readAloudMediaButtonPerNext = prefs.mediaButtonPerNext,
+                            readAloudByPage = prefs.readAloudByPage,
+                            readAloudContentSplitMode = prefs.contentSplitMode,
+                            readAloudContentSplitSymbols = prefs.contentSplitSymbols.toImmutableSet(),
+                            readAloudSystemMediaCompat =
+                                prefs.systemMediaControlCompatibilityChange,
+                            readAloudAndroidMediaControl = prefs.androidMediaControlEnabled,
+                            readAloudStreamAudio = prefs.streamReadAloudAudio,
+                            readAloudTtsFollowSys = prefs.ttsFollowSys,
+                            readAloudTtsSpeechRate = prefs.ttsSpeechRate,
+                            readAloudTtsTimer = prefs.ttsTimer,
+                            readAloudFinishCurrentChapterAfterTimer =
+                                prefs.finishCurrentChapterAfterTimer,
+                            readAloudTimerMode = prefs.timerMode,
+                            readAloudTimerChapters = prefs.timerChapters,
+                            speechAnalysisMode = prefs.speechAnalysisMode,
+                            useMultiSpeaker = prefs.useMultiSpeaker,
+                            enableSpeechEmotion = prefs.enableSpeechEmotion,
+                            readChapterTitle = prefs.readChapterTitle,
+                            defaultReadAloudInterface = prefs.defaultInterface,
+                            preDownloadNum = prefs.audioPreDownloadNum,
+                            preSynthesisConcurrency = prefs.ttsConcurrency,
+                            audioCacheCleanTime = prefs.audioCacheCleanTime,
+                            readAloudParagraphInterval = prefs.ttsParagraphInterval,
+                        )
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("监听朗读设置失败", e)
             }
         }
     }

@@ -28,12 +28,17 @@ import io.legado.app.utils.nameUuidFromBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.uuid.Uuid
 
 class AiProfileRepository(
     private val aiProfileDao: AiProfileDao
 ) : AiProfileGateway {
+
+    /** 串行化 ANALYZE_SPEECH 预设迁移与旧键清理，防止并发首读用 OFF 覆盖已迁移的 HIGH/AUTO。 */
+    private val analyzeSpeechMigrationMutex = Mutex()
 
     override fun observeProviders(): Flow<List<AiProviderProfile>> = aiProfileDao.observeProviders()
 
@@ -57,36 +62,39 @@ class AiProfileRepository(
 
     override suspend fun getTaskPreset(taskType: String): AiTaskPresetConfig? = withContext(Dispatchers.IO) {
         if (taskType == AiTaskType.ANALYZE_SPEECH) {
-            val existing = aiProfileDao.getDefaultPreset(taskType)
-            if (existing != null) {
-                return@withContext existing.migrateAnalyzeSpeechReasoning()
-                    .followCurrentDefaultModel()
-                    .toConfig()
+            analyzeSpeechMigrationMutex.withLock {
+                // 进入锁后重读最新预设与旧键，串行化并发首读，绝不基于过期快照覆盖已有迁移结果。
+                val existing = aiProfileDao.getDefaultPreset(taskType)
+                if (existing != null) {
+                    return@withLock existing.migrateAnalyzeSpeechReasoning()
+                        .followCurrentDefaultModel()
+                        .toConfig()
+                }
+                val chat = aiProfileDao.getPreset(DEFAULT_CHAT_PRESET_ID)
+                    ?: aiProfileDao.getDefaultPreset(AiTaskType.CHAT)
+                    ?: return@withLock null
+                val legacy = readLegacySpeechAnalysisReasoningLevel()
+                val now = System.currentTimeMillis()
+                val preset = AiTaskPreset(
+                    id = DEFAULT_ANALYZE_SPEECH_PRESET_ID,
+                    taskType = AiTaskType.ANALYZE_SPEECH,
+                    name = "Default Read-aloud Analysis",
+                    modelProfileId = chat.modelProfileId,
+                    promptTemplate = "",
+                    paramsJson = GSON.toJson(
+                        AiGenerationParams(
+                            reasoningLevel = legacy ?: AiReasoningLevel.OFF,
+                            reasoningLevelExplicit = true,
+                        )
+                    ),
+                    isDefault = true,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                aiProfileDao.insertPreset(preset)
+                clearLegacySpeechAnalysisReasoningLevel()
+                preset.toConfig()
             }
-            val chat = aiProfileDao.getPreset(DEFAULT_CHAT_PRESET_ID)
-                ?: aiProfileDao.getDefaultPreset(AiTaskType.CHAT)
-                ?: return@withContext null
-            val legacy = readLegacySpeechAnalysisReasoningLevel()
-            val now = System.currentTimeMillis()
-            val preset = AiTaskPreset(
-                id = DEFAULT_ANALYZE_SPEECH_PRESET_ID,
-                taskType = AiTaskType.ANALYZE_SPEECH,
-                name = "Default Read-aloud Analysis",
-                modelProfileId = chat.modelProfileId,
-                promptTemplate = "",
-                paramsJson = GSON.toJson(
-                    AiGenerationParams(
-                        reasoningLevel = legacy ?: AiReasoningLevel.OFF,
-                        reasoningLevelExplicit = true,
-                    )
-                ),
-                isDefault = true,
-                createdAt = now,
-                updatedAt = now
-            )
-            aiProfileDao.insertPreset(preset)
-            clearLegacySpeechAnalysisReasoningLevel()
-            preset.toConfig()
         } else {
             aiProfileDao.getDefaultPreset(taskType)?.followCurrentDefaultModel()?.toConfig()
         }
@@ -94,7 +102,8 @@ class AiProfileRepository(
 
     /**
      * 旧版朗读设置的 `speechAnalysisReasoningLevel` 一次性并入 ANALYZE_SPEECH 任务预设：
-     * 预设仍是 AUTO/缺省时采用旧值（无旧值则 OFF）；已有显式档位时旧值直接丢弃。
+     * 预设仍是 AUTO/缺省时采用旧值（无旧值则 OFF）；旧设置显式 `auto` 保留为显式 AUTO，
+     * 已有显式档位时旧值直接丢弃。调用方必须持有 [analyzeSpeechMigrationMutex]。
      */
     private suspend fun AiTaskPreset.migrateAnalyzeSpeechReasoning(): AiTaskPreset {
         val params = parseParams(paramsJson)
@@ -263,86 +272,89 @@ class AiProfileRepository(
         maxOutputTokens: Int,
         reasoningLevel: AiReasoningLevel?
     ): AiTaskPresetConfig = withContext(Dispatchers.IO) {
-        runCatching {
-            val existingPreset = aiProfileDao.getDefaultPreset(taskType)
-            val presetId = existingPreset?.id ?: when (taskType) {
-                AiTaskType.SUMMARIZE_CHAPTER -> DEFAULT_SUMMARY_PRESET_ID
-                AiTaskType.CHAT -> DEFAULT_CHAT_PRESET_ID
-                AiTaskType.ANALYZE_SPEECH -> DEFAULT_ANALYZE_SPEECH_PRESET_ID
-                else -> newId("preset")
-            }
-            val modelsList = aiProfileDao.observeModels().firstOrNull()
-            val providers = aiProfileDao.observeProviders().firstOrNull().orEmpty().associateBy { it.id }
-            val textModels = modelsList.orEmpty().filter { model -> providers[model.providerId]?.let { AiImageModels.isTextModel(it.protocol, model.modelId, model.capabilities) } == true }
-            val modelProfileId = existingPreset?.modelProfileId
-                ?.takeIf { id -> textModels.any { it.id == id } }
-                ?: textModels.firstOrNull()?.id
-                ?: ""
-            val currentParams = parseParams(existingPreset?.paramsJson)
-            val legacyReasoning = if (taskType == AiTaskType.ANALYZE_SPEECH) {
-                readLegacySpeechAnalysisReasoningLevel()
-            } else {
-                null
-            }
-            var reasoningExplicit = currentParams.reasoningLevelExplicit
-            val effectiveReasoning = when {
-                reasoningLevel != null -> {
-                    reasoningExplicit = true
-                    reasoningLevel
+        val result = analyzeSpeechMigrationMutex.withLock {
+            runCatching {
+                val existingPreset = aiProfileDao.getDefaultPreset(taskType)
+                val presetId = existingPreset?.id ?: when (taskType) {
+                    AiTaskType.SUMMARIZE_CHAPTER -> DEFAULT_SUMMARY_PRESET_ID
+                    AiTaskType.CHAT -> DEFAULT_CHAT_PRESET_ID
+                    AiTaskType.ANALYZE_SPEECH -> DEFAULT_ANALYZE_SPEECH_PRESET_ID
+                    else -> newId("preset")
                 }
-                taskType == AiTaskType.ANALYZE_SPEECH -> {
-                    if (currentParams.reasoningLevel == AiReasoningLevel.AUTO &&
-                        !currentParams.reasoningLevelExplicit
-                    ) {
+                val modelsList = aiProfileDao.observeModels().firstOrNull()
+                val providers = aiProfileDao.observeProviders().firstOrNull().orEmpty().associateBy { it.id }
+                val textModels = modelsList.orEmpty().filter { model -> providers[model.providerId]?.let { AiImageModels.isTextModel(it.protocol, model.modelId, model.capabilities) } == true }
+                val modelProfileId = existingPreset?.modelProfileId
+                    ?.takeIf { id -> textModels.any { it.id == id } }
+                    ?: textModels.firstOrNull()?.id
+                    ?: ""
+                val currentParams = parseParams(existingPreset?.paramsJson)
+                val legacyReasoning = if (taskType == AiTaskType.ANALYZE_SPEECH) {
+                    readLegacySpeechAnalysisReasoningLevel()
+                } else {
+                    null
+                }
+                var reasoningExplicit = currentParams.reasoningLevelExplicit
+                val effectiveReasoning = when {
+                    reasoningLevel != null -> {
                         reasoningExplicit = true
-                        legacyReasoning ?: AiReasoningLevel.OFF
-                    } else {
-                        if (currentParams.reasoningLevel != AiReasoningLevel.AUTO) {
+                        reasoningLevel
+                    }
+                    taskType == AiTaskType.ANALYZE_SPEECH -> {
+                        if (currentParams.reasoningLevel == AiReasoningLevel.AUTO &&
+                            !currentParams.reasoningLevelExplicit
+                        ) {
                             reasoningExplicit = true
+                            legacyReasoning ?: AiReasoningLevel.OFF
+                        } else {
+                            if (currentParams.reasoningLevel != AiReasoningLevel.AUTO) {
+                                reasoningExplicit = true
+                            }
+                            currentParams.reasoningLevel
                         }
-                        currentParams.reasoningLevel
                     }
+                    else -> currentParams.reasoningLevel
                 }
-                else -> currentParams.reasoningLevel
+                val updatedParams = currentParams.copy(
+                    temperature = temperature,
+                    maxOutputTokens = maxOutputTokens,
+                    reasoningLevel = effectiveReasoning,
+                    reasoningLevelExplicit = reasoningExplicit,
+                )
+                val now = System.currentTimeMillis()
+                val preset = AiTaskPreset(
+                    id = presetId,
+                    taskType = taskType,
+                    name = existingPreset?.name ?: when (taskType) {
+                        AiTaskType.SUMMARIZE_CHAPTER -> "Default Chapter Summary"
+                        AiTaskType.CHAT -> "Default Chat"
+                        AiTaskType.ANALYZE_SPEECH -> "Default Read-aloud Analysis"
+                        else -> "Default Preset"
+                    },
+                    modelProfileId = modelProfileId,
+                    promptTemplate = promptTemplate.ifBlank {
+                        when (taskType) {
+                            AiTaskType.SUMMARIZE_CHAPTER -> AiPromptTemplate.DEFAULT_CHAPTER_SUMMARY
+                            AiTaskType.ANALYZE_SPEECH -> existingPreset?.promptTemplate.orEmpty()
+                            else -> "You are a helpful AI assistant."
+                        }
+                    },
+                    paramsJson = GSON.toJson(updatedParams),
+                    chunkPolicyJson = existingPreset?.chunkPolicyJson,
+                    enabled = existingPreset?.enabled ?: true,
+                    isDefault = existingPreset?.isDefault ?: true,
+                    sortNumber = existingPreset?.sortNumber ?: 0,
+                    createdAt = existingPreset?.createdAt ?: now,
+                    updatedAt = now
+                )
+                aiProfileDao.insertPreset(preset)
+                if (taskType == AiTaskType.ANALYZE_SPEECH) {
+                    clearLegacySpeechAnalysisReasoningLevel()
+                }
+                preset.toConfig() ?: error("Failed to save task preset")
             }
-            val updatedParams = currentParams.copy(
-                temperature = temperature,
-                maxOutputTokens = maxOutputTokens,
-                reasoningLevel = effectiveReasoning,
-                reasoningLevelExplicit = reasoningExplicit,
-            )
-            val now = System.currentTimeMillis()
-            val preset = AiTaskPreset(
-                id = presetId,
-                taskType = taskType,
-                name = existingPreset?.name ?: when (taskType) {
-                    AiTaskType.SUMMARIZE_CHAPTER -> "Default Chapter Summary"
-                    AiTaskType.CHAT -> "Default Chat"
-                    AiTaskType.ANALYZE_SPEECH -> "Default Read-aloud Analysis"
-                    else -> "Default Preset"
-                },
-                modelProfileId = modelProfileId,
-                promptTemplate = promptTemplate.ifBlank {
-                    when (taskType) {
-                        AiTaskType.SUMMARIZE_CHAPTER -> AiPromptTemplate.DEFAULT_CHAPTER_SUMMARY
-                        AiTaskType.ANALYZE_SPEECH -> existingPreset?.promptTemplate.orEmpty()
-                        else -> "You are a helpful AI assistant."
-                    }
-                },
-                paramsJson = GSON.toJson(updatedParams),
-                chunkPolicyJson = existingPreset?.chunkPolicyJson,
-                enabled = existingPreset?.enabled ?: true,
-                isDefault = existingPreset?.isDefault ?: true,
-                sortNumber = existingPreset?.sortNumber ?: 0,
-                createdAt = existingPreset?.createdAt ?: now,
-                updatedAt = now
-            )
-            aiProfileDao.insertPreset(preset)
-            if (taskType == AiTaskType.ANALYZE_SPEECH) {
-                clearLegacySpeechAnalysisReasoningLevel()
-            }
-            preset.toConfig() ?: error("Failed to save task preset")
-        }.getOrElse { error ->
+        }
+        result.getOrElse { error ->
             throw IllegalStateException("保存 AI 预设配置失败: ${error.localizedMessage ?: "未知错误"}", error)
         }
     }
@@ -447,57 +459,60 @@ class AiProfileRepository(
                 updatedAt = now
             )
         )
-        val legacyReasoning = readLegacySpeechAnalysisReasoningLevel()
-        val existingAnalyzePreset = aiProfileDao.getDefaultPreset(AiTaskType.ANALYZE_SPEECH)
-        if (existingAnalyzePreset != null) {
-            val analyzeParams = parseParams(existingAnalyzePreset.paramsJson)
-            val needsMigration = analyzeParams.reasoningLevel == AiReasoningLevel.AUTO &&
-                !analyzeParams.reasoningLevelExplicit
-            val effectiveReasoning = if (needsMigration) {
-                legacyReasoning ?: AiReasoningLevel.OFF
-            } else {
-                analyzeParams.reasoningLevel
-            }
-            val effectiveExplicit = analyzeParams.reasoningLevelExplicit ||
-                needsMigration ||
-                analyzeParams.reasoningLevel != AiReasoningLevel.AUTO
-            val updated = existingAnalyzePreset.copy(
-                modelProfileId = modelProfileId,
-                paramsJson = GSON.toJson(
-                    analyzeParams.copy(
-                        reasoningLevel = effectiveReasoning,
-                        reasoningLevelExplicit = effectiveExplicit,
-                    )
-                ),
-                updatedAt = now
-            )
-            if (existingAnalyzePreset.modelProfileId != modelProfileId ||
-                analyzeParams.reasoningLevel != effectiveReasoning ||
-                analyzeParams.reasoningLevelExplicit != effectiveExplicit
-            ) {
-                aiProfileDao.insertPreset(updated)
-                clearLegacySpeechAnalysisReasoningLevel()
-            }
-        } else {
-            aiProfileDao.insertPreset(
-                AiTaskPreset(
-                    id = DEFAULT_ANALYZE_SPEECH_PRESET_ID,
-                    taskType = AiTaskType.ANALYZE_SPEECH,
-                    name = "Default Read-aloud Analysis",
+        analyzeSpeechMigrationMutex.withLock {
+            // 锁内重读最新预设与旧键，避免并发首读时用 OFF 覆盖已迁移的 HIGH/AUTO。
+            val legacyReasoning = readLegacySpeechAnalysisReasoningLevel()
+            val existingAnalyzePreset = aiProfileDao.getDefaultPreset(AiTaskType.ANALYZE_SPEECH)
+            if (existingAnalyzePreset != null) {
+                val analyzeParams = parseParams(existingAnalyzePreset.paramsJson)
+                val needsMigration = analyzeParams.reasoningLevel == AiReasoningLevel.AUTO &&
+                    !analyzeParams.reasoningLevelExplicit
+                val effectiveReasoning = if (needsMigration) {
+                    legacyReasoning ?: AiReasoningLevel.OFF
+                } else {
+                    analyzeParams.reasoningLevel
+                }
+                val effectiveExplicit = analyzeParams.reasoningLevelExplicit ||
+                    needsMigration ||
+                    analyzeParams.reasoningLevel != AiReasoningLevel.AUTO
+                val updated = existingAnalyzePreset.copy(
                     modelProfileId = modelProfileId,
-                    promptTemplate = "",
                     paramsJson = GSON.toJson(
-                        AiGenerationParams(
-                            reasoningLevel = legacyReasoning ?: AiReasoningLevel.OFF,
-                            reasoningLevelExplicit = true,
+                        analyzeParams.copy(
+                            reasoningLevel = effectiveReasoning,
+                            reasoningLevelExplicit = effectiveExplicit,
                         )
                     ),
-                    isDefault = true,
-                    createdAt = now,
                     updatedAt = now
                 )
-            )
-            clearLegacySpeechAnalysisReasoningLevel()
+                if (existingAnalyzePreset.modelProfileId != modelProfileId ||
+                    analyzeParams.reasoningLevel != effectiveReasoning ||
+                    analyzeParams.reasoningLevelExplicit != effectiveExplicit
+                ) {
+                    aiProfileDao.insertPreset(updated)
+                    clearLegacySpeechAnalysisReasoningLevel()
+                }
+            } else {
+                aiProfileDao.insertPreset(
+                    AiTaskPreset(
+                        id = DEFAULT_ANALYZE_SPEECH_PRESET_ID,
+                        taskType = AiTaskType.ANALYZE_SPEECH,
+                        name = "Default Read-aloud Analysis",
+                        modelProfileId = modelProfileId,
+                        promptTemplate = "",
+                        paramsJson = GSON.toJson(
+                            AiGenerationParams(
+                                reasoningLevel = legacyReasoning ?: AiReasoningLevel.OFF,
+                                reasoningLevelExplicit = true,
+                            )
+                        ),
+                        isDefault = true,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
+                clearLegacySpeechAnalysisReasoningLevel()
+            }
         }
         // 「我选的 AI」是一个全局选择：其余任务类型的预设行没有任何各自的模型选择界面，
         // 只写这三行的话，分配角色 / 场景分配 / 人物识别 / 语音精炼 / 选中清洗 /
@@ -640,6 +655,6 @@ class AiProfileRepository(
 internal fun parseLegacySpeechAnalysisReasoningLevel(raw: String?): AiReasoningLevel? {
     val value = raw?.trim()?.lowercase().orEmpty()
     if (value.isEmpty()) return null
+    // 旧设置里显式保存的 auto 必须原样保留为显式 AUTO，不能误当成未设置而转 OFF。
     return AiReasoningLevel.fromStorage(value, AiReasoningLevel.OFF)
-        .takeUnless { it == AiReasoningLevel.AUTO }
 }

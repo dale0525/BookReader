@@ -52,22 +52,24 @@ class PrepareChapterSpeechPlanUseCase(
         val requestedMode = analysisMode
         val ruleVersion = ruleResolverVersion(policy)
         var resolverError: Throwable? = null
-        val resolverVersion = if (requestedMode == SpeechAnalysisMode.Rule) {
-            ruleVersion
+        val analysisSnapshot: SpeechAnalysisSnapshot? = if (requestedMode == SpeechAnalysisMode.Rule) {
+            null
         } else {
-            runCatching {
-                refineSpeechWithAi.resolverVersion(
+            try {
+                refineSpeechWithAi.prepareSnapshot(
                     bookUrl = bookUrl,
                     mode = requestedMode,
                     policy = policy,
                     reasoningLevel = analysisReasoningLevel,
                 )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                resolverError = error
+                null
             }
-                .getOrElse { error ->
-                    resolverError = error
-                    ruleVersion
-                }
         }
+        val resolverVersion = analysisSnapshot?.resolverVersion ?: ruleVersion
         val effectiveMode = if (isRuleResolverVersion(resolverVersion, policy)) {
             SpeechAnalysisMode.Rule
         } else {
@@ -87,6 +89,7 @@ class PrepareChapterSpeechPlanUseCase(
         val locallyResolved = resolveLocalSpeakers(
             analysisResult = analysis,
             paragraphs = paragraphs,
+            prefetchedProfiles = analysisSnapshot?.profiles,
         )
         val resolved = if (effectiveMode == SpeechAnalysisMode.Rule) {
             locallyResolved
@@ -102,6 +105,7 @@ class PrepareChapterSpeechPlanUseCase(
                     queuedSegmentIds = queuedSegmentIds,
                     queuedSegmentIdsProvider = queuedSegmentIdsProvider,
                     forceRefresh = forceRefresh,
+                    snapshot = analysisSnapshot,
                 )
                 // AI 精修成功：清除上一次的 AI 降级错误状态
                 onDegrade(
@@ -153,7 +157,7 @@ class PrepareChapterSpeechPlanUseCase(
         enableSpeechEmotion: Boolean = true,
     ) {
         if (paragraphs.isEmpty() || analysisMode == SpeechAnalysisMode.Rule) return
-        val resolverVersion = refineSpeechWithAi.resolverVersion(
+        val analysisSnapshot = refineSpeechWithAi.prepareSnapshot(
             bookUrl = bookUrl,
             mode = analysisMode,
             policy = policy,
@@ -163,12 +167,13 @@ class PrepareChapterSpeechPlanUseCase(
             bookUrl = bookUrl,
             chapterIndex = chapterIndex,
             paragraphs = paragraphs,
-            resolverVersion = resolverVersion,
+            resolverVersion = analysisSnapshot.resolverVersion,
             policy = policy,
         )
         val locallyResolved = resolveLocalSpeakers(
             analysisResult = analysis,
             paragraphs = paragraphs,
+            prefetchedProfiles = analysisSnapshot.profiles,
         )
         refineSpeechWithAi(
             analysisResult = locallyResolved,
@@ -177,6 +182,7 @@ class PrepareChapterSpeechPlanUseCase(
             reasoningLevel = analysisReasoningLevel,
             policy = policy,
             enableSpeechEmotion = enableSpeechEmotion,
+            snapshot = analysisSnapshot,
         )
     }
 

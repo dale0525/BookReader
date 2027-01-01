@@ -54,6 +54,8 @@ import io.legado.app.service.isRefinedPlaybackCommitFresh
 import io.legado.app.service.mergeRefinedPlaybackTail
 import io.legado.app.support.InMemoryAppDatabaseFixture
 import io.legado.app.utils.GSON
+import io.legado.app.utils.MD5Utils
+import com.google.gson.JsonObject
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -982,6 +984,91 @@ class RefineSpeechWithAiParamsTest {
             assertEquals(AiReasoningLevel.HIGH, captured!!.params.reasoningLevel)
         }
 
+    @Test
+    fun `single snapshot keeps cache lookup request and persisted version consistent when config changes mid prepare`() =
+        runBlocking {
+            val initialProfiles = listOf(
+                BookCharacterProfile(
+                    id = "c1",
+                    bookUrl = "book",
+                    name = "旧名",
+                    status = BookCharacterProfile.STATUS_ACTIVE,
+                    updatedAt = 100L,
+                ),
+            )
+            val changedProfiles = listOf(
+                BookCharacterProfile(
+                    id = "c1",
+                    bookUrl = "book",
+                    name = "新名",
+                    status = BookCharacterProfile.STATUS_ACTIVE,
+                    updatedAt = 200L,
+                ),
+            )
+            val profileGateway = FakeAiProfileGateway(preset(AiReasoningLevel.OFF))
+            val knowledge = FakeBookKnowledgeGateway(initialProfiles)
+            var mutated = false
+            var profileCalls = 0
+            knowledge.onGetProfiles = {
+                profileCalls += 1
+                if (!mutated) {
+                    mutated = true
+                    knowledge.profiles = changedProfiles
+                    profileGateway.preset = preset(AiReasoningLevel.HIGH).let {
+                        it.copy(model = it.model.copy(id = "model-2"))
+                    }
+                }
+            }
+            var captured: AiGenerateRequest? = null
+            val speechGateway = FakeChapterSpeechGateway()
+            val textGateway = FakeAiTextGateway { request ->
+                captured = request
+                val payload = GSON.fromJson(
+                    request.messages.last().content,
+                    JsonObject::class.java,
+                )
+                val segmentId = payload.getAsJsonArray("segments")
+                    .first().asJsonObject.get("segmentId").asString
+                """{"segments":[{"segmentId":"$segmentId","roleType":"narrator","characterId":null,"emotion":"neutral","confidence":0.9}]}"""
+            }
+            val useCase = PrepareChapterSpeechPlanUseCase(
+                analyzeChapterSpeech = AnalyzeChapterSpeechUseCase(speechGateway),
+                resolveLocalSpeakers = ResolveLocalSpeakersUseCase(knowledge, speechGateway),
+                refineSpeechWithAi = RefineSpeechWithAiUseCase(
+                    profileGateway, textGateway, knowledge, speechGateway,
+                ),
+                buildSpeechPlan = BuildSpeechPlanUseCase(EmptyVoiceGateway()),
+            )
+            val paragraphs = listOf(CanonicalSpeechParagraph(0, "“你好。”", 0))
+
+            useCase(
+                bookUrl = "book",
+                chapterIndex = 0,
+                paragraphs = paragraphs,
+                analysisMode = SpeechAnalysisMode.RuleWithAi,
+                analysisReasoningLevel = AiReasoningLevel.AUTO,
+                useMultiSpeaker = true,
+                policy = ContentSplitPolicy.SentenceLevel,
+                enableSpeechEmotion = true,
+            )
+
+            val request = captured!!
+            assertEquals("model-1", request.model.id)
+            assertEquals(AiReasoningLevel.OFF, request.params.reasoningLevel)
+            val userPayload = request.messages.last().content
+            assertTrue(userPayload.contains("旧名"))
+            assertFalse(userPayload.contains("新名"))
+            val saved = speechGateway.savedAnalysis!!
+            val lookupVersion = speechGateway.requestedResolverVersions.first()
+            assertEquals(lookupVersion, saved.resolverVersion)
+            assertTrue(lookupVersion.contains(":off:"))
+            assertTrue(lookupVersion.contains("model-1"))
+            assertFalse(lookupVersion.contains("model-2"))
+            assertTrue(lookupVersion.contains(MD5Utils.md5Encode("c1:100")))
+            assertFalse(lookupVersion.contains(MD5Utils.md5Encode("c1:200")))
+            assertEquals(1, profileCalls)
+        }
+
     private suspend fun refine(
         gateway: FakeChapterSpeechGateway,
         response: String,
@@ -1120,7 +1207,7 @@ private class FakeAiTextGateway(
 }
 
 private class FakeAiProfileGateway(
-    private val preset: AiTaskPresetConfig?,
+    var preset: AiTaskPresetConfig?,
 ) : AiProfileGateway {
     override fun observeProviders(): Flow<List<AiProviderProfile>> = flowOf(emptyList())
     override fun observeModels(): Flow<List<AiModelProfile>> = flowOf(emptyList())
@@ -1154,13 +1241,19 @@ private class FakeAiProfileGateway(
 }
 
 private class FakeBookKnowledgeGateway(
-    private val profiles: List<BookCharacterProfile>,
+    var profiles: List<BookCharacterProfile>,
 ) : BookKnowledgeGateway {
+    var onGetProfiles: (() -> Unit)? = null
+
     override suspend fun searchCharacterProfiles(
         bookUrl: String, query: String, limit: Int,
     ): List<BookCharacterProfile> = profiles
 
-    override suspend fun getCharacterProfiles(bookUrl: String, limit: Int) = profiles
+    override suspend fun getCharacterProfiles(bookUrl: String, limit: Int): List<BookCharacterProfile> {
+        val current = profiles
+        onGetProfiles?.invoke()
+        return current
+    }
     override suspend fun getCharacterProfile(bookUrl: String, idOrName: String) =
         profiles.firstOrNull { it.id == idOrName || it.name == idOrName }
 
@@ -1201,10 +1294,14 @@ private class FakeChapterSpeechGateway : ChapterSpeechGateway {
     var latest: List<ChapterSpeechSegment> = emptyList()
     var savedSegments: List<ChapterSpeechSegment>? = null
     var savedAnalysis: ChapterSpeechAnalysis? = null
+    val requestedResolverVersions = mutableListOf<String>()
 
     override suspend fun getAnalysis(
         bookUrl: String, chapterIndex: Int, contentHash: String, resolverVersion: String,
-    ): ChapterSpeechAnalysis? = null
+    ): ChapterSpeechAnalysis? {
+        requestedResolverVersions += resolverVersion
+        return null
+    }
 
     override suspend fun upsertAnalysis(analysis: ChapterSpeechAnalysis) = Unit
     override suspend fun saveAnalysis(

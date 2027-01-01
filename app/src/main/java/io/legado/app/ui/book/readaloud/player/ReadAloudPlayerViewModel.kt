@@ -17,6 +17,7 @@ import io.legado.app.ui.widget.components.player.PlayerChapterUi
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -33,7 +34,13 @@ class ReadAloudPlayerViewModel(
 
     init {
         viewModelScope.launch {
-            runCatching { readAloudSettingsGateway.ensureAudioPreDownloadNumMigrated() }
+            try {
+                readAloudSettingsGateway.ensureAudioPreDownloadNumMigrated()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 迁移失败不阻塞播放器启动；读路径仍返回旧值回退，下次启动重试。
+            }
         }
     }
 

@@ -53,10 +53,10 @@ class AnalyzeChapterSpeechUseCase(
                     status = statusOf(projected),
                     updatedAt = now,
                 )
-                chapterSpeechGateway.saveAnalysis(updated, projected)
+                val savedSegments = chapterSpeechGateway.saveAnalysisWithLockMerge(updated, projected)
                 return ChapterSpeechAnalysisResult(
                     analysis = updated,
-                    segments = projected,
+                    segments = savedSegments,
                     fromCache = true,
                 )
             }
@@ -122,8 +122,8 @@ class AnalyzeChapterSpeechUseCase(
             createdAt = cached?.createdAt ?: now,
             updatedAt = now,
         )
-        chapterSpeechGateway.saveAnalysis(analysis, segments)
-        return ChapterSpeechAnalysisResult(analysis, segments, fromCache = false)
+        val savedSegments = chapterSpeechGateway.saveAnalysisWithLockMerge(analysis, segments)
+        return ChapterSpeechAnalysisResult(analysis, savedSegments, fromCache = false)
     }
 
     private fun statusOf(segments: List<ChapterSpeechSegment>): SpeechAnalysisStatus =

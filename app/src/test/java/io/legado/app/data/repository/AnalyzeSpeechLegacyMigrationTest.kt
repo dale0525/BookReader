@@ -14,6 +14,9 @@ import io.legado.app.domain.model.AiTaskType
 import io.legado.app.help.config.AppConfigStore
 import io.legado.app.utils.GSON
 import io.legado.app.domain.model.AiGenerationParams
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -26,6 +29,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import splitties.init.injectAsAppCtx
 import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
@@ -35,6 +41,11 @@ class AnalyzeSpeechLegacyMigrationTest {
     private val models = mutableMapOf<String, AiModelProfile>()
     private val presets = mutableMapOf<String, AiTaskPreset>()
     private var failInsertPreset = false
+    private var holdConcurrentAnalyzeReads = false
+    private var firstAnalyzeReadEntered = CountDownLatch(1)
+    private var secondAnalyzeReadEntered = CountDownLatch(1)
+    private var firstAnalyzeInsertDone = CountDownLatch(1)
+    private val analyzeReadCounter = AtomicInteger(0)
 
     private val dao = Proxy.newProxyInstance(
         AiProfileDao::class.java.classLoader,
@@ -48,10 +59,26 @@ class AnalyzeSpeechLegacyMigrationTest {
             "getModel" -> models[args[0] as String]
             "getModelsByProvider" -> models.values.filter { it.providerId == args[0] }
             "getPreset" -> presets[args[0] as String]
-            "getDefaultPreset" -> presets.values
-                .filter { it.taskType == args[0] && it.enabled }
-                .sortedWith(compareByDescending<AiTaskPreset> { it.isDefault }.thenBy { it.sortNumber })
-                .firstOrNull()
+            "getDefaultPreset" -> {
+                val taskType = args[0] as String
+                val found = presets.values
+                    .filter { it.taskType == taskType && it.enabled }
+                    .sortedWith(compareByDescending<AiTaskPreset> { it.isDefault }.thenBy { it.sortNumber })
+                    .firstOrNull()
+                if (holdConcurrentAnalyzeReads && taskType == AiTaskType.ANALYZE_SPEECH) {
+                    when (analyzeReadCounter.incrementAndGet()) {
+                        1 -> {
+                            firstAnalyzeReadEntered.countDown()
+                            secondAnalyzeReadEntered.await(300, TimeUnit.MILLISECONDS)
+                        }
+                        2 -> {
+                            secondAnalyzeReadEntered.countDown()
+                            firstAnalyzeInsertDone.await(2, TimeUnit.SECONDS)
+                        }
+                    }
+                }
+                found
+            }
             "insertProvider" -> {
                 val value = args[0] as AiProviderProfile
                 providers[value.id] = value
@@ -66,6 +93,9 @@ class AnalyzeSpeechLegacyMigrationTest {
                 if (failInsertPreset) error("serialized DB write failed")
                 val value = args[0] as AiTaskPreset
                 presets[value.id] = value
+                if (holdConcurrentAnalyzeReads && value.taskType == AiTaskType.ANALYZE_SPEECH) {
+                    firstAnalyzeInsertDone.countDown()
+                }
                 Unit
             }
             "updateProvider" -> {
@@ -159,5 +189,119 @@ class AnalyzeSpeechLegacyMigrationTest {
             AiGenerationParams::class.java,
         )
         assertEquals(AiReasoningLevel.AUTO, raw.reasoningLevel)
+    }
+
+    @Test
+    fun `legacy explicit auto stays explicit auto and inherits model default`() = runBlocking {
+        AppConfigStore.putAllAndAwait(mapOf(PreferKey.speechAnalysisReasoningLevel to "auto"))
+        val provider = repository.saveProvider(
+            AiProviderDraft(
+                providerName = "Test",
+                protocol = AiProtocol.OPENAI_CHAT_COMPLETIONS,
+                baseUrl = "https://example.invalid/v1",
+                apiKey = "key",
+            ),
+        )
+        val model = repository.saveModel(
+            AiModelDraft(
+                providerId = provider.id,
+                modelName = "Thinking",
+                modelId = "thinking-model",
+                reasoningLevel = AiReasoningLevel.HIGH,
+            ),
+        )
+        val now = System.currentTimeMillis()
+        presets["default_analyze_speech"] = AiTaskPreset(
+            id = "default_analyze_speech",
+            taskType = AiTaskType.ANALYZE_SPEECH,
+            name = "Default Read-aloud Analysis",
+            modelProfileId = model.id,
+            promptTemplate = "",
+            paramsJson = GSON.toJson(
+                AiGenerationParams(
+                    reasoningLevel = AiReasoningLevel.AUTO,
+                    reasoningLevelExplicit = false,
+                )
+            ),
+            isDefault = true,
+            createdAt = now,
+            updatedAt = now,
+        )
+
+        val config = repository.getTaskPreset(AiTaskType.ANALYZE_SPEECH)
+
+        assertTrue(config != null)
+        assertEquals(AiReasoningLevel.AUTO, config!!.presetReasoningLevel)
+        assertEquals(AiReasoningLevel.HIGH, config.params.reasoningLevel)
+        val raw = GSON.fromJson(
+            presets.getValue("default_analyze_speech").paramsJson,
+            AiGenerationParams::class.java,
+        )
+        assertEquals(AiReasoningLevel.AUTO, raw.reasoningLevel)
+        assertTrue(raw.reasoningLevelExplicit)
+        assertEquals(null, AppConfigStore.getString(PreferKey.speechAnalysisReasoningLevel))
+    }
+
+    @Test
+    fun `concurrent first reads serialize migration without overwriting high with off`() = runBlocking {
+        AppConfigStore.putAllAndAwait(mapOf(PreferKey.speechAnalysisReasoningLevel to "high"))
+        val provider = repository.saveProvider(
+            AiProviderDraft(
+                providerName = "Test",
+                protocol = AiProtocol.OPENAI_CHAT_COMPLETIONS,
+                baseUrl = "https://example.invalid/v1",
+                apiKey = "key",
+            ),
+        )
+        val model = repository.saveModel(
+            AiModelDraft(
+                providerId = provider.id,
+                modelName = "Thinking",
+                modelId = "thinking-model",
+                reasoningLevel = AiReasoningLevel.HIGH,
+            ),
+        )
+        val now = System.currentTimeMillis()
+        presets["default_analyze_speech"] = AiTaskPreset(
+            id = "default_analyze_speech",
+            taskType = AiTaskType.ANALYZE_SPEECH,
+            name = "Default Read-aloud Analysis",
+            modelProfileId = model.id,
+            promptTemplate = "",
+            paramsJson = GSON.toJson(
+                AiGenerationParams(
+                    reasoningLevel = AiReasoningLevel.AUTO,
+                    reasoningLevelExplicit = false,
+                )
+            ),
+            isDefault = true,
+            createdAt = now,
+            updatedAt = now,
+        )
+        holdConcurrentAnalyzeReads = true
+        firstAnalyzeReadEntered = CountDownLatch(1)
+        secondAnalyzeReadEntered = CountDownLatch(1)
+        firstAnalyzeInsertDone = CountDownLatch(1)
+        analyzeReadCounter.set(0)
+
+        val results = runBlocking {
+            val first = async(Dispatchers.Default) {
+                repository.getTaskPreset(AiTaskType.ANALYZE_SPEECH)
+            }
+            val second = async(Dispatchers.Default) {
+                repository.getTaskPreset(AiTaskType.ANALYZE_SPEECH)
+            }
+            awaitAll(first, second)
+        }
+
+        assertTrue(results.all { it != null })
+        assertTrue(results.all { it!!.params.reasoningLevel == AiReasoningLevel.HIGH })
+        val raw = GSON.fromJson(
+            presets.getValue("default_analyze_speech").paramsJson,
+            AiGenerationParams::class.java,
+        )
+        assertEquals(AiReasoningLevel.HIGH, raw.reasoningLevel)
+        assertTrue(raw.reasoningLevelExplicit)
+        assertEquals(null, AppConfigStore.getString(PreferKey.speechAnalysisReasoningLevel))
     }
 }

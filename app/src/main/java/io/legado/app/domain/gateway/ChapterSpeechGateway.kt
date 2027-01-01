@@ -13,7 +13,6 @@ interface ChapterSpeechGateway {
 
     /**
      * 同章节同正文内容哈希的所有分析行（含历史 policy / AI resolverVersion）。
-     * 返回 null 表示实现方不支持批量查询，调用方按兼容 policy 版本逐个探测。
      */
     suspend fun getAnalysesForChapter(
         bookUrl: String,
@@ -21,11 +20,33 @@ interface ChapterSpeechGateway {
         contentHash: String,
     ): List<ChapterSpeechAnalysis>? = null
 
+    /**
+     * 按章一次性查出所有 userLocked 段（不限 contentHash / resolverVersion）。
+     * 生产仓储走单条 DAO 查询；简化测试网关未实现时返回 null。
+     */
+    suspend fun getUserLockedSegmentsForChapter(
+        bookUrl: String,
+        chapterIndex: Int,
+    ): List<ChapterSpeechSegment>? = null
+
     suspend fun upsertAnalysis(analysis: ChapterSpeechAnalysis)
     suspend fun saveAnalysis(
         analysis: ChapterSpeechAnalysis,
         segments: List<ChapterSpeechSegment>,
     )
+
+    /**
+     * 保存分析并在同一事务内按正文范围 + updatedAt/createdAt 重算所有 userLocked 锁，
+     * 返回实际写入数据库的最终片段列表，保证调用方内存与 DB 完全一致且无重叠。
+     * 默认实现直接保存，供简化测试网关复用。
+     */
+    suspend fun saveAnalysisWithLockMerge(
+        analysis: ChapterSpeechAnalysis,
+        segments: List<ChapterSpeechSegment>,
+    ): List<ChapterSpeechSegment> {
+        saveAnalysis(analysis, segments)
+        return segments
+    }
 
     /**
      * 原子合并保存（跨 resolverVersion）：

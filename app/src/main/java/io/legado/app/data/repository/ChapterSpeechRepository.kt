@@ -11,6 +11,8 @@ import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.SpeechAnalysisStatus
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
+import io.legado.app.domain.usecase.paragraphsFromSegments
+import io.legado.app.domain.usecase.projectUserLocksOnto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -35,6 +37,13 @@ class ChapterSpeechRepository(
         dao.getAnalyses(bookUrl, chapterIndex, contentHash).map { it.toDomain() }
     }
 
+    override suspend fun getUserLockedSegmentsForChapter(
+        bookUrl: String,
+        chapterIndex: Int,
+    ): List<ChapterSpeechSegment> = withContext(Dispatchers.IO) {
+        dao.getUserLockedSegments(bookUrl, chapterIndex).map(ChapterSpeechSegmentEntity::toDomain)
+    }
+
     override suspend fun upsertAnalysis(analysis: ChapterSpeechAnalysis) =
         withContext(Dispatchers.IO) {
             dao.upsertAnalysis(analysis.toEntity())
@@ -44,29 +53,63 @@ class ChapterSpeechRepository(
         analysis: ChapterSpeechAnalysis,
         segments: List<ChapterSpeechSegment>,
     ) = withContext(Dispatchers.IO) {
+        saveAnalysisWithLockMergeInternal(analysis, segments)
+        Unit
+    }
+
+    override suspend fun saveAnalysisWithLockMerge(
+        analysis: ChapterSpeechAnalysis,
+        segments: List<ChapterSpeechSegment>,
+    ): List<ChapterSpeechSegment> = withContext(Dispatchers.IO) {
+        saveAnalysisWithLockMergeInternal(analysis, segments)
+    }
+
+    /**
+     * 在同一 Room 事务内按绝对正文范围 + updatedAt/createdAt 重算整章 userLocked 锁：
+     * - 事务内重查该章所有分析行的 userLocked 段（不限 contentHash），与待写入锁一起投影；
+     * - 冲突时新者胜出，旧锁被裁切/覆盖，最终无重叠；
+     * - 返回实际写入数据库的最终列表，调用方不得再使用事务前的旧列表。
+     */
+    private suspend fun saveAnalysisWithLockMergeInternal(
+        analysis: ChapterSpeechAnalysis,
+        segments: List<ChapterSpeechSegment>,
+    ): List<ChapterSpeechSegment> {
         require(segments.all { it.analysisId == analysis.id }) {
             "All speech segments must belong to analysis ${analysis.id}"
         }
-        // 在不改 ChapterSpeechDao 接口的前提下，用同一 Room 事务先重读最新片段再合并写回：
-        // 请求期间用户新加的 userLocked=true 片段绝不会被整表替换丢掉或覆盖。
-        appDb.withTransaction {
-            val current = dao.getSegments(analysis.id)
+        return appDb.withTransaction {
+            val chapterLocks = dao.getUserLockedSegments(analysis.bookUrl, analysis.chapterIndex)
                 .map(ChapterSpeechSegmentEntity::toDomain)
-            val incomingById = segments.associateBy { it.id }
-            val merged = ArrayList<ChapterSpeechSegment>()
-            for (segment in segments) {
-                val existing = current.firstOrNull { it.id == segment.id }
-                merged += if (existing?.userLocked == true) existing else segment
-            }
-            val mergedIds = merged.mapTo(HashSet()) { it.id }
-            for (existing in current) {
-                if (existing.id in mergedIds) continue
-                // 最新事务里被锁定的片段必须保留，不能被替换删除
-                if (existing.userLocked) merged += existing
+            val merged = mergeChapterLocks(analysis, segments, chapterLocks)
+            require(merged.all { it.analysisId == analysis.id }) {
+                "Merged speech segments must belong to analysis ${analysis.id}"
             }
             dao.upsertAnalysis(analysis.toEntity())
             dao.replaceSegments(analysis.id, merged.map(ChapterSpeechSegment::toEntity))
+            merged
         }
+    }
+
+    /**
+     * 在当前待写入片段上重算整章锁：既有 DB 锁（含跨 contentHash）与待写入锁一起按绝对区间
+     * 投影，冲突时 updatedAt/createdAt 新者胜出。段落不连续时无法可靠校验原文，保守跳过。
+     */
+    private fun mergeChapterLocks(
+        analysis: ChapterSpeechAnalysis,
+        baseSegments: List<ChapterSpeechSegment>,
+        chapterLocks: List<ChapterSpeechSegment>,
+    ): List<ChapterSpeechSegment> {
+        val candidateLocks = chapterLocks + baseSegments.filter { it.userLocked }
+        if (candidateLocks.isEmpty()) return baseSegments
+        val paragraphs = paragraphsFromSegments(baseSegments)
+        val expectedParagraphs = baseSegments.map { it.paragraphIndex }.distinct().size
+        if (paragraphs.isEmpty() || paragraphs.size < expectedParagraphs) return baseSegments
+        return projectUserLocksOnto(
+            baseSegments = baseSegments,
+            locks = candidateLocks,
+            analysisId = analysis.id,
+            paragraphs = paragraphs,
+        )
     }
 
     override suspend fun saveAnalysisMerged(
@@ -95,7 +138,10 @@ class ChapterSpeechRepository(
                         dao.getSegments(other.id).map(ChapterSpeechSegmentEntity::toDomain)
                     }.orEmpty()
                 }
-            val merged = merge(latest, related, segments)
+            val customMerged = merge(latest, related, segments)
+            val chapterLocks = dao.getUserLockedSegments(analysis.bookUrl, analysis.chapterIndex)
+                .map(ChapterSpeechSegmentEntity::toDomain)
+            val merged = mergeChapterLocks(analysis, customMerged, chapterLocks)
             require(merged.all { it.analysisId == analysis.id }) {
                 "Merged speech segments must belong to analysis ${analysis.id}"
             }

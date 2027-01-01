@@ -26,11 +26,15 @@ class ResolveLocalSpeakersUseCase(
         analysisResult: ChapterSpeechAnalysisResult,
         paragraphs: List<CanonicalSpeechParagraph>,
         now: Long = System.currentTimeMillis(),
+        /** 单快照入口已读取的角色列表；非空时不再二次查询，保证解析/写库与 AI 请求一致。 */
+        prefetchedProfiles: List<BookCharacterProfile>? = null,
     ): ChapterSpeechAnalysisResult {
-        val profiles = withContext(Dispatchers.IO) {
-            bookKnowledgeGateway.getCharacterProfiles(analysisResult.analysis.bookUrl, 200)
-                .filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
-        }
+        val profiles = prefetchedProfiles
+            ?.filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
+            ?: withContext(Dispatchers.IO) {
+                bookKnowledgeGateway.getCharacterProfiles(analysisResult.analysis.bookUrl, 200)
+                    .filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
+            }
         val characters = profiles.map { profile ->
             SpeakerCharacter(
                 id = profile.id,

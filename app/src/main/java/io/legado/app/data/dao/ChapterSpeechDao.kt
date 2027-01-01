@@ -34,6 +34,20 @@ interface ChapterSpeechDao {
         contentHash: String,
     ): List<ChapterSpeechAnalysisEntity>
 
+    /**
+     * 按章一次性查出所有 userLocked 段（不限 contentHash / resolverVersion）。
+     * 旧划分方式与当前划分方式 contentHash 不同，锁投影必须以绝对正文区间为准跨哈希查找。
+     */
+    @Query(
+        "select * from chapter_speech_segments where bookUrl = :bookUrl " +
+            "and chapterIndex = :chapterIndex and userLocked = 1 " +
+            "order by chapterPosition asc, updatedAt desc, createdAt desc"
+    )
+    suspend fun getUserLockedSegments(
+        bookUrl: String,
+        chapterIndex: Int,
+    ): List<ChapterSpeechSegmentEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAnalysis(analysis: ChapterSpeechAnalysisEntity)
 
