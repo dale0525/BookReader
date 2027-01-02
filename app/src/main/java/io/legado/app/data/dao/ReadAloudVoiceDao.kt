@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import io.legado.app.data.entities.BookVoiceBindingEntity
+import io.legado.app.data.entities.GlobalVoiceBindingEntity
 import io.legado.app.data.entities.ReadAloudVoiceEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -86,7 +87,20 @@ interface ReadAloudVoiceDao {
         "delete from book_voice_bindings where voiceId in (" +
             "select id from read_aloud_voices where engineType = 'cloud_tts' and engineId = :engineId)"
     )
-    suspend fun deleteBindingsByEngine(engineId: String)
+    suspend fun deleteBookBindingsByEngine(engineId: String)
+
+    /** 删除引用某云引擎音色的全局默认绑定，和单书绑定/音色一起原子清理。 */
+    @Query(
+        "delete from global_voice_bindings where voiceId in (" +
+            "select id from read_aloud_voices where engineType = 'cloud_tts' and engineId = :engineId)"
+    )
+    suspend fun deleteGlobalBindingsByEngine(engineId: String)
+
+    @Transaction
+    suspend fun deleteBindingsByEngine(engineId: String) {
+        deleteBookBindingsByEngine(engineId)
+        deleteGlobalBindingsByEngine(engineId)
+    }
 
     /** 删除某云引擎名下的全部音色（仅显式删引擎调用）。 */
     @Query("delete from read_aloud_voices where engineType = 'cloud_tts' and engineId = :engineId")
@@ -119,4 +133,31 @@ interface ReadAloudVoiceDao {
 
     @Delete
     suspend fun deleteBinding(binding: BookVoiceBindingEntity)
+
+    @Query(
+        "select * from global_voice_bindings " +
+            "order by subjectType, subjectId"
+    )
+    fun observeGlobalBindings(): Flow<List<GlobalVoiceBindingEntity>>
+
+    @Query(
+        "select * from global_voice_bindings " +
+            "order by subjectType, subjectId"
+    )
+    suspend fun getGlobalBindings(): List<GlobalVoiceBindingEntity>
+
+    @Query(
+        "select * from global_voice_bindings where subjectType = :subjectType " +
+            "and subjectId = :subjectId limit 1"
+    )
+    suspend fun getGlobalBinding(subjectType: String, subjectId: String): GlobalVoiceBindingEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGlobalBinding(binding: GlobalVoiceBindingEntity)
+
+    @Delete
+    suspend fun deleteGlobalBinding(binding: GlobalVoiceBindingEntity)
+
+    @Query("delete from global_voice_bindings")
+    suspend fun clearGlobalBindings()
 }

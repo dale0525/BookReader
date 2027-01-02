@@ -4,6 +4,7 @@ import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
+import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechEmotion
@@ -47,7 +48,9 @@ class BuildSpeechPlanUseCase(
     ): SpeechVoiceSelection {
         val voices = voiceGateway.getEnabledVoices()
         val voicesById = voices.associateBy(ReadAloudVoice::id)
+        val globalBindings = globalBindingMap()
         val defaultVoice = preferredDefaultVoiceId?.let(voicesById::get)
+            ?: globalBindings.narratorVoice(voicesById)
         // 关闭多角色时严禁执行旁白自动选音写库
         if (!useMultiSpeaker) return narrationVoice(null, defaultVoice, false)
         runCatching { backfillLegacyBindings(bookUrl) }
@@ -93,7 +96,9 @@ class BuildSpeechPlanUseCase(
     ): List<SpeechPlanItem> {
         val voices = voiceGateway.getEnabledVoices()
         val voicesById = voices.associateBy(ReadAloudVoice::id)
+        val globalBindings = globalBindingMap()
         val defaultVoice = preferredDefaultVoiceId?.let(voicesById::get)
+            ?: globalBindings.narratorVoice(voicesById)
         if (!useMultiSpeaker) {
             // 关闭多角色：不解析/不自动写旁白或角色绑定，整章回到默认音色。
             // 同时把角色归属/情绪投影成统一旁白，让 SmartMerge 能把整章贪心合并到 ~250 字。
@@ -130,8 +135,20 @@ class BuildSpeechPlanUseCase(
                 }
 
                 SpeechRoleType.Unknown -> {
-                    val primary = narrator ?: defaultVoice
-                    primary to listOfNotNull(narrator, defaultVoice)
+                    val unknownBinding = bindings[BookVoiceBinding.SUBJECT_UNKNOWN to BookVoiceBinding.SUBJECT_UNKNOWN]
+                        ?: bindings["role" to BookVoiceBinding.SUBJECT_UNKNOWN]
+                    val globalUnknownBinding =
+                        globalBindings[BookVoiceBinding.SUBJECT_UNKNOWN to BookVoiceBinding.SUBJECT_UNKNOWN]
+                            ?: globalBindings["role" to BookVoiceBinding.SUBJECT_UNKNOWN]
+                    val boundVoice = sequenceOf(
+                        unknownBinding?.voiceId,
+                        globalUnknownBinding?.voiceId,
+                    ).filterNotNull()
+                        .filter { it.isNotBlank() }
+                        .mapNotNull { voicesById[it] }
+                        .firstOrNull()
+                    val primary = boundVoice ?: narrator ?: defaultVoice
+                    primary to listOfNotNull(boundVoice, narrator, defaultVoice)
                         .distinctBy(ReadAloudVoice::id)
                         .filterNot { it.id == primary?.id }
                 }
@@ -163,6 +180,7 @@ class BuildSpeechPlanUseCase(
                 canonicalName = canonicalName,
                 performance = performance,
                 bindings = bindings,
+                globalBindings = globalBindings,
                 voices = voices,
                 voicesById = voicesById,
                 traitsById = traitsById,
@@ -277,6 +295,7 @@ class BuildSpeechPlanUseCase(
         canonicalName: String,
         performance: CharacterPerformanceProfile?,
         bindings: MutableMap<Pair<String, String>, BookVoiceBinding>,
+        globalBindings: Map<Pair<String, String>, GlobalVoiceBinding>,
         voices: List<ReadAloudVoice>,
         voicesById: Map<String, ReadAloudVoice>,
         traitsById: Map<String, CastVoicePicker.VoiceTraits>,
@@ -295,8 +314,7 @@ class BuildSpeechPlanUseCase(
                 )
             }
         }
-        val roleSubject = performance?.roleSubject()
-        val roleBinding = roleSubject?.let { bindings[it to it] }
+        val roleBinding = bookRoleBindingFor(performance, bindings)
         val requestedRole = roleBinding?.voiceId?.takeIf { it.isNotBlank() }
         if (roleBinding != null && requestedRole != null) {
             val usable = voicesById[requestedRole]
@@ -306,6 +324,19 @@ class BuildSpeechPlanUseCase(
                 CharacterResolution(
                     fallbackRequestedId = requestedRole,
                     fallbackReason = "角色定位音色不可用，按固定降级链回退",
+                )
+            }
+        }
+        val globalRoleBinding = globalRoleBindingFor(performance, globalBindings)
+        val requestedGlobalRole = globalRoleBinding?.voiceId?.takeIf { it.isNotBlank() }
+        if (globalRoleBinding != null && requestedGlobalRole != null) {
+            val usable = voicesById[requestedGlobalRole]
+            return if (usable != null) {
+                CharacterResolution(boundVoice = usable)
+            } else {
+                CharacterResolution(
+                    fallbackRequestedId = requestedGlobalRole,
+                    fallbackReason = "全局默认角色定位音色不可用，按固定降级链回退",
                 )
             }
         }
@@ -496,6 +527,46 @@ class BuildSpeechPlanUseCase(
             auto
         }
     }
+
+    private suspend fun globalBindingMap(): Map<Pair<String, String>, GlobalVoiceBinding> =
+        voiceGateway.getGlobalBindings().associateBy { it.subjectType to it.subjectId }
+
+    private fun Map<Pair<String, String>, GlobalVoiceBinding>.narratorVoice(
+        voicesById: Map<String, ReadAloudVoice>,
+    ): ReadAloudVoice? {
+        val binding = this[GlobalVoiceBinding.SUBJECT_NARRATOR to GlobalVoiceBinding.SUBJECT_NARRATOR]
+            ?: return null
+        return voicesById[binding.voiceId]
+    }
+
+    private fun bookRoleBindingFor(
+        performance: CharacterPerformanceProfile?,
+        bindings: Map<Pair<String, String>, BookVoiceBinding>,
+    ): BookVoiceBinding? {
+        val roleSubject = performance?.roleSubject()
+        val specific = roleSubject?.let { bindings[it to it] ?: bindings["role" to it] }
+        if (specific != null) return specific
+        val generic = genericRoleSubject(performance)
+        return bindings[generic to generic] ?: bindings["role" to generic]
+    }
+
+    private fun globalRoleBindingFor(
+        performance: CharacterPerformanceProfile?,
+        globalBindings: Map<Pair<String, String>, GlobalVoiceBinding>,
+    ): GlobalVoiceBinding? {
+        val roleSubject = performance?.roleSubject()
+        val specific = roleSubject?.let { globalBindings[it to it] ?: globalBindings["role" to it] }
+        if (specific != null) return specific
+        val generic = genericRoleSubject(performance)
+        return globalBindings[generic to generic] ?: globalBindings["role" to generic]
+    }
+
+    private fun genericRoleSubject(performance: CharacterPerformanceProfile?): String =
+        when (performance?.resolvedGender()) {
+            "male" -> BookVoiceBinding.SUBJECT_UNKNOWN_MALE
+            "female" -> BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE
+            else -> BookVoiceBinding.SUBJECT_UNKNOWN
+        }
 
     companion object {
         /**

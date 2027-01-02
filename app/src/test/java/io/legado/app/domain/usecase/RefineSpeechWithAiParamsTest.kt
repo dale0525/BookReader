@@ -500,6 +500,8 @@ class RefineSpeechWithAiParamsTest {
                 id = aiId, bookUrl = "book", chapterIndex = 0,
                 contentHash = contentHash, resolverVersion = aiVersion,
                 characterRevision = "", status = SpeechAnalysisStatus.Success,
+                analysisKind = SpeechAnalysisMode.AiUnderstanding.storageValue,
+                aiCompletedAt = 100L,
             )
             val cachedSegments = listOf(
                 segment(
@@ -1065,7 +1067,7 @@ class RefineSpeechWithAiParamsTest {
             assertTrue(lookupVersion.contains(":off:"))
             assertTrue(lookupVersion.contains("model-1"))
             assertFalse(lookupVersion.contains("model-2"))
-            assertTrue(lookupVersion.contains(MD5Utils.md5Encode("c1:100")))
+            assertFalse(lookupVersion.contains(MD5Utils.md5Encode("c1:100")))
             assertFalse(lookupVersion.contains(MD5Utils.md5Encode("c1:200")))
             assertEquals(1, profileCalls)
         }
@@ -1250,6 +1252,7 @@ class RefineSpeechWithAiParamsTest {
         gateway.cachedSegments = listOf(
             segment("s1", SpeechRoleType.Character, analysisId = "analysis-ai", source = SpeechResolutionSource.Ai),
         )
+        gateway.cachedAnalysis = cached.copy(aiCompletedAt = 100L)
         assertTrue(
             useCase.hasCachedAiAnalysis(
                 bookUrl = "book",
@@ -1261,7 +1264,7 @@ class RefineSpeechWithAiParamsTest {
             ),
         )
 
-        gateway.cachedAnalysis = cached.copy(status = SpeechAnalysisStatus.Failed)
+        gateway.cachedAnalysis = cached.copy(status = SpeechAnalysisStatus.Failed, aiCompletedAt = 100L)
         assertFalse(
             useCase.hasCachedAiAnalysis(
                 bookUrl = "book",
@@ -1302,6 +1305,8 @@ class RefineSpeechWithAiParamsTest {
             contentHash = SpeechIdentity.chapterContentHash(paragraphs),
             resolverVersion = snapshot.resolverVersion,
             status = SpeechAnalysisStatus.Success,
+            analysisKind = SpeechAnalysisMode.RuleWithAi.storageValue,
+            aiCompletedAt = 100L,
         )
         val cachedSegments = listOf(
             segment("s1", SpeechRoleType.Character, analysisId = "analysis-ai", source = SpeechResolutionSource.Ai),
@@ -1326,6 +1331,242 @@ class RefineSpeechWithAiParamsTest {
         assertEquals(0, gateway.saveCount)
         assertTrue(result.fromCache)
         assertEquals(cachedSegments.size, result.segments.size)
+    }
+
+    @Test
+    fun `successful rule with ai refinement stamps completion and kind`() = runBlocking {
+        val gateway = FakeChapterSpeechGateway()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway {
+                """{"segments":[{"segmentId":"s1","roleType":"character","characterId":null,"emotion":"sad","confidence":0.9}]}"""
+            },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+
+        val result = useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = analysis(),
+                segments = listOf(segment("s1", SpeechRoleType.Character)),
+                fromCache = false,
+            ),
+            paragraphs = emptyList(),
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+            now = 1234L,
+        )
+
+        assertEquals(1234L, result.analysis.aiCompletedAt)
+        assertEquals(SpeechAnalysisMode.RuleWithAi.storageValue, result.analysis.analysisKind)
+        assertEquals(1234L, gateway.savedAnalysis?.aiCompletedAt)
+        assertEquals(SpeechAnalysisMode.RuleWithAi.storageValue, gateway.savedAnalysis?.analysisKind)
+    }
+
+    @Test
+    fun `successful ai understanding refinement records ai understanding kind`() = runBlocking {
+        val gateway = FakeChapterSpeechGateway()
+        val paragraphs = listOf(CanonicalSpeechParagraph(0, "第一句。", 0))
+        val atom = AiSpeechAtomizer.atomize(paragraphs.single()).single()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway {
+                """{"segments":[{"atomIds":["${atom.id}"],"roleType":"narrator","characterId":null,"emotion":"neutral","confidence":0.9}]}"""
+            },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+
+        val result = useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = analysis(),
+                segments = listOf(
+                    segment("s1", SpeechRoleType.Narrator, start = 0, end = 4, text = "第一句。"),
+                ),
+                fromCache = false,
+            ),
+            paragraphs = paragraphs,
+            mode = SpeechAnalysisMode.AiUnderstanding,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+            now = 2345L,
+        )
+
+        assertEquals(2345L, result.analysis.aiCompletedAt)
+        assertEquals(SpeechAnalysisMode.AiUnderstanding.storageValue, result.analysis.analysisKind)
+        assertEquals(1, gateway.saveCount)
+    }
+
+    @Test
+    fun `legacy ai source segments without aiCompletedAt are not treated as cached ai`() = runBlocking {
+        val paragraph = CanonicalSpeechParagraph(index = 0, text = "第一句。", chapterPosition = 0)
+        val paragraphs = listOf(paragraph)
+        val gateway = FakeChapterSpeechGateway()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway { "{}" },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+        val snapshot = useCase.prepareSnapshot(
+            bookUrl = "book",
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+        )
+        val legacy = analysis().copy(
+            id = "analysis-ai",
+            bookUrl = "book",
+            chapterIndex = 0,
+            contentHash = SpeechIdentity.chapterContentHash(paragraphs),
+            resolverVersion = snapshot.resolverVersion,
+            status = SpeechAnalysisStatus.Success,
+            analysisKind = SpeechAnalysisMode.RuleWithAi.storageValue,
+            aiCompletedAt = null,
+        )
+        gateway.cachedAnalysis = legacy
+        gateway.cachedSegments = listOf(
+            segment("s1", SpeechRoleType.Character, analysisId = "analysis-ai", source = SpeechResolutionSource.Ai),
+        )
+
+        assertFalse(
+            useCase.hasCachedAiAnalysis(
+                bookUrl = "book",
+                chapterIndex = 0,
+                paragraphs = paragraphs,
+                mode = SpeechAnalysisMode.RuleWithAi,
+                policy = ContentSplitPolicy.SentenceLevel,
+                reasoningLevel = AiReasoningLevel.OFF,
+            ),
+        )
+    }
+
+    @Test
+    fun `failed force refresh does not overwrite complete ai cache`() = runBlocking {
+        val repo = ChapterSpeechRepository(fixture.database.chapterSpeechDao)
+        val paragraph = CanonicalSpeechParagraph(index = 0, text = "第一句。", chapterPosition = 0)
+        val paragraphs = listOf(paragraph)
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway { error("network failed") },
+            FakeBookKnowledgeGateway(profiles()),
+            repo,
+        )
+        val snapshot = useCase.prepareSnapshot(
+            bookUrl = "book",
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+        )
+        val contentHash = SpeechIdentity.chapterContentHash(paragraphs)
+        val analysisId = SpeechIdentity.analysisId("book", 0, contentHash, snapshot.resolverVersion)
+        val cachedAnalysis = ChapterSpeechAnalysis(
+            id = analysisId,
+            bookUrl = "book",
+            chapterIndex = 0,
+            contentHash = contentHash,
+            resolverVersion = snapshot.resolverVersion,
+            characterRevision = "",
+            status = SpeechAnalysisStatus.Success,
+            analysisKind = SpeechAnalysisMode.RuleWithAi.storageValue,
+            aiCompletedAt = 100L,
+        )
+        val cachedSegments = listOf(
+            segment(
+                "s1", SpeechRoleType.Narrator, analysisId = analysisId,
+                start = 0, end = 4, text = "第一句。",
+                source = SpeechResolutionSource.Ai,
+            ),
+        )
+        repo.saveAnalysis(cachedAnalysis, cachedSegments)
+
+        val failure = runCatching {
+            useCase(
+                analysisResult = ChapterSpeechAnalysisResult(
+                    analysis = cachedAnalysis,
+                    segments = cachedSegments,
+                    fromCache = true,
+                ),
+                paragraphs = paragraphs,
+                mode = SpeechAnalysisMode.RuleWithAi,
+                policy = ContentSplitPolicy.SentenceLevel,
+                reasoningLevel = AiReasoningLevel.OFF,
+                forceRefresh = true,
+                now = 999L,
+            )
+        }
+        assertTrue(failure.isFailure)
+        val stored = repo.getAnalysis("book", 0, contentHash, snapshot.resolverVersion)
+        assertEquals(100L, stored?.aiCompletedAt)
+        assertEquals(SpeechAnalysisMode.RuleWithAi.storageValue, stored?.analysisKind)
+        assertEquals(cachedSegments, repo.getSegments(analysisId))
+    }
+
+    @Test
+    fun `invalid force refresh groups do not demote complete ai cache`() = runBlocking {
+        val repo = ChapterSpeechRepository(fixture.database.chapterSpeechDao)
+        val paragraph = CanonicalSpeechParagraph(index = 0, text = "第一句。", chapterPosition = 0)
+        val paragraphs = listOf(paragraph)
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway {
+                """{"segments":[{"atomIds":["missing-atom"],"roleType":"narrator","characterId":null,"emotion":"neutral","confidence":0.9}]}"""
+            },
+            FakeBookKnowledgeGateway(profiles()),
+            repo,
+        )
+        val snapshot = useCase.prepareSnapshot(
+            bookUrl = "book",
+            mode = SpeechAnalysisMode.AiUnderstanding,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+        )
+        val contentHash = SpeechIdentity.chapterContentHash(paragraphs)
+        val analysisId = SpeechIdentity.analysisId("book", 0, contentHash, snapshot.resolverVersion)
+        val cachedAnalysis = ChapterSpeechAnalysis(
+            id = analysisId,
+            bookUrl = "book",
+            chapterIndex = 0,
+            contentHash = contentHash,
+            resolverVersion = snapshot.resolverVersion,
+            characterRevision = "",
+            status = SpeechAnalysisStatus.Success,
+            analysisKind = SpeechAnalysisMode.AiUnderstanding.storageValue,
+            aiCompletedAt = 100L,
+        )
+        val cachedSegments = listOf(
+            segment(
+                "s1", SpeechRoleType.Narrator, analysisId = analysisId,
+                start = 0, end = 2, text = "第一",
+                source = SpeechResolutionSource.Ai,
+            ),
+            segment(
+                "s2", SpeechRoleType.Narrator, analysisId = analysisId,
+                start = 2, end = 4, text = "句。",
+                source = SpeechResolutionSource.Ai,
+            ),
+        )
+        repo.saveAnalysis(cachedAnalysis, cachedSegments)
+
+        val result = useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = cachedAnalysis,
+                segments = cachedSegments,
+                fromCache = true,
+            ),
+            paragraphs = paragraphs,
+            mode = SpeechAnalysisMode.AiUnderstanding,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+            forceRefresh = true,
+            now = 999L,
+        )
+
+        assertEquals(100L, result.analysis.aiCompletedAt)
+        val stored = repo.getAnalysis("book", 0, contentHash, snapshot.resolverVersion)
+        assertEquals(100L, stored?.aiCompletedAt)
+        assertEquals(cachedSegments, repo.getSegments(analysisId))
     }
 
     @Test

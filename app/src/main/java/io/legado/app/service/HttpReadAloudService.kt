@@ -387,8 +387,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             exoPlayer.addListener(this)
             applyPlaybackSpeed()
         }
-        // 上一次会话没走到 onDestroy 留下的缓存音频在这里清掉，理由见 [sweepBurnAfterReadLeftovers]。
-        Coroutine.async { sweepBurnAfterReadLeftovers() }
+        // 启动维护：按当前保留章节数做 LRU 淘汰，同时清掉上次会话遗留的普通缓存。
+        Coroutine.async { chapterCacheCoordinator?.evictAll() }
         lifecycleScope.launch {
             readAloudSettingsGateway.settings.collectLatest {
                 readAloudSettings = it
@@ -433,8 +433,12 @@ class HttpReadAloudService : BaseReadAloudService(),
             exoPlayer.release()
             cache.release()
         }
-        Coroutine.async {
-            removeCacheFile()
+        chapterCacheCoordinator?.let { coordinator ->
+            coordinator.clearActivePlayback()
+            coordinator.clearActivePreCache()
+            Coroutine.async {
+                coordinator.evictAll()
+            }
         }
     }
 
@@ -724,7 +728,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             return finishAudioDownloadSentence(bookUrl, fileName)
         }
         if (synthesizeCueWithCloudFile(
-                routedVoice, cue, content, prepared.chapterTitle, fileName, cloudSnapshot
+                routedVoice, cue, content, prepared.chapterTitle, fileName, cloudSnapshot,
+                bookUrl = bookUrl, chapterIndex = prepared.chapterIndex,
             )
         ) {
             return finishAudioDownloadSentence(bookUrl, fileName)
@@ -753,6 +758,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         // 当场删：一次下载能合成整本书，等不到起手那次清扫，占用会一路涨。
         if (cacheBurnAfterRead) {
             FileUtils.delete(getSpeakFileAsMd5(fileName).absolutePath)
+            chapterCacheCoordinator?.removeAudioCacheRecord(fileName)
         }
         val done = audioDownloadSentences.incrementAndGet()
         ReadAloudAudioStore.updateProgress {
@@ -770,9 +776,14 @@ class HttpReadAloudService : BaseReadAloudService(),
         chapterTitle: String,
         fileName: String,
         cloudSnapshot: CloudCueSnapshot,
+        bookUrl: String? = null,
+        chapterIndex: Int? = null,
     ): Boolean {
         return try {
-            synthesizeSingleCue(routedVoice, cue, content, chapterTitle, cloudSnapshot)
+            synthesizeSingleCue(
+                routedVoice, cue, content, chapterTitle, cloudSnapshot,
+                bookUrl = bookUrl, chapterIndex = chapterIndex,
+            )
         } catch (e: FishAudioException) {
             AppLog.put("TTS预合成cue失败: ${e.localizedMessage}")
             false
@@ -855,8 +866,32 @@ class HttpReadAloudService : BaseReadAloudService(),
             isCached = { item -> isPreCacheItemCached(item) },
             synthesize = { item -> synthesizePreCacheItem(item) },
             maxConcurrency = synthesisConcurrency(),
-            onItemCached = { item -> rememberPreCachedFileName("${item.fileName}.mp3") },
+            onItemCached = { item ->
+                rememberPreCachedFileName("${item.fileName}.mp3")
+                val coordinator = chapterCacheCoordinator
+                if (coordinator != null) {
+                    Coroutine.async {
+                        coordinator.recordAudioCache(
+                            fileName = item.fileName,
+                            bookUrl = item.bookUrl,
+                            chapterIndex = item.chapterIndex,
+                        )
+                    }
+                }
+            },
             onStateChanged = { state ->
+                val coordinator = chapterCacheCoordinator
+                if (coordinator != null) {
+                    if (state.status == ChapterPreCacheStatus.Running) {
+                        val chapters = buildSet {
+                            add(state.chapterIndex)
+                            if (state.includeNextChapter) add(state.chapterIndex + 1)
+                        }
+                        coordinator.setActivePreCache(state.bookUrl, chapters)
+                    } else {
+                        coordinator.clearActivePreCache()
+                    }
+                }
                 if (ReadAloud.preCacheCoordinator === preCacheCoordinator) {
                     ReadAloud.updatePreCacheState(state)
                     upPreCacheNotification(state)
@@ -889,7 +924,11 @@ class HttpReadAloudService : BaseReadAloudService(),
                     ?: return@withSpeakFileLock Result.failure(
                         NoStackTraceException("云端 TTS 引擎配置快照缺失")
                     )
-                val synthesized = synthesizeSpeakFile(item.fileName) { output ->
+                val synthesized = synthesizeSpeakFile(
+                    fileName = item.fileName,
+                    bookUrl = item.bookUrl,
+                    chapterIndex = item.chapterIndex,
+                ) { output ->
                     cloudTtsAudioSynthesizer.synthesize(
                         engine = cloudEngine,
                         voice = routedVoice,
@@ -1655,6 +1694,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                             if (!hasSpeakFile(fileName)) {
                                 val success = synthesizeSingleCueWithRetry(
                                     routedVoice, cue, content, prepared.chapterTitle, cloudSnapshot,
+                                    bookUrl = bookSession.book?.bookUrl,
+                                    chapterIndex = prepared.chapterIndex,
                                 )
                                 if (!success) {
                                     createSilentSound(fileName)
@@ -1702,13 +1743,21 @@ class HttpReadAloudService : BaseReadAloudService(),
         content: String,
         chapterTitle: String,
         cloudSnapshot: CloudCueSnapshot,
+        bookUrl: String? = null,
+        chapterIndex: Int? = null,
     ): Boolean {
         return try {
             when {
-                synthesizeSingleCue(routedVoice, cue, content, chapterTitle, cloudSnapshot) -> true
+                synthesizeSingleCue(
+                    routedVoice, cue, content, chapterTitle, cloudSnapshot,
+                    bookUrl = bookUrl, chapterIndex = chapterIndex,
+                ) -> true
                 else -> {
                     delay(500)
-                    synthesizeSingleCue(routedVoice, cue, content, chapterTitle, cloudSnapshot)
+                    synthesizeSingleCue(
+                        routedVoice, cue, content, chapterTitle, cloudSnapshot,
+                        bookUrl = bookUrl, chapterIndex = chapterIndex,
+                    )
                 }
             }
         } catch (e: FishAudioException) {
@@ -1724,6 +1773,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         content: String,
         chapterTitle: String,
         cloudSnapshot: CloudCueSnapshot,
+        bookUrl: String? = null,
+        chapterIndex: Int? = null,
     ): Boolean {
         val sourceKey = sourceKeyForCue(routedVoice, cue, cloudSnapshot)
         val fileName = md5SpeakFileName(content, chapterTitle, sourceKey = sourceKey)
@@ -1744,7 +1795,11 @@ class HttpReadAloudService : BaseReadAloudService(),
                 val cloudEngine = requireNotNull(cloudSnapshot.engine) {
                     "云端 TTS 引擎配置快照缺失"
                 }
-                synthesizeSpeakFile(fileName) { output ->
+                synthesizeSpeakFile(
+                    fileName = fileName,
+                    bookUrl = bookUrl,
+                    chapterIndex = chapterIndex,
+                ) { output ->
                     cloudTtsAudioSynthesizer.synthesize(
                         engine = cloudEngine,
                         voice = routedVoice,
@@ -2164,8 +2219,36 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 长句合成得久，正好撞上「文件已存在但只写了一半」时 ExoPlayer 认不出容器，
      * 直接报 Source error 把整句跳过（错误类型 UnrecognizedInputFormatException）。
      */
-    private fun commitSpeakPart(name: String, part: File): Boolean {
-        return commitSpeakPartFile(part, getSpeakFileAsMd5(name))
+    private fun commitSpeakPart(
+        name: String,
+        part: File,
+        bookUrl: String? = null,
+        chapterIndex: Int? = null,
+    ): Boolean {
+        val target = getSpeakFileAsMd5(name)
+        val committed = commitSpeakPartFile(part, target)
+        if (committed) {
+            val resolvedBookUrl = bookUrl ?: bookSession.book?.bookUrl
+            val resolvedChapterIndex = chapterIndex
+                ?: readerReadAloudChapter?.chapterIndex
+                ?: currentChapterIndex
+            val coordinator = chapterCacheCoordinator
+            if (coordinator != null &&
+                !resolvedBookUrl.isNullOrBlank() &&
+                resolvedChapterIndex >= 0
+            ) {
+                val sizeBytes = target.length()
+                Coroutine.async {
+                    coordinator.recordAudioCache(
+                        fileName = name,
+                        bookUrl = resolvedBookUrl,
+                        chapterIndex = resolvedChapterIndex,
+                        sizeBytes = sizeBytes,
+                    )
+                }
+            }
+        }
+        return committed
     }
 
     /**
@@ -2173,6 +2256,8 @@ class HttpReadAloudService : BaseReadAloudService(),
      */
     private suspend fun synthesizeSpeakFile(
         fileName: String,
+        bookUrl: String? = null,
+        chapterIndex: Int? = null,
         synthesize: suspend (File) -> Boolean,
     ): Boolean {
         val part = createSpeakPartFile(fileName)
@@ -2184,7 +2269,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 false
             }
             currentCoroutineContext().ensureActive()
-            synthesized && commitSpeakPart(fileName, part)
+            synthesized && commitSpeakPart(fileName, part, bookUrl, chapterIndex)
         } finally {
             part.delete()
         }
@@ -2211,55 +2296,9 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
-    /** 「音频缓存保留时间」= 0：用户要即听即焚，缓存目录里不该长期留下任何一份音频。 */
+    /** 保留章节数 = 0：用户要退出即清，下载完成后不保留普通缓存副本。 */
     private val cacheBurnAfterRead: Boolean
-        get() = readAloudSettings.audioCacheCleanTime <= 0
-
-    /**
-     * 即听即焚的残留清扫，只在服务起手时跑。
-     *
-     * 跨文件依赖：[removeCacheFile] 唯一的调用点在 [onDestroy]，进程被杀、划掉最近任务、崩溃都到不了
-     * 那里，上一次会话留在 `httpTTS` 里的音频就没人管。这个语义下没有需要保护的正文，起手删干净即可；
-     * 保留一段时间的模式不在这里动手，否则当前章的缓存会在开播前删掉，逼出整章重复合成。
-     */
-    private fun sweepBurnAfterReadLeftovers() {
-        if (!cacheBurnAfterRead) return
-        FileUtils.listDirsAndFiles(ttsFolderPath)?.forEach { file ->
-            if (isPreCachedExemptFileName(file.name)) return@forEach
-            FileUtils.delete(file.absolutePath)
-        }
-    }
-
-    /**
-     * 移除缓存文件
-     * 如果时间设置为0，则不再保护当前章节，退出即全删。
-     */
-    private fun removeCacheFile() {
-        val keepTime = readAloudSettings.audioCacheCleanTime * 60 * 1000L
-        // 只有当时间大于0时，才需要保护当前章节。如果为0，说明用户想彻底不留缓存。
-        val protectCurrentChapter = keepTime > 0
-        val titleMd5 = if (protectCurrentChapter) MD5Utils.md5Encode16(readerReadAloudChapter?.title.orEmpty()) else ""
-
-        FileUtils.listDirsAndFiles(ttsFolderPath)?.forEach {
-            // 无声占位文件不算缓存，任何时候都可以删
-            val isSilentSound = ReadAloudAudioStore.isSilentPlaceholder(it)
-            // 用户主动预缓存的章节：即听即焚模式下也要保留，不能被退出清扫误删
-            val isPreCacheKept = !isSilentSound && isPreCachedExemptFileName(it.name)
-
-            // 保留时间为 0 即听即焚；否则保护当前章节，只删过期的
-            val shouldDelete = when {
-                isSilentSound -> true
-                // 预缓存豁免只针对即听即焚；有保留期时预缓存音频和普通缓存一样按过期清理
-                keepTime == 0L -> !isPreCacheKept
-                else -> !it.name.startsWith(titleMd5) &&
-                    (System.currentTimeMillis() - it.lastModified() > keepTime)
-            }
-
-            if (shouldDelete) {
-                FileUtils.delete(it.absolutePath)
-            }
-        }
-    }
+        get() = readAloudSettings.audioCacheKeepChapters <= 0
 
 
     override fun pauseReadAloud(abandonFocus: Boolean) {

@@ -29,4 +29,28 @@ interface ReadAloudSettingsGateway {
             )
         }
     }
+
+    /** 一次性把旧 audioCacheCleanTime 迁移为 audioCacheKeepChapters（0→0，>0→10）。 */
+    suspend fun ensureAudioCacheKeepChaptersMigrated() {}
+
+    /** 普通缓存保留章节数统一写入入口（0..100），并落迁移标记。 */
+    suspend fun setAudioCacheKeepChapters(value: Int) {
+        update {
+            it.copy(
+                audioCacheKeepChapters = value.coerceIn(
+                    ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN,
+                    ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MAX,
+                )
+            )
+        }
+    }
+
+    /** 仅在显式停止朗读时写入一次；不参与播放中的逐句写入。 */
+    suspend fun saveLastReadAloudPosition(
+        bookUrl: String,
+        chapterIndex: Int,
+        chapterPosition: Int,
+    ) {}
+
+    suspend fun clearLastReadAloudPosition() {}
 }

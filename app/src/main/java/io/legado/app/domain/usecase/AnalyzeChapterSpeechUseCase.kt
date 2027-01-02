@@ -119,6 +119,8 @@ class AnalyzeChapterSpeechUseCase(
             resolverVersion = resolverVersion,
             characterRevision = "",
             status = statusOf(segments),
+            analysisKind = "rule",
+            aiCompletedAt = null,
             createdAt = cached?.createdAt ?: now,
             updatedAt = now,
         )

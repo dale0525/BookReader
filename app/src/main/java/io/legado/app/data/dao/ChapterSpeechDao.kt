@@ -100,9 +100,29 @@ interface ChapterSpeechDao {
     @Query("delete from chapter_speech_analysis where bookUrl = :bookUrl and chapterIndex = :chapterIndex")
     suspend fun deleteChapterAnalyses(bookUrl: String, chapterIndex: Int)
 
+    @Query(
+        "select chapterIndex, max(updatedAt) as lastUpdatedAt from chapter_speech_analysis " +
+            "where bookUrl = :bookUrl group by chapterIndex"
+    )
+    suspend fun getChapterAnalysisTimestamps(bookUrl: String): List<ChapterAnalysisTimestamp>
+
+    @Query(
+        "select count(*) from chapter_speech_segments where bookUrl = :bookUrl " +
+            "and chapterIndex = :chapterIndex and userLocked = 1"
+    )
+    suspend fun countUserLockedSegments(bookUrl: String, chapterIndex: Int): Int
+
+    @Query("select distinct bookUrl from chapter_speech_analysis")
+    suspend fun getBookUrlsWithAnalysis(): List<String>
+
     @Transaction
     suspend fun deleteChapter(bookUrl: String, chapterIndex: Int) {
         deleteChapterSegments(bookUrl, chapterIndex)
         deleteChapterAnalyses(bookUrl, chapterIndex)
     }
 }
+
+data class ChapterAnalysisTimestamp(
+    val chapterIndex: Int,
+    val lastUpdatedAt: Long,
+)

@@ -80,6 +80,7 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.readaloud.cast.CastSpeechOverlay
 import io.legado.app.help.readaloud.cast.LegacyVoiceBindingBackfill
+import io.legado.app.help.readaloud.playback.ChapterCacheEvictionCoordinator
 import io.legado.app.help.readaloud.playback.resolveReadAloudEngineSelection
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
@@ -97,6 +98,7 @@ import io.legado.app.utils.observeEvent
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -246,6 +248,11 @@ abstract class BaseReadAloudService : BaseService(),
     private val readAloudSettingsGateway: ReadAloudSettingsGateway by lazy {
         get(ReadAloudSettingsGateway::class.java)
     }
+    protected val chapterCacheCoordinator: ChapterCacheEvictionCoordinator? by lazy {
+        runCatching { get<ChapterCacheEvictionCoordinator>(ChapterCacheEvictionCoordinator::class.java) }.getOrNull()
+    }
+    private var cacheEvictionJob: Job? = null
+    private var stopPositionPersisted = false
     protected val bookSession get() = ReadAloud.bookSession
 
     private val useWakeLock = ReadConfig.readAloudWakeLock
@@ -507,6 +514,39 @@ abstract class BaseReadAloudService : BaseService(),
         capsuleOverlayWindow?.onConfigurationChanged()
     }
 
+    /**
+     * 仅显式停止朗读时落一次停播位置；暂停、自动切章、播放中逐句进度都不写这里。
+     * 停止前无有效书/章时安全跳过，绝不清零已有记录。
+     */
+    private fun persistStopPositionOnce() {
+        if (stopPositionPersisted) return
+        val bookUrl = bookSession.book?.bookUrl?.takeIf { it.isNotBlank() } ?: return
+        val chapterIndex = readerReadAloudChapter?.chapterIndex ?: currentChapterIndex
+        if (chapterIndex < 0) return
+        val chapterPosition = currentProgress.coerceAtLeast(0)
+        stopPositionPersisted = true
+        Coroutine.async {
+            readAloudSettingsGateway.saveLastReadAloudPosition(
+                bookUrl = bookUrl,
+                chapterIndex = chapterIndex,
+                chapterPosition = chapterPosition,
+            )
+        }
+    }
+
+    /** 切章/首播准备完成：记录章节访问、更新当前播放保护位，并防抖触发本/LRU 淘汰。 */
+    protected fun onChapterCacheActivated(bookUrl: String, chapterIndex: Int) {
+        if (bookUrl.isBlank() || chapterIndex < 0) return
+        val coordinator = chapterCacheCoordinator ?: return
+        coordinator.setActivePlayback(bookUrl, chapterIndex)
+        Coroutine.async { coordinator.recordChapterAccess(bookUrl, chapterIndex) }
+        cacheEvictionJob?.cancel()
+        cacheEvictionJob = lifecycleScope.launch(IO) {
+            delay(300L)
+            coordinator.evictBook(bookUrl)
+        }
+    }
+
     override fun onDestroy() {
         if (isPreCacheOnly) {
             isPreCacheOnly = false
@@ -514,6 +554,7 @@ abstract class BaseReadAloudService : BaseService(),
             super.onDestroy()
             return
         }
+        if (stopRequested) persistStopPositionOnce()
         get<PlaybackCapsuleGateway>(PlaybackCapsuleGateway::class.java).setSessionAvailable(
             PlaybackCapsuleSource.ReadAloud,
             false
@@ -598,6 +639,7 @@ abstract class BaseReadAloudService : BaseService(),
 
     private fun stopReadAloudService() {
         requestStop()
+        persistStopPositionOnce()
         // 停止时立刻递增代际/取消在途任务并清理降级状态，不等 onDestroy 异步收尾
         aiPlanJob?.cancel()
         pendingRefinedSpeechPlan = null
@@ -754,7 +796,12 @@ abstract class BaseReadAloudService : BaseService(),
                 nowSpeak = preparedNowSpeak
                 readAloudNumber = preparedReadAloudNumber
                 paragraphStartPos = preparedParagraphStartPos
+                currentChapterIndex = preparedChapter.chapterIndex
                 updateReadAloudProgressSnapshot(preparedReadAloudNumber + preparedParagraphStartPos + 1)
+                onChapterCacheActivated(
+                    prepared.book?.bookUrl.orEmpty(),
+                    preparedChapter.chapterIndex,
+                )
                 onPlaybackStateReplaced()
                 if (moveToLast) toLast = false
                 queuedSegmentIdSnapshot = currentQueuedSnapshotNow()

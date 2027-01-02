@@ -81,6 +81,31 @@ data class BookVoiceBinding(
     }
 }
 
+data class GlobalVoiceBinding(
+    val subjectType: String,
+    val subjectId: String,
+    val voiceId: String,
+    val locked: Boolean = false,
+    val source: String = BookVoiceBinding.SOURCE_USER,
+    val confidence: Float = 1f,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val SOURCE_USER = BookVoiceBinding.SOURCE_USER
+        const val SOURCE_AUTO = BookVoiceBinding.SOURCE_AUTO
+        const val SOURCE_IMPORT = BookVoiceBinding.SOURCE_IMPORT
+        const val SUBJECT_NARRATOR = BookVoiceBinding.SUBJECT_NARRATOR
+        const val SUBJECT_UNKNOWN_MALE = BookVoiceBinding.SUBJECT_UNKNOWN_MALE
+        const val SUBJECT_UNKNOWN_FEMALE = BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE
+        const val SUBJECT_MALE_LEAD = BookVoiceBinding.SUBJECT_MALE_LEAD
+        const val SUBJECT_FEMALE_LEAD = BookVoiceBinding.SUBJECT_FEMALE_LEAD
+        const val SUBJECT_MALE_SUPPORTING = BookVoiceBinding.SUBJECT_MALE_SUPPORTING
+        const val SUBJECT_FEMALE_SUPPORTING = BookVoiceBinding.SUBJECT_FEMALE_SUPPORTING
+        const val SUBJECT_UNKNOWN = BookVoiceBinding.SUBJECT_UNKNOWN
+    }
+}
+
 data class ChapterSpeechAnalysis(
     val id: String,
     val bookUrl: String,
@@ -89,6 +114,8 @@ data class ChapterSpeechAnalysis(
     val resolverVersion: String,
     val characterRevision: String,
     val status: SpeechAnalysisStatus,
+    val analysisKind: String = "rule",
+    val aiCompletedAt: Long? = null,
     val error: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),

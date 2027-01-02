@@ -1,6 +1,7 @@
 package io.legado.app.domain.gateway
 
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
+import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import kotlinx.coroutines.flow.Flow
 
@@ -25,4 +26,11 @@ interface ReadAloudVoiceGateway {
 
     suspend fun upsertBinding(binding: BookVoiceBinding)
     suspend fun deleteBinding(binding: BookVoiceBinding)
+
+    fun observeGlobalBindings(): Flow<List<GlobalVoiceBinding>> = kotlinx.coroutines.flow.flowOf(emptyList())
+    suspend fun getGlobalBindings(): List<GlobalVoiceBinding> = emptyList()
+    suspend fun getGlobalBinding(subjectType: String, subjectId: String): GlobalVoiceBinding? = null
+    suspend fun upsertGlobalBinding(binding: GlobalVoiceBinding) {}
+    suspend fun deleteGlobalBinding(binding: GlobalVoiceBinding) {}
+    suspend fun clearGlobalBindings() {}
 }

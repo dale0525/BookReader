@@ -116,14 +116,9 @@ class RefineSpeechWithAiUseCase(
         }
         val cachedSegments = chapterSpeechGateway.getSegments(cached.id)
         if (cachedSegments.isEmpty()) return false
-        // 失败/超时/取消可能留下 AI resolverVersion 下的纯规则壳，必须看到真实 AI 产物；
-        // 全章无对白/独白且状态 Success 时无角色可解析，规则结果即最终 AI 可复用缓存。
-        val hasAiSegment = cachedSegments.any { it.source == SpeechResolutionSource.Ai }
-        val noDialogueToResolve = cached.status == SpeechAnalysisStatus.Success &&
-            cachedSegments.none {
-                it.roleType == SpeechRoleType.Character || it.roleType == SpeechRoleType.Thought
-            }
-        return hasAiSegment || noDialogueToResolve
+        // 只有真实完成过 AI 分析（aiCompletedAt != null）的缓存行才算可复用；
+        // 失败/超时/取消留下的规则壳 aiCompletedAt 为空，绝不误判为已完成。
+        return cached.aiCompletedAt != null
     }
 
     private suspend fun buildAnalysisSnapshot(
@@ -136,20 +131,18 @@ class RefineSpeechWithAiUseCase(
         val effectiveParams = speechAnalysisParams(preset, reasoningLevel)
         val effectiveReasoning = effectiveReasoningLevel(preset, reasoningLevel)
         val profiles = activeProfiles(bookUrl).toList()
-        val characterRevision = profiles
-            .sortedBy(BookCharacterProfile::id)
-            .joinToString("|") { "${it.id}:${it.updatedAt}" }
         val promptHash = MD5Utils.md5Encode(systemPrompt(preset, mode))
         val version = listOf(
-            // 与纯规则分段共用同一前缀，AI 结果才不会被误判成规则模式
+            // 与纯规则分段共用同一前缀，AI 结果才不会被误判成规则模式。
+            // 全书级 characterRevision 不进入查找键：修改/新增角色档案只重做本地 speaker
+            // 解析与投影，不得让全书所有章节的 AI 分析缓存雪崩失效。
             ruleResolverVersion(policy),
             policy.identifier,
             VERSION,
             mode.storageValue,
+            effectiveReasoning.storageValue,
             preset.model.id,
             promptHash,
-            effectiveReasoning.storageValue,
-            MD5Utils.md5Encode(characterRevision),
         ).joinToString(":")
         return SpeechAnalysisSnapshot(
             preset = preset,
@@ -205,16 +198,8 @@ class RefineSpeechWithAiUseCase(
             reasoningLevel = reasoningLevel,
         )
         val fullAiCacheHit = !forceRefresh &&
-            analysisResult.fromCache &&
-            (
-                cacheOnly ||
-                    (
-                        mode == SpeechAnalysisMode.AiUnderstanding &&
-                            analysisResult.segments.all {
-                                it.userLocked || it.source == SpeechResolutionSource.Ai
-                            }
-                        )
-                )
+            analysisResult.analysis.aiCompletedAt != null &&
+            analysisResult.segments.isNotEmpty()
         val queuedNow = queuedSegmentIdsProvider?.invoke() ?: queuedSegmentIds
         // cacheOnly 命中且无新角色/锁变更时只读返回，不触发 saveAnalysisMerged 写库事务。
         if (cacheOnly && fullAiCacheHit) {
@@ -263,6 +248,17 @@ class RefineSpeechWithAiUseCase(
                 }
             }
         }
+        // AI 未真正应用任何结果时不得覆盖已有完整 AI 缓存（例如强制重分析返回全无效分组），
+        // 保留原完整分析行、片段与 aiCompletedAt，避免缓存被规则兜底壳降级。
+        if (analysisResult.analysis.aiCompletedAt != null &&
+            pending != null &&
+            !pending.aiApplied
+        ) {
+            return analysisResult.copy(
+                segments = projectEmotion(analysisResult.segments, enableSpeechEmotion),
+                fromCache = analysisResult.fromCache,
+            )
+        }
         // 新角色提交：只锁提交阶段（绝不持锁跨 AI 请求），单一事务内去重/只插不冲突的新档案。
         val discoveredCandidates = pending?.candidates.orEmpty()
         val resolution: CharacterDiscoveryResult? = if (discoveredCandidates.isEmpty()) {
@@ -275,13 +271,6 @@ class RefineSpeechWithAiUseCase(
                 now = now,
             )
         }
-        // 只要提交后活跃角色集合与快照不同（新建或并发者先建），就升级到 V1，
-        // 避免后提交者仍落盘 V0 导致下次进入多耗一次 AI 请求。
-        val profilesUpgraded = resolution != null && (
-            resolution.newProfiles.isNotEmpty() ||
-                profileRevisionFingerprint(resolution.finalProfiles) !=
-                profileRevisionFingerprint(analysisSnapshot.profiles)
-            )
         val profilesById = (
             analysisSnapshot.profiles + resolution?.finalProfiles.orEmpty()
             ).associateBy(BookCharacterProfile::id)
@@ -291,55 +280,17 @@ class RefineSpeechWithAiUseCase(
         } else {
             analysisResult.segments
         }
-        // 新建了角色必须重算 resolverVersion（V1）与 analysisId / 全部 segmentId（segmentId 含 analysisId），
-        // 使二次进入直接命中 V1 缓存，根除 characterRevision 自我作废的死循环。
-        val finalSnapshot = if (profilesUpgraded) {
-            snapshotWithProfiles(
-                snapshot = analysisSnapshot,
-                mode = mode,
-                policy = policy,
-                profiles = resolution!!.finalProfiles,
-            )
-        } else {
-            analysisSnapshot
-        }
-        val finalAnalysisId = if (profilesUpgraded) {
-            SpeechIdentity.analysisId(
-                bookUrl = analysisResult.analysis.bookUrl,
-                chapterIndex = analysisResult.analysis.chapterIndex,
-                contentHash = analysisResult.analysis.contentHash,
-                resolverVersion = finalSnapshot.resolverVersion,
-            )
-        } else {
-            analysisResult.analysis.id
-        }
-        val finalRefined = if (profilesUpgraded) {
-            refined.map { segment ->
-                segment.copy(
-                    id = SpeechIdentity.segmentId(
-                        analysisId = finalAnalysisId,
-                        paragraphIndex = segment.paragraphIndex,
-                        start = segment.start,
-                        end = segment.end,
-                    ),
-                    analysisId = finalAnalysisId,
-                )
-            }
-        } else {
-            refined
-        }
-        val analysisResolverVersion = if (profilesUpgraded) {
-            finalSnapshot.resolverVersion
-        } else {
-            analysisSnapshot.resolverVersion
-        }
-        // 跨 resolverVersion 事务内合并：同时核查当前 AI 版本、当前 Rule 版本及可查到的
-        // 相关/旧 AI 配置版本最新 DB 片段，按正文范围保留最新 userLocked=true 与已入队段。
-        val relatedResolverVersions = buildList {
-            add(ruleResolverVersion(policy))
-            add(analysisSnapshot.resolverVersion)
-            if (profilesUpgraded) add(finalSnapshot.resolverVersion)
-        }.distinct()
+        // characterRevision 不再进入 resolverVersion：新增/修改角色后 analysisId 与全部
+        // segmentId 保持不变，只更新独立列并让本地 speaker 解析重投影，避免缓存雪崩。
+        val finalAnalysisId = analysisResult.analysis.id
+        val finalRefined = refined
+        val analysisResolverVersion = analysisSnapshot.resolverVersion
+        // 跨 resolverVersion 事务内合并：同时核查当前 AI 版本与当前 Rule 版本最新 DB 片段，
+        // 按正文范围保留最新 userLocked=true 与已入队段。
+        val relatedResolverVersions = listOf(
+            ruleResolverVersion(policy),
+            analysisSnapshot.resolverVersion,
+        ).distinct()
         val status = if (finalRefined.any { segment ->
                 segment.characterId == null && segment.roleType in setOf(
                     SpeechRoleType.Character,
@@ -350,15 +301,26 @@ class RefineSpeechWithAiUseCase(
         } else {
             SpeechAnalysisStatus.Success
         }
+        val finalAiCompletedAt = if (pending?.aiApplied == true) {
+            now
+        } else {
+            analysisResult.analysis.aiCompletedAt
+        }
         val analysis = analysisResult.analysis.copy(
             id = finalAnalysisId,
             resolverVersion = analysisResolverVersion,
-            characterRevision = if (profilesUpgraded) {
-                characterRevisionFor(resolution!!.finalProfiles)
+            characterRevision = if (resolution != null) {
+                characterRevisionFor(resolution.finalProfiles)
             } else {
                 analysisResult.analysis.characterRevision
             },
             status = status,
+            analysisKind = if (finalAiCompletedAt != null) {
+                mode.storageValue
+            } else {
+                analysisResult.analysis.analysisKind
+            },
+            aiCompletedAt = finalAiCompletedAt,
             error = "",
             updatedAt = now,
         )
@@ -410,15 +372,11 @@ class RefineSpeechWithAiUseCase(
             analysis = analysis,
             segments = projectEmotion(finalSegments, enableSpeechEmotion),
             characterPerformances = finalCharacterPerformances,
-            fromCache = analysisResult.fromCache && (fullAiCacheHit || cacheOnly),
+            fromCache = fullAiCacheHit || (analysisResult.fromCache && cacheOnly),
         )
     }
 
-    private fun profileRevisionFingerprint(profiles: List<BookCharacterProfile>): String =
-        profiles.sortedBy(BookCharacterProfile::id)
-            .joinToString("|") { "${it.id}:${it.updatedAt}" }
-
-    /** 与 [ResolveLocalSpeakersUseCase] 同口径的角色修订号，保证 V1 落库后二次进入命中本地解析缓存。 */
+    /** 与 [ResolveLocalSpeakersUseCase] 同口径的角色修订号，写入独立列供本地解析短路。 */
     private fun characterRevisionFor(profiles: List<BookCharacterProfile>): String {
         val characters = profiles.map { profile ->
             SpeakerCharacter(
@@ -436,28 +394,6 @@ class RefineSpeechWithAiUseCase(
             append(':')
             append(SpeechIdentity.characterRevision(characters))
         }
-    }
-
-    private fun snapshotWithProfiles(
-        snapshot: SpeechAnalysisSnapshot,
-        mode: SpeechAnalysisMode,
-        policy: ContentSplitPolicy,
-        profiles: List<BookCharacterProfile>,
-    ): SpeechAnalysisSnapshot {
-        val preset = snapshot.preset
-        val characterRevision = profileRevisionFingerprint(profiles)
-        val promptHash = MD5Utils.md5Encode(systemPrompt(preset, mode))
-        val version = listOf(
-            ruleResolverVersion(policy),
-            policy.identifier,
-            VERSION,
-            mode.storageValue,
-            preset.model.id,
-            promptHash,
-            snapshot.effectiveReasoning.storageValue,
-            MD5Utils.md5Encode(characterRevision),
-        ).joinToString(":")
-        return snapshot.copy(resolverVersion = version, profiles = profiles)
     }
 
     private fun projectEmotion(
@@ -742,6 +678,7 @@ class RefineSpeechWithAiUseCase(
             segments = segments,
             candidates = newCharacters,
             referencedTempIds = referencedTempIds,
+            aiApplied = true,
         )
     }
 
@@ -877,6 +814,7 @@ class RefineSpeechWithAiUseCase(
             segments = sorted,
             candidates = newCharacters,
             referencedTempIds = referencedTempIds,
+            aiApplied = anyValidGroup,
         )
     }
 
@@ -1214,6 +1152,7 @@ class RefineSpeechWithAiUseCase(
         val segments: List<ChapterSpeechSegment>,
         val candidates: List<DiscoveredCharacterCandidate> = emptyList(),
         val referencedTempIds: Set<String> = emptySet(),
+        val aiApplied: Boolean = false,
     ) {
         fun apply(
             profilesById: Map<String, BookCharacterProfile>,

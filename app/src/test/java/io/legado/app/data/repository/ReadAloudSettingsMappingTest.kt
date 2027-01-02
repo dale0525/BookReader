@@ -130,6 +130,10 @@ private fun readAloudMappingSamples(): List<ReadAloudSettings> {
         audioPreDownloadNum = 66,
         capsuleAutoCollapse = false,
         ttsPreSynthesisConcurrency = 7,
+        audioCacheKeepChapters = 8,
+        lastReadAloudBookUrl = "book-last",
+        lastReadAloudChapterIndex = 9,
+        lastReadAloudChapterPosition = 123,
     )
     return listOf(
         base,
@@ -197,4 +201,8 @@ private fun ReadAloudSettings.expectedPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.contentSelectSpeakMod to contentSelectSpeakMode,
     PreferKey.audioPreDownloadNum to audioPreDownloadNum,
     PreferKey.ttsPreSynthesisConcurrency to ttsPreSynthesisConcurrency,
+    PreferKey.audioCacheKeepChapters to audioCacheKeepChapters,
+    PreferKey.lastReadAloudBookUrl to lastReadAloudBookUrl,
+    PreferKey.lastReadAloudChapterIndex to lastReadAloudChapterIndex,
+    PreferKey.lastReadAloudChapterPosition to lastReadAloudChapterPosition,
 )

@@ -68,6 +68,29 @@ data class BookVoiceBindingEntity(
 )
 
 @Entity(
+    tableName = "global_voice_bindings",
+    primaryKeys = ["subjectType", "subjectId"],
+    indices = [
+        Index(value = ["voiceId"]),
+    ],
+)
+data class GlobalVoiceBindingEntity(
+    val subjectType: String,
+    val subjectId: String,
+    val voiceId: String,
+    @ColumnInfo(defaultValue = "0")
+    val locked: Boolean = false,
+    @ColumnInfo(defaultValue = "user")
+    val source: String = "user",
+    @ColumnInfo(defaultValue = "1")
+    val confidence: Float = 1f,
+    @ColumnInfo(defaultValue = "0")
+    val createdAt: Long = 0L,
+    @ColumnInfo(defaultValue = "0")
+    val updatedAt: Long = 0L,
+)
+
+@Entity(
     tableName = "chapter_speech_analysis",
     indices = [
         Index(
@@ -86,6 +109,9 @@ data class ChapterSpeechAnalysisEntity(
     val resolverVersion: String,
     @ColumnInfo(defaultValue = "")
     val characterRevision: String = "",
+    @ColumnInfo(defaultValue = "rule")
+    val analysisKind: String = "rule",
+    val aiCompletedAt: Long? = null,
     @ColumnInfo(defaultValue = "pending")
     val status: String = "pending",
     @ColumnInfo(defaultValue = "")

@@ -35,6 +35,8 @@ class AnalyzeChapterSpeechUseCaseTest {
         assertFalse(first.fromCache)
         assertTrue(second.fromCache)
         assertEquals(SpeechAnalysisStatus.Partial, first.analysis.status)
+        assertEquals("rule", first.analysis.analysisKind)
+        assertEquals(null, first.analysis.aiCompletedAt)
         assertEquals(first.analysis.id, second.analysis.id)
         assertEquals(first.segments.map { it.id }, second.segments.map { it.id })
         assertEquals(paragraphs.single().text, first.segments.joinToString("") { it.text })

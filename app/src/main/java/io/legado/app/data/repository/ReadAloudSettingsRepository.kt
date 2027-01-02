@@ -29,7 +29,10 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
         get() = AppConfigStore.preferences.toReadAloudSettings()
 
     override val settings: Flow<ReadAloudSettings> = AppConfigStore.preferencesFlow
-        .onStart { ensureAudioPreDownloadNumMigrated() }
+        .onStart {
+            ensureAudioPreDownloadNumMigrated()
+            ensureAudioCacheKeepChaptersMigrated()
+        }
         .map { preferences ->
             preferences.toReadAloudSettings()
         }
@@ -120,6 +123,100 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
         )
     }
 
+    /**
+     * 一次性迁移旧 audioCacheCleanTime → audioCacheKeepChapters：
+     * 旧值 0 表示即听即焚（新值 0），旧值 >0 统一迁到默认保留 10 章；已迁移后不再覆盖用户新值。
+     */
+    override suspend fun ensureAudioCacheKeepChaptersMigrated() {
+        try {
+            AppConfigStore.atomicUpdateAndAwait(
+                read = { preferences ->
+                    AudioCacheKeepChaptersMigrationSnapshot(
+                        settings = preferences.toReadAloudSettings(),
+                        migrated = preferences.compatDsValue(
+                            ReadAloudKeys.AudioCacheKeepChaptersMigrated,
+                            false,
+                        ),
+                        hasKeepKey = ReadAloudKeys.AudioCacheKeepChapters in preferences,
+                        legacyCleanTime = preferences.compatDsValue(
+                            ReadAloudKeys.AudioCacheCleanTime,
+                            Int.MIN_VALUE,
+                        ).takeUnless { it == Int.MIN_VALUE },
+                    )
+                },
+                toPrefMap = { snapshot ->
+                    buildMap {
+                        putAll(snapshot.settings.toPrefMap())
+                        if (!snapshot.hasKeepKey) remove(PreferKey.audioCacheKeepChapters)
+                        put(AUDIO_CACHE_KEEP_CHAPTERS_MIGRATION_KEY, snapshot.migrated)
+                    }
+                },
+                transform = { snapshot ->
+                    when {
+                        snapshot.migrated -> snapshot
+                        snapshot.hasKeepKey -> snapshot.copy(migrated = true)
+                        else -> snapshot.copy(
+                            settings = snapshot.settings.copy(
+                                audioCacheKeepChapters = snapshot.legacyCleanTime
+                                    ?.let { legacy -> if (legacy <= 0) 0 else 10 }
+                                    ?: ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT
+                            ),
+                            migrated = true,
+                            hasKeepKey = true,
+                        )
+                    }
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.put("听书缓存保留章节数迁移失败，保留回退值并在下次重试", e)
+        }
+    }
+
+    override suspend fun setAudioCacheKeepChapters(value: Int) {
+        AppConfigStore.putAllAndAwait(
+            mapOf(
+                PreferKey.audioCacheKeepChapters to value.coerceIn(
+                    ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN,
+                    ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MAX,
+                ),
+                AUDIO_CACHE_KEEP_CHAPTERS_MIGRATION_KEY to true,
+            )
+        )
+    }
+
+    override suspend fun saveLastReadAloudPosition(
+        bookUrl: String,
+        chapterIndex: Int,
+        chapterPosition: Int,
+    ) {
+        AppConfigStore.putAllAndAwait(
+            mapOf(
+                PreferKey.lastReadAloudBookUrl to bookUrl,
+                PreferKey.lastReadAloudChapterIndex to chapterIndex,
+                PreferKey.lastReadAloudChapterPosition to chapterPosition.coerceAtLeast(0),
+            )
+        )
+    }
+
+    override suspend fun clearLastReadAloudPosition() {
+        AppConfigStore.putAllAndAwait(
+            mapOf(
+                PreferKey.lastReadAloudBookUrl to null,
+                PreferKey.lastReadAloudChapterIndex to -1,
+                PreferKey.lastReadAloudChapterPosition to 0,
+            )
+        )
+    }
+
+    private data class AudioCacheKeepChaptersMigrationSnapshot(
+        val settings: ReadAloudSettings,
+        val migrated: Boolean,
+        val hasKeepKey: Boolean,
+        val legacyCleanTime: Int?,
+    )
+
     private data class AudioPreDownloadMigrationSnapshot(
         val settings: ReadAloudSettings,
         val migrated: Boolean,
@@ -164,6 +261,9 @@ class ReadAloudSettingsRepository : ReadAloudSettingsGateway {
 
         /** 一次性 fallback 迁移标记：旧的 ReadSettings.preDownloadNum 只在未迁移时作为初值。 */
         const val AUDIO_PRE_DOWNLOAD_NUM_MIGRATION_KEY = "audioPreDownloadNumMigrated"
+
+        /** 一次性迁移标记：旧 audioCacheCleanTime 只在未迁移时作为初值。 */
+        const val AUDIO_CACHE_KEEP_CHAPTERS_MIGRATION_KEY = "audioCacheKeepChaptersMigrated"
     }
 }
 
@@ -172,6 +272,7 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
     voicePreviewText = compatDsString(PreferKey.voicePreviewText),
     ttsParagraphInterval = compatDsValue(ReadAloudKeys.TtsParagraphInterval, 0),
     audioCacheCleanTime = compatDsValue(ReadAloudKeys.AudioCacheCleanTime, 10),
+    audioCacheKeepChapters = compatAudioCacheKeepChapters(),
     ignoreAudioFocus = compatDsValue(ReadAloudKeys.IgnoreAudioFocus, false),
     mediaButtonOnExit = compatDsValue(ReadAloudKeys.MediaButtonOnExit, true),
     readAloudByMediaButton = compatDsValue(ReadAloudKeys.ReadAloudByMediaButton, false),
@@ -220,6 +321,10 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
         ReadAloudSettings.TTS_CONCURRENCY_MIN,
         ReadAloudSettings.TTS_CONCURRENCY_MAX,
     ),
+    lastReadAloudBookUrl = compatDsString(PreferKey.lastReadAloudBookUrl),
+    lastReadAloudChapterIndex = compatDsValue(ReadAloudKeys.LastReadAloudChapterIndex, -1),
+    lastReadAloudChapterPosition = compatDsValue(ReadAloudKeys.LastReadAloudChapterPosition, 0)
+        .coerceAtLeast(0),
 )
 
 /**
@@ -261,6 +366,28 @@ private fun Preferences.compatAudioPreDownloadNum(): Int {
             ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MIN,
             ReadAloudSettings.AUDIO_PRE_DOWNLOAD_NUM_MAX,
         )
+    }
+}
+
+/**
+ * 普通缓存保留章节数：新键优先并钳制 0..100；新键缺失且未迁移时回退旧 audioCacheCleanTime
+ * （旧 0 保持 0，旧 >0 迁移为默认 10）。迁移标记阻止每次重启覆盖用户新值。
+ */
+private fun Preferences.compatAudioCacheKeepChapters(): Int {
+    if (ReadAloudKeys.AudioCacheKeepChapters in this) {
+        return (get(ReadAloudKeys.AudioCacheKeepChapters) ?: 10).coerceIn(
+            ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN,
+            ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MAX,
+        )
+    }
+    if (compatDsValue(ReadAloudKeys.AudioCacheKeepChaptersMigrated, false)) {
+        return ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT
+    }
+    val legacy = compatDsValue(ReadAloudKeys.AudioCacheCleanTime, Int.MIN_VALUE)
+    return when {
+        legacy == Int.MIN_VALUE -> ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT
+        legacy <= 0 -> 0
+        else -> ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT
     }
 }
 
@@ -306,11 +433,24 @@ internal fun ReadAloudSettings.toPrefMap(): Map<String, Any?> = mapOf(
         ReadAloudSettings.TTS_CONCURRENCY_MIN,
         ReadAloudSettings.TTS_CONCURRENCY_MAX,
     ),
+    PreferKey.audioCacheKeepChapters to audioCacheKeepChapters.coerceIn(
+        ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN,
+        ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MAX,
+    ),
+    PreferKey.lastReadAloudBookUrl to lastReadAloudBookUrl,
+    PreferKey.lastReadAloudChapterIndex to lastReadAloudChapterIndex,
+    PreferKey.lastReadAloudChapterPosition to lastReadAloudChapterPosition.coerceAtLeast(0),
 )
 
 private object ReadAloudKeys {
     val TtsParagraphInterval = intPreferencesKey(PreferKey.ttsParagraphInterval)
     val AudioCacheCleanTime = intPreferencesKey(PreferKey.audioCacheCleanTime)
+    val AudioCacheKeepChapters = intPreferencesKey(PreferKey.audioCacheKeepChapters)
+    val AudioCacheKeepChaptersMigrated = booleanPreferencesKey(
+        ReadAloudSettingsRepository.AUDIO_CACHE_KEEP_CHAPTERS_MIGRATION_KEY
+    )
+    val LastReadAloudChapterIndex = intPreferencesKey(PreferKey.lastReadAloudChapterIndex)
+    val LastReadAloudChapterPosition = intPreferencesKey(PreferKey.lastReadAloudChapterPosition)
     val IgnoreAudioFocus = booleanPreferencesKey(PreferKey.ignoreAudioFocus)
     val MediaButtonOnExit = booleanPreferencesKey(PreferKey.mediaButtonOnExit)
     val ReadAloudByMediaButton = booleanPreferencesKey(PreferKey.readAloudByMediaButton)

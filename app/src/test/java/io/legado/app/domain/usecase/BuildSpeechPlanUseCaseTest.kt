@@ -4,6 +4,7 @@ import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
+import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
@@ -389,6 +390,166 @@ class BuildSpeechPlanUseCaseTest {
         assertEquals("missing-voice", notices.single().requestedVoiceId)
     }
 
+    @Test
+    fun `global narrator default is used when book has no narrator binding`() = runBlocking {
+        val globalNarrator = voice("global-narrator")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(globalNarrator),
+            bindings = emptyList(),
+            globalBindings = listOf(
+                GlobalVoiceBinding(
+                    subjectType = GlobalVoiceBinding.SUBJECT_NARRATOR,
+                    subjectId = GlobalVoiceBinding.SUBJECT_NARRATOR,
+                    voiceId = globalNarrator.id,
+                ),
+            ),
+        )
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(segment(SpeechRoleType.Narrator, null)),
+        ).single()
+
+        assertEquals(globalNarrator, plan.voice)
+        assertTrue(
+            "global narrator must not be persisted as a book auto binding",
+            gateway.upsertedBindings.none { it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR },
+        )
+    }
+
+    @Test
+    fun `global generic role default resolves by gender before auto casting`() = runBlocking {
+        val maleVoice = voice("global-male")
+        val narratorVoice = voice("narrator")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(maleVoice, narratorVoice),
+            bindings = listOf(
+                binding(BookVoiceBinding.SUBJECT_NARRATOR, BookVoiceBinding.SUBJECT_NARRATOR, narratorVoice.id),
+            ),
+            globalBindings = listOf(
+                GlobalVoiceBinding(
+                    subjectType = GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE,
+                    subjectId = GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE,
+                    voiceId = maleVoice.id,
+                ),
+            ),
+        )
+        val performance = CharacterPerformanceProfile(
+            characterId = "character-1",
+            voiceGender = "male",
+        )
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(segment(SpeechRoleType.Character, performance.characterId)),
+            characterPerformances = mapOf(performance.characterId to performance),
+        ).single()
+
+        assertEquals(maleVoice, plan.voice)
+        assertTrue(
+            "global role default must not create a book auto binding",
+            gateway.upsertedBindings.none { it.subjectType == BookVoiceBinding.SUBJECT_CHARACTER },
+        )
+    }
+
+    @Test
+    fun `book generic role binding overrides global role default`() = runBlocking {
+        val bookVoice = voice("book-female")
+        val globalVoice = voice("global-female")
+        val narratorVoice = voice("narrator")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(bookVoice, globalVoice, narratorVoice),
+            bindings = listOf(
+                binding(
+                    BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
+                    BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
+                    bookVoice.id,
+                ),
+                binding(BookVoiceBinding.SUBJECT_NARRATOR, BookVoiceBinding.SUBJECT_NARRATOR, narratorVoice.id),
+            ),
+            globalBindings = listOf(
+                GlobalVoiceBinding(
+                    subjectType = GlobalVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
+                    subjectId = GlobalVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
+                    voiceId = globalVoice.id,
+                ),
+            ),
+        )
+        val performance = CharacterPerformanceProfile(
+            characterId = "character-1",
+            voiceGender = "female",
+        )
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(segment(SpeechRoleType.Character, performance.characterId)),
+            characterPerformances = mapOf(performance.characterId to performance),
+        ).single()
+
+        assertEquals(bookVoice, plan.voice)
+    }
+
+    @Test
+    fun `invalid global role binding reports fallback instead of silently auto casting`() = runBlocking {
+        val narratorVoice = voice("narrator")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(narratorVoice),
+            bindings = listOf(
+                binding(BookVoiceBinding.SUBJECT_NARRATOR, BookVoiceBinding.SUBJECT_NARRATOR, narratorVoice.id),
+            ),
+            globalBindings = listOf(
+                GlobalVoiceBinding(
+                    subjectType = GlobalVoiceBinding.SUBJECT_UNKNOWN,
+                    subjectId = GlobalVoiceBinding.SUBJECT_UNKNOWN,
+                    voiceId = "missing-global-voice",
+                ),
+            ),
+        )
+        val performance = CharacterPerformanceProfile(
+            characterId = "character-1",
+            voiceGender = "unknown",
+        )
+        val notices = mutableListOf<ReadAloudDegradeState.VoiceFallbackNotice>()
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(segment(SpeechRoleType.Character, performance.characterId)),
+            characterPerformances = mapOf(performance.characterId to performance),
+            onVoiceFallback = { notices += it },
+        ).single()
+
+        assertEquals(narratorVoice, plan.voice)
+        assertEquals(1, notices.size)
+        assertEquals("missing-global-voice", notices.single().requestedVoiceId)
+        assertTrue(gateway.upsertedBindings.isEmpty())
+    }
+
+    @Test
+    fun `unknown speaker uses global unknown default voice`() = runBlocking {
+        val unknownVoice = voice("global-unknown")
+        val narratorVoice = voice("narrator")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(unknownVoice, narratorVoice),
+            bindings = listOf(
+                binding(BookVoiceBinding.SUBJECT_NARRATOR, BookVoiceBinding.SUBJECT_NARRATOR, narratorVoice.id),
+            ),
+            globalBindings = listOf(
+                GlobalVoiceBinding(
+                    subjectType = GlobalVoiceBinding.SUBJECT_UNKNOWN,
+                    subjectId = GlobalVoiceBinding.SUBJECT_UNKNOWN,
+                    voiceId = unknownVoice.id,
+                ),
+            ),
+        )
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(segment(SpeechRoleType.Unknown, null)),
+        ).single()
+
+        assertEquals(unknownVoice, plan.voice)
+    }
+
     private fun voice(id: String) = ReadAloudVoice(
         id = id,
         engineType = "http",
@@ -423,8 +584,10 @@ class BuildSpeechPlanUseCaseTest {
 private class FakeVoiceGateway(
     private val voices: List<ReadAloudVoice>,
     bindings: List<BookVoiceBinding>,
+    globalBindings: List<GlobalVoiceBinding> = emptyList(),
 ) : ReadAloudVoiceGateway {
     private val storedBindings = bindings.toMutableList()
+    private val storedGlobalBindings = globalBindings.toMutableList()
     val upsertedBindings = mutableListOf<BookVoiceBinding>()
 
     override suspend fun <T> withTransaction(block: suspend () -> T): T = block()
@@ -458,5 +621,29 @@ private class FakeVoiceGateway(
         storedBindings.removeAll {
             it.subjectType == binding.subjectType && it.subjectId == binding.subjectId
         }
+    }
+    override fun observeGlobalBindings(): Flow<List<GlobalVoiceBinding>> =
+        flowOf(storedGlobalBindings.toList())
+    override suspend fun getGlobalBindings(): List<GlobalVoiceBinding> =
+        storedGlobalBindings.toList()
+    override suspend fun getGlobalBinding(
+        subjectType: String,
+        subjectId: String,
+    ): GlobalVoiceBinding? = storedGlobalBindings.firstOrNull {
+        it.subjectType == subjectType && it.subjectId == subjectId
+    }
+    override suspend fun upsertGlobalBinding(binding: GlobalVoiceBinding) {
+        storedGlobalBindings.removeAll {
+            it.subjectType == binding.subjectType && it.subjectId == binding.subjectId
+        }
+        storedGlobalBindings += binding
+    }
+    override suspend fun deleteGlobalBinding(binding: GlobalVoiceBinding) {
+        storedGlobalBindings.removeAll {
+            it.subjectType == binding.subjectType && it.subjectId == binding.subjectId
+        }
+    }
+    override suspend fun clearGlobalBindings() {
+        storedGlobalBindings.clear()
     }
 }

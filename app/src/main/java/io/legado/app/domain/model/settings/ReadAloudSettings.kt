@@ -96,6 +96,12 @@ data class ReadAloudSettings(
     val contentSelectSpeakMode: Int = 0,
     val audioPreDownloadNum: Int = 10,
     val ttsPreSynthesisConcurrency: Int = TTS_CONCURRENCY_DEFAULT,
+    /** 普通章节音频/章节分析缓存按 LRU 保留的章节数（0..100；0 = 退出朗读即清理）。 */
+    val audioCacheKeepChapters: Int = AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT,
+    /** 最近一次显式停止朗读时的书/章/章内位置；null / -1 表示尚未记录。 */
+    val lastReadAloudBookUrl: String? = null,
+    val lastReadAloudChapterIndex: Int = -1,
+    val lastReadAloudChapterPosition: Int = 0,
 ) {
     /**
      * 当前生效的 TTS 并发数：复用既有偏好键 [ttsPreSynthesisConcurrency]，
@@ -113,5 +119,8 @@ data class ReadAloudSettings(
         const val TTS_CONCURRENCY_MIN = 1
         const val TTS_CONCURRENCY_MAX = 16
         const val TTS_CONCURRENCY_DEFAULT = 5
+        const val AUDIO_CACHE_KEEP_CHAPTERS_MIN = 0
+        const val AUDIO_CACHE_KEEP_CHAPTERS_MAX = 100
+        const val AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT = 10
     }
 }

@@ -24,6 +24,7 @@ import io.legado.app.data.dao.BookMarkingDao
 import io.legado.app.data.dao.BookSourceDao
 import io.legado.app.data.dao.BookmarkDao
 import io.legado.app.data.dao.CacheDao
+import io.legado.app.data.dao.ChapterCacheDao
 import io.legado.app.data.dao.BookCastMemoryDao
 import io.legado.app.data.dao.CastCharacterDao
 import io.legado.app.data.dao.VoicePoolDao
@@ -85,6 +86,9 @@ import io.legado.app.data.entities.BookVoiceBindingEntity
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.ChapterSpeechAnalysisEntity
+import io.legado.app.data.entities.ChapterAudioCacheEntity
+import io.legado.app.data.entities.ChapterCacheAccessEntity
+import io.legado.app.data.entities.GlobalVoiceBindingEntity
 import io.legado.app.data.entities.BookCastMemory
 import io.legado.app.data.entities.CastCharacter
 import io.legado.app.data.entities.VoicePoolEntity
@@ -133,7 +137,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 136,
+    version = 137,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -154,7 +158,8 @@ val appDb by lazy {
         BgmTrackEntity::class,
         BgmPoolEntity::class, BgmPoolMember::class, BgmPoolGroupEntity::class,
         BgmSceneMark::class, VoiceEffectPreset::class,
-        BookMarking::class, ReadAloudAudioDownload::class, RegexCastRule::class, RegexCastGroup::class],
+        BookMarking::class, ReadAloudAudioDownload::class, RegexCastRule::class, RegexCastGroup::class,
+        ChapterCacheAccessEntity::class, ChapterAudioCacheEntity::class, GlobalVoiceBindingEntity::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -288,6 +293,9 @@ val appDb by lazy {
         // 四列都是 NULL，解析口径见 HighlightRule.colorsFor。
         // 上游把它放在 134→135，但 135 已被 fork 的下载记录改动占用，顺延到 136。
         AutoMigration(from = 135, to = 136),
+        // 137：章节分析补充 analysisKind / aiCompletedAt 完成态字段；新增章节缓存访问/音频清单
+        // 与全局默认音色绑定表，均为新增表/可空或带默认值列，AutoMigration 可完整处理。
+        AutoMigration(from = 136, to = 137),
     ]
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -300,6 +308,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val bookKnowledgeDao: BookKnowledgeDao
     abstract val readAloudVoiceDao: ReadAloudVoiceDao
     abstract val chapterSpeechDao: ChapterSpeechDao
+    abstract val chapterCacheDao: ChapterCacheDao
     abstract val chapterRoleAssignmentDao: ChapterRoleAssignmentDao
     abstract val castCharacterDao: CastCharacterDao
     abstract val bookCastMemoryDao: BookCastMemoryDao
