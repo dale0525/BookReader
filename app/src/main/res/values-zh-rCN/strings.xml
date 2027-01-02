@@ -3711,7 +3711,7 @@
     <string name="hyper_os4_components">HyperOS 4 风格组件</string>
     <string name="hyper_os4_components_summary">在 Miuix 主题下使用玻璃顶栏、标签页与下拉菜单。需要 Android 13 与系统模糊支持。</string>
     <string name="global_default_casting_title">全局默认人物配音</string>
-    <string name="global_default_casting_entry_summary">默认旁白、通用男声、通用女声与未知角色默认音色，本书可独立覆盖</string>
+    <string name="global_default_casting_entry_summary">默认旁白、通用男声、通用女声与未知角色默认音色，单本书可独立覆盖</string>
     <string name="global_default_casting_configured_count">已配置 %1$d/4</string>
     <string name="global_default_casting_screen_summary">默认对所有书籍生效；在单本书的人物配音页可对特定槽位或角色独立覆盖。</string>
     <string name="global_default_casting_slot_narrator">默认旁白</string>

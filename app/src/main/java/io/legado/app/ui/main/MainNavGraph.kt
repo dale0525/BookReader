@@ -1891,7 +1891,17 @@ fun MainActivity.mainEntryProvider(
         GlobalDefaultCastingRouteScreen(
             onBack = { onNavigateBack() },
             onOpenGlobalSettings = {
-                pushRoute(MainRouteGlobalReadAloudSettings)
+                val settingsIndex = backStack.indexOfLast {
+                    it is MainRouteGlobalReadAloudSettings
+                }
+                if (settingsIndex >= 0) {
+                    while (backStack.lastIndex > settingsIndex) {
+                        backStack.removeAt(backStack.lastIndex)
+                    }
+                    navRouteTracker.onBackStackChanged(backStack)
+                } else {
+                    onNavigateBack()
+                }
             },
         )
     }

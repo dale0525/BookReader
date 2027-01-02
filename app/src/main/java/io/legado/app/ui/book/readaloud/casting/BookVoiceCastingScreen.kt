@@ -618,13 +618,6 @@ private fun VoiceCastingCard(
     dragging: Boolean = false,
 ) {
     val title = subjectTitle(item.kind, item.name)
-    val voiceName = shortenVoiceName(item.voiceName)
-    val voiceText = when {
-        !item.hasBinding -> stringResource(R.string.voice_not_assigned)
-        item.voiceAvailable -> voiceName
-        voiceName.isNotBlank() -> stringResource(R.string.voice_unavailable_named, voiceName)
-        else -> stringResource(R.string.voice_unavailable)
-    }
     val isCharacter = item.kind == CastingSubjectKind.Character
     // 人物档案上那份头像（人物详情里设的）在这里也要露脸：一屏角色靠脸认比靠名字快，
     // 取不到图（链接失效、文件被清）就退回默认图标，不留空圈。
@@ -694,6 +687,13 @@ private fun VoiceCastingCard(
                         },
                     )
                 } else {
+                    val voiceName = shortenVoiceName(item.voiceName)
+                    val voiceText = when {
+                        !item.hasBinding -> stringResource(R.string.voice_not_assigned)
+                        item.voiceAvailable -> voiceName
+                        voiceName.isNotBlank() -> stringResource(R.string.voice_unavailable_named, voiceName)
+                        else -> stringResource(R.string.voice_unavailable)
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         if (item.description.isNotBlank()) {
                             Row(
@@ -798,11 +798,7 @@ private fun VoiceCastingCard(
                     },
                     onCancel = onToggleEdit,
                     onBrowseFishVoice = onBrowseFishVoice,
-                    defaultLabel = if (item.kind != CastingSubjectKind.Narrator) {
-                        stringResource(R.string.book_casting_follow_global)
-                    } else {
-                        null
-                    },
+                    defaultLabel = stringResource(R.string.book_casting_follow_global),
                 )
             }
         }
@@ -846,7 +842,13 @@ private fun BookSlotInheritanceContent(
     val slotLabel = subjectTitle(item.kind, item.name)
     val restoreDesc = stringResource(R.string.book_casting_restore_follow_global_desc, slotLabel)
     val voiceLabel = when {
-        item.hasBinding -> item.voiceName.ifBlank { stringResource(R.string.voice_not_assigned) }
+        item.hasBinding && item.voiceAvailable -> item.voiceName.ifBlank {
+            stringResource(R.string.voice_not_assigned)
+        }
+        item.hasBinding && item.voiceName.isNotBlank() -> {
+            stringResource(R.string.voice_unavailable_named, item.voiceName)
+        }
+        item.hasBinding -> stringResource(R.string.voice_unavailable)
         item.globalVoiceName.isNotBlank() -> {
             stringResource(R.string.book_casting_follow_global_voice, item.globalVoiceName)
         }
@@ -862,9 +864,7 @@ private fun BookSlotInheritanceContent(
                 LegadoTheme.colorScheme.onSurfaceVariant
             },
             softWrap = true,
-            modifier = Modifier
-                .testTag("casting_slot_status_${item.subjectId}")
-                .semantics { stateDescription = statusText },
+            modifier = Modifier.testTag("casting_slot_status_${item.subjectId}"),
         )
         AppText(
             text = voiceLabel,

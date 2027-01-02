@@ -3055,7 +3055,7 @@
     <string name="merge_characters_confirm_title">確認合併角色</string>
     <string name="merge_characters_confirm_summary">將「%1$s」合併到「%2$s」，請確認以下後果：</string>
     <string name="merge_characters_consequence_1">1. 保留目標主角色名稱與音色（目標未綁定時繼承來源角色音色）。</string>
-    <string name="merge_characters_consequence_2">2. 來源角色名稱及其別名自動併入目標主角色別名列表，後續新章節自動歸並。</string>
+    <string name="merge_characters_consequence_2">2. 來源角色名稱及其別名自動併入目標主角色別名列表，後續新章節自動歸併。</string>
     <string name="merge_characters_consequence_3">3. 歷史已快取台詞歸屬自動遷至目標主角色。</string>
     <string name="merge_characters_consequence_4">4. 來源角色從列表移除，此操作不可撤銷。</string>
     <string name="merge_characters_confirm_action">確認合併</string>

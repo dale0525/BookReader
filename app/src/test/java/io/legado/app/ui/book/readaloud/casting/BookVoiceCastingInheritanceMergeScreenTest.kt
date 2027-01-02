@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -11,13 +12,15 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.performScrollToNode
 import io.legado.app.R
 import io.legado.app.domain.model.settings.AppShellSettings
@@ -25,6 +28,7 @@ import io.legado.app.domain.model.settings.AppUiConfiguration
 import io.legado.app.ui.theme.AppTheme
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.emptyFlow
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -50,21 +54,27 @@ class BookVoiceCastingInheritanceMergeScreenTest {
 
     private fun setContent(
         initial: BookVoiceCastingUiState,
+        fontScale: Float = 1f,
         onIntent: (BookVoiceCastingIntent) -> Unit = {},
     ): MutableState<BookVoiceCastingUiState> {
         RuntimeEnvironment.getApplication().injectAsAppCtx()
         val holder = mutableStateOf(initial)
         compose.setContent {
             CompositionLocalProvider(LocalInspectionMode provides true) {
-                AppTheme(materialConfiguration, applyBackground = false) {
-                    BookVoiceCastingScreen(
-                        state = holder.value,
-                        onIntent = onIntent,
-                        effects = emptyFlow(),
-                        onBack = {},
-                        onManageCloudTts = {},
-                        onOpenCharacterDetail = {},
-                    )
+                val baseDensity = LocalDensity.current.density
+                CompositionLocalProvider(
+                    LocalDensity provides Density(density = baseDensity, fontScale = fontScale)
+                ) {
+                    AppTheme(materialConfiguration, applyBackground = false) {
+                        BookVoiceCastingScreen(
+                            state = holder.value,
+                            onIntent = onIntent,
+                            effects = emptyFlow(),
+                            onBack = {},
+                            onManageCloudTts = {},
+                            onOpenCharacterDetail = {},
+                        )
+                    }
                 }
             }
         }
@@ -233,11 +243,9 @@ class BookVoiceCastingInheritanceMergeScreenTest {
             }
             compose.onNodeWithText(app.getString(resId)).assertIsDisplayed()
         }
-        // 不可撤销文案明示
-        assertTrue(
-            app.getString(R.string.merge_characters_consequence_4).contains("不可撤销") ||
-                app.getString(R.string.merge_characters_consequence_4).contains("undone")
-        )
+        // 不可撤销文案完整渲染在屏幕上
+        compose.onNodeWithTag("merge_consequence_4", useUnmergedTree = true)
+            .assertTextEquals(app.getString(R.string.merge_characters_consequence_4))
 
         val rootBottom = compose.onAllNodes(androidx.compose.ui.test.isRoot())
             .fetchSemanticsNodes().maxOf { it.boundsInRoot.bottom }
@@ -252,5 +260,112 @@ class BookVoiceCastingInheritanceMergeScreenTest {
         val cancelButton = compose.onNodeWithText(app.getString(R.string.cancel))
         cancelButton.assertIsDisplayed()
         assertTrue(cancelButton.fetchSemanticsNode().boundsInRoot.bottom <= rootBottom)
+    }
+
+    @Test
+    fun `book override unavailable voice renders named and generic unavailable hints`() {
+        val app = RuntimeEnvironment.getApplication()
+        val items = persistentListOf(
+            VoiceCastingItemUi(
+                subjectType = "unknown_male",
+                subjectId = "unknown_male",
+                kind = CastingSubjectKind.UnknownMale,
+                name = "",
+                hasBinding = true,
+                voiceId = "v-disabled",
+                voiceName = "被禁用的男声甲",
+                voiceAvailable = false,
+                globalVoiceName = "全局男声",
+            ),
+            VoiceCastingItemUi(
+                subjectType = "unknown_female",
+                subjectId = "unknown_female",
+                kind = CastingSubjectKind.UnknownFemale,
+                name = "",
+                hasBinding = true,
+                voiceId = "",
+                voiceName = "",
+                voiceAvailable = false,
+                globalVoiceName = "全局女声",
+            ),
+        )
+        setContent(
+            initial = BookVoiceCastingUiState(
+                bookUrl = "book://unavailable",
+                isLoading = false,
+                items = items,
+            )
+        )
+        compose.onNodeWithText(
+            app.getString(R.string.voice_unavailable_named, "被禁用的男声甲")
+        ).assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.voice_unavailable))
+            .assertIsDisplayed()
+        compose.onNodeWithTag("restore_follow_global_unknown_male", useUnmergedTree = true)
+            .assertIsDisplayed()
+        compose.onNodeWithTag("restore_follow_global_unknown_female", useUnmergedTree = true)
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `isMerging confirm disables confirm and removes cancel even at large fontScale`() {
+        val app = RuntimeEnvironment.getApplication()
+        val intents = mutableListOf<BookVoiceCastingIntent>()
+        val longName = "大字号下的超长角色名称甲乙丙丁戊己庚辛壬癸用来检验按钮不被挤出屏幕"
+        val base = baseItems().map { item ->
+            when (item.subjectId) {
+                "c1" -> item.copy(name = longName)
+                "c2" -> item.copy(name = longName + "目标")
+                else -> item
+            }
+        }
+        val holder = setContent(
+            initial = BookVoiceCastingUiState(
+                bookUrl = "book://merging",
+                isLoading = false,
+                items = persistentListOf(base[0], base[1], base[2], base[3]),
+                canMergeCharacters = true,
+                mergeFlow = MergeCharactersFlowUi(
+                    sourceId = "c1",
+                    targetId = "c2",
+                    confirming = true,
+                    isMerging = false,
+                ),
+            ),
+            fontScale = 2f,
+            onIntent = { intents += it },
+        )
+        compose.waitForIdle()
+        val rootBottom = compose.onAllNodes(androidx.compose.ui.test.isRoot())
+            .fetchSemanticsNodes().maxOf { it.boundsInRoot.bottom }
+        val confirmText = app.getString(R.string.merge_characters_confirm_action)
+        val confirmNode = compose.onNodeWithText(confirmText)
+        confirmNode.assertIsDisplayed().assertIsEnabled()
+        assertTrue(confirmNode.fetchSemanticsNode().boundsInRoot.bottom <= rootBottom)
+        confirmNode.performClick()
+        assertTrue(BookVoiceCastingIntent.ConfirmMergeCharacters in intents)
+
+        holder.value = holder.value.copy(
+            mergeFlow = holder.value.mergeFlow!!.copy(isMerging = true)
+        )
+        compose.waitForIdle()
+
+        val mergingNode = compose.onNodeWithText(
+            app.getString(R.string.merge_characters_merging)
+        )
+        mergingNode.assertIsDisplayed().assertIsNotEnabled()
+        assertTrue(mergingNode.fetchSemanticsNode().boundsInRoot.bottom <= rootBottom)
+        mergingNode.performClick()
+        assertEquals(
+            1,
+            intents.count { it is BookVoiceCastingIntent.ConfirmMergeCharacters },
+        )
+        // isMerging 时取消按钮不渲染
+        compose.onAllNodesWithText(app.getString(R.string.cancel)).assertCountEquals(0)
+
+        // 长后果文案在大字号下仍可滚动查看
+        compose.onNodeWithTag("merge_consequence_4", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 }

@@ -5,6 +5,8 @@ import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.data.entities.GlobalVoiceBindingEntity
 import io.legado.app.data.repository.ReadAloudVoiceRepository
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
+import io.legado.app.domain.gateway.ReadAloudVoiceGateway
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -15,6 +17,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -225,6 +229,163 @@ class GlobalDefaultCastingViewModelTest {
             !vm.uiState.value.slots.first { it.subject == "narrator" }.hasBinding
         }
         assertNull(voiceGateway.getGlobalBinding("narrator", "narrator"))
+    }
+
+    @Test
+    fun `AddAndSelectFishVoice commits atomically and rolls back voice on binding failure`() = runTest {
+        val vm = GlobalDefaultCastingViewModel(settingsGateway, voiceGateway)
+        waitUntil { !vm.uiState.value.isLoading }
+        val descriptor = CloudTtsVoiceDescriptor(id = "spk-fish-ok", displayName = "在线男声一号")
+        vm.onIntent(
+            GlobalDefaultCastingIntent.AddAndSelectFishVoice(
+                subject = GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE,
+                engineId = "fish-test",
+                descriptor = descriptor,
+            )
+        )
+        waitUntil {
+            vm.uiState.value.slots.first { it.subject == GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE }.hasBinding
+        }
+        val maleSlot = vm.uiState.value.slots.first { it.subject == GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE }
+        assertEquals("在线男声一号", maleSlot.voiceName)
+        assertEquals(voiceGateway.getVoice(maleSlot.voiceId)?.speakerId, "spk-fish-ok")
+        assertEquals(
+            maleSlot.voiceId,
+            voiceGateway.getGlobalBinding("unknown_male", "unknown_male")?.voiceId,
+        )
+
+        // 绑定失败时同事务回滚新插入的 Fish 音色，不留孤儿音色
+        val failingGateway = object : ReadAloudVoiceGateway by voiceGateway {
+            override suspend fun upsertGlobalBinding(binding: GlobalVoiceBinding) {
+                throw IllegalStateException("模拟全局绑定写入失败")
+            }
+        }
+        val failVm = GlobalDefaultCastingViewModel(settingsGateway, failingGateway)
+        val toasts = mutableListOf<String>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            failVm.effects.collect { effect ->
+            if (effect is GlobalDefaultCastingEffect.ShowToast) toasts += effect.message
+        }
+        }
+        waitUntil { !failVm.uiState.value.isLoading }
+        val failDescriptor = CloudTtsVoiceDescriptor(id = "spk-fish-orphan", displayName = "孤儿候选音色")
+        val expectedId = io.legado.app.domain.model.readaloud.SpeechIdentity.voiceId(
+            ReadAloudVoice.ENGINE_CLOUD, "fish-test", failDescriptor.id,
+        )
+        failVm.onIntent(
+            GlobalDefaultCastingIntent.AddAndSelectFishVoice(
+                subject = GlobalVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
+                engineId = "fish-test",
+                descriptor = failDescriptor,
+            )
+        )
+        waitUntil { toasts.contains("模拟全局绑定写入失败") }
+        assertNull(voiceGateway.getVoice(expectedId))
+        assertNull(voiceGateway.getGlobalBinding("unknown_female", "unknown_female"))
+    }
+
+    @Test
+    fun `ttsEngine pointing to disabled or deleted voice reports unavailable and keeps name`() = runTest {
+        val v = seedVoice("voice-del", "spk-del", "即将失效的旁白")
+        val json = GSON.toJson(
+            ReadAloudEngineSelection(
+                engineType = v.engineType,
+                engineId = v.engineId,
+                speakerId = v.speakerId,
+                displayName = v.displayName,
+            )
+        )
+        settingsGateway.update { it.copy(ttsEngine = json) }
+        val vm = GlobalDefaultCastingViewModel(settingsGateway, voiceGateway)
+        waitUntil {
+            vm.uiState.value.slots.firstOrNull { it.subject == "narrator" }?.voiceId == v.id
+        }
+        assertTrue(vm.uiState.value.slots.first { it.subject == "narrator" }.voiceAvailable)
+
+        // 禁用音色：ttsEngine 仍能解析到 displayName，但标记不可用
+        voiceGateway.upsertVoice(v.copy(enabled = false))
+        waitUntil {
+            val s = vm.uiState.value.slots.first { it.subject == "narrator" }
+            s.hasBinding && !s.voiceAvailable
+        }
+        assertEquals("即将失效的旁白", vm.uiState.value.slots.first { it.subject == "narrator" }.voiceName)
+
+        // 删除音色：仍按 ttsEngine 显示已覆盖名但标不可用，不回退旧 narrator 绑定
+        voiceGateway.deleteVoice(v)
+        waitUntil {
+            val s = vm.uiState.value.slots.first { it.subject == "narrator" }
+            s.hasBinding && s.voiceId.isEmpty()
+        }
+        val slot = vm.uiState.value.slots.first { it.subject == "narrator" }
+        assertTrue(slot.hasBinding)
+        assertFalse(slot.voiceAvailable)
+        assertEquals("即将失效的旁白", slot.voiceName)
+    }
+
+    @Test
+    fun `clearSlotVoice refuses narrator and preserves ttsEngine`() = runTest {
+        val v = seedVoice("voice-n-keep", "spk-n-keep", "保留旁白")
+        val vm = GlobalDefaultCastingViewModel(settingsGateway, voiceGateway)
+        waitUntil { !vm.uiState.value.isLoading }
+        vm.onIntent(GlobalDefaultCastingIntent.SetSlotVoice("narrator", v.id))
+        waitUntil {
+            vm.uiState.value.slots.first { it.subject == "narrator" }.voiceId == v.id
+        }
+        val ttsEngineBefore = settingsGateway.currentSettings.ttsEngine
+        assertNotNull(ttsEngineBefore)
+
+        vm.onIntent(GlobalDefaultCastingIntent.ClearSlotVoice("narrator"))
+        testScheduler.advanceUntilIdle()
+        assertEquals(ttsEngineBefore, settingsGateway.currentSettings.ttsEngine)
+        assertTrue(vm.uiState.value.slots.first { it.subject == "narrator" }.hasBinding)
+        assertNotNull(voiceGateway.getGlobalBinding("narrator", "narrator"))
+    }
+
+    @Test
+    fun `CancellationException in fish voice binding propagates without error toast`() = runTest {
+        val cancelHit = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val cancellingGateway = object : ReadAloudVoiceGateway by voiceGateway {
+            override suspend fun upsertGlobalBinding(binding: GlobalVoiceBinding) {
+                if (binding.subjectType == GlobalVoiceBinding.SUBJECT_UNKNOWN) {
+                    cancelHit.complete(Unit)
+                    throw CancellationException("模拟取消写入")
+                }
+                voiceGateway.upsertGlobalBinding(binding)
+            }
+        }
+        val vm = GlobalDefaultCastingViewModel(settingsGateway, cancellingGateway)
+        val toasts = mutableListOf<String>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effects.collect { effect ->
+            if (effect is GlobalDefaultCastingEffect.ShowToast) toasts += effect.message
+        }
+        }
+        waitUntil { !vm.uiState.value.isLoading }
+        val descriptor = CloudTtsVoiceDescriptor(id = "spk-cancel-fish", displayName = "取消音色")
+        vm.onIntent(
+            GlobalDefaultCastingIntent.AddAndSelectFishVoice(
+                subject = GlobalVoiceBinding.SUBJECT_UNKNOWN,
+                engineId = "fish-test",
+                descriptor = descriptor,
+            )
+        )
+        testScheduler.advanceUntilIdle()
+        // CancellationException 原样抛出走协程取消路径，不转成普通错误弹 toast
+        waitUntil { cancelHit.isCompleted }
+        testScheduler.advanceUntilIdle()
+        assertTrue(toasts.isEmpty())
+
+        // 取消只取消当次写协程，VM 其余写入仍正常
+        val v = seedVoice("voice-after-cancel", "spk-after-cancel", "取消后可用音色")
+        vm.onIntent(
+            GlobalDefaultCastingIntent.SetSlotVoice(
+                GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE,
+                v.id,
+            )
+        )
+        waitUntil {
+            vm.uiState.value.slots.first { it.subject == "unknown_male" }.voiceId == v.id
+        }
     }
 }
 

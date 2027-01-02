@@ -5,13 +5,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
 import io.legado.app.R
 import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
 import io.legado.app.domain.model.settings.AppShellSettings
@@ -19,7 +19,9 @@ import io.legado.app.domain.model.settings.AppUiConfiguration
 import io.legado.app.ui.book.readaloud.casting.CastingSubjectKind
 import io.legado.app.ui.book.readaloud.casting.VoiceOptionUi
 import io.legado.app.ui.theme.AppTheme
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -47,6 +49,7 @@ class GlobalDefaultCastingScreenTest {
 
     private fun setContent(
         state: GlobalDefaultCastingUiState,
+        configuredEngineIds: ImmutableSet<String> = persistentSetOf(),
         onIntent: (GlobalDefaultCastingIntent) -> Unit = {},
     ) {
         RuntimeEnvironment.getApplication().injectAsAppCtx()
@@ -58,6 +61,7 @@ class GlobalDefaultCastingScreenTest {
                         onIntent = onIntent,
                         effects = emptyFlow(),
                         onBack = {},
+                        configuredEngineIds = configuredEngineIds,
                     )
                 }
             }
@@ -125,8 +129,9 @@ class GlobalDefaultCastingScreenTest {
         assertTrue(
             GlobalDefaultCastingIntent.ClearSlotVoice(GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE) in intents,
         )
-        // 未绑定的通用槽位不显示清除按钮
+        // 未绑定的通用槽位不显示清除按钮；旁白槽位即使已绑定也不提供单槽清除
         compose.onNodeWithTag("clear_global_slot_unknown").assertDoesNotExist()
+        compose.onNodeWithTag("clear_global_slot_narrator").assertDoesNotExist()
 
         // 点击槽位卡派发打开选择器意图
         compose.onNodeWithTag("global_casting_slot_unknown_female").performClick()
@@ -154,5 +159,56 @@ class GlobalDefaultCastingScreenTest {
         )
         compose.waitForIdle()
         compose.onAllNodesWithText(maleTitle).assertCountEquals(2)
+    }
+
+    @Test
+    fun `picker with empty configuredEngineIds marks saved voice gateway unavailable and unselectable`() {
+        val app = RuntimeEnvironment.getApplication()
+        val intents = mutableListOf<GlobalDefaultCastingIntent>()
+        val voiceName = "Fish旧收藏音色甲"
+        setContent(
+            state = GlobalDefaultCastingUiState(
+                isLoading = false,
+                editingSubject = GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE,
+                slots = persistentListOf(
+                    GlobalDefaultCastingSlotUi(
+                        subject = GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE,
+                        kind = CastingSubjectKind.UnknownMale,
+                    ),
+                ),
+                voices = persistentListOf(
+                    VoiceOptionUi(
+                        id = "v-saved-fish",
+                        name = voiceName,
+                        engineType = "cloud_tts",
+                        engineName = "Fish Audio",
+                        engineId = "fish-engine-1",
+                        selectable = true,
+                        sampleAudioUrl = "https://example.com/sample.mp3",
+                    ),
+                ),
+            ),
+            configuredEngineIds = persistentSetOf(),
+            onIntent = { intents += it },
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText(app.getString(R.string.voice_picker_my_voices, 1)).performClick()
+        compose.waitForIdle()
+
+        // 网关未配置时显示「网关未配置」提示与去配置按钮，而不是可选中的音色按钮
+        compose.onNodeWithTag("saved_configure_gateway_v-saved-fish")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+        compose.onNodeWithTag("saved_preview_v-saved-fish").assertIsNotEnabled()
+        compose.onAllNodesWithText(app.getString(R.string.voice_picker_select)).assertCountEquals(0)
+        compose.onAllNodesWithText(
+            app.getString(R.string.voice_picker_saved_gateway_unavailable)
+        ).assertCountEquals(1)
+
+        // 点击去配置网关按钮不能派发 SetSlotVoice
+        compose.onNodeWithTag("saved_configure_gateway_v-saved-fish").performClick()
+        assertTrue(
+            intents.filterIsInstance<GlobalDefaultCastingIntent.SetSlotVoice>().isEmpty()
+        )
     }
 }

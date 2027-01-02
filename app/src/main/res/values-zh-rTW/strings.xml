@@ -3038,7 +3038,7 @@
     <string name="hyper_os4_components">HyperOS 4 風格元件</string>
     <string name="hyper_os4_components_summary">在 Miuix 主題下使用玻璃頂欄、標籤頁與下拉選單。需要 Android 13 與系統模糊支援。</string>
     <string name="paragraph_comment_height_percent">%1$d%%</string>
-    <string name="global_default_casting_title">全局預設人物配音</string>
+    <string name="global_default_casting_title">全域預設人物配音</string>
     <string name="global_default_casting_entry_summary">預設旁白、通用男聲、通用女聲與未知角色預設音色，單本書可獨立覆蓋</string>
     <string name="global_default_casting_configured_count">已設定 %1$d/4</string>
     <string name="global_default_casting_screen_summary">預設對所有書籍生效；在單本書的人物配音頁可對特定槽位或角色獨立覆蓋。</string>
@@ -3060,7 +3060,7 @@
     <string name="merge_characters_confirm_title">確認合併角色</string>
     <string name="merge_characters_confirm_summary">將「%1$s」合併到「%2$s」，請確認以下後果：</string>
     <string name="merge_characters_consequence_1">1. 保留目標主角色名稱與音色（目標未綁定時繼承來源角色音色）。</string>
-    <string name="merge_characters_consequence_2">2. 來源角色名稱及其別名自動併入目標主角色別名列表，後續新章節自動歸並。</string>
+    <string name="merge_characters_consequence_2">2. 來源角色名稱及其別名自動併入目標主角色別名列表，後續新章節自動歸併。</string>
     <string name="merge_characters_consequence_3">3. 歷史已快取台詞歸屬自動遷至目標主角色。</string>
     <string name="merge_characters_consequence_4">4. 來源角色從列表移除，此操作不可撤銷。</string>
     <string name="merge_characters_confirm_action">確認合併</string>

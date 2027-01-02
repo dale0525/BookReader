@@ -2,16 +2,25 @@ package io.legado.app.ui.book.readaloud.casting
 
 import android.app.Application
 import io.legado.app.R
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.data.entities.CastCharacter
 import io.legado.app.data.entities.CloudTtsEngineEntity
 import io.legado.app.data.repository.BookKnowledgeRepository
+import io.legado.app.data.repository.BookRepository
 import io.legado.app.data.repository.ReadAloudVoiceRepository
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
+import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
+import io.legado.app.model.ReadAloud
+import io.legado.app.model.ReadBook
+import io.legado.app.service.readaloud.ReadAloudBookSession
+import io.legado.app.utils.GSON
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.usecase.MergeBookCharactersResult
 import io.legado.app.domain.usecase.MergeBookCharactersUseCase
+import io.legado.app.help.config.AppConfigStore
 import io.legado.app.support.InMemoryAppDatabaseFixture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -48,12 +57,14 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
     private val db get() = fixture.database
     private val bookUrl = "book://t4b-casting-vm"
     private lateinit var bookKnowledgeGateway: BookKnowledgeRepository
+    private lateinit var bookRepository: BookRepository
     private lateinit var voiceGateway: ReadAloudVoiceRepository
 
     @Before
     fun setUp() {
         val app = RuntimeEnvironment.getApplication()
         app.injectAsAppCtx()
+        AppConfigStore.init(app)
         Dispatchers.setMain(StandardTestDispatcher())
         fixture = InMemoryAppDatabaseFixture(app)
         kotlinx.coroutines.runBlocking {
@@ -63,6 +74,10 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
         }
         bookKnowledgeGateway = BookKnowledgeRepository(db.bookKnowledgeDao, db)
         voiceGateway = ReadAloudVoiceRepository(db.readAloudVoiceDao, db)
+        bookRepository = BookRepository(db.bookDao, db.bookChapterDao, db)
+        kotlinx.coroutines.runBlocking {
+            db.bookDao.insert(Book(bookUrl = bookUrl, name = "T4B测试书", author = "作者"))
+        }
     }
 
     @After
@@ -131,6 +146,7 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
             bookUrl = bookUrl,
             bookKnowledgeGateway = bookKnowledgeGateway,
             voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
         )
         waitUntil { !vm.uiState.value.isLoading }
 
@@ -162,15 +178,21 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
             vm.uiState.value.items.first { it.subjectId == "unknown_male" }.globalVoiceName,
         )
 
-        // 旁白同理
+        // 旁白同步写 book.ttsEngine 与旁白绑定，恢复时两者一起清除
         vm.onIntent(BookVoiceCastingIntent.SetNarratorVoice(bookNarrator.id))
         waitUntil {
             vm.uiState.value.items.first { it.subjectId == "narrator" }.hasBinding
         }
+        assertNotNull(db.bookDao.getBook(bookUrl)?.getTtsEngine())
+        assertEquals(
+            bookNarrator.id,
+            voiceGateway.getBinding(bookUrl, "narrator", "narrator")?.voiceId,
+        )
         vm.onIntent(BookVoiceCastingIntent.RestoreFollowGlobal("narrator", "narrator"))
         waitUntil {
             !vm.uiState.value.items.first { it.subjectId == "narrator" }.hasBinding
         }
+        assertNull(db.bookDao.getBook(bookUrl)?.getTtsEngine())
         assertNull(voiceGateway.getBinding(bookUrl, "narrator", "narrator"))
         assertEquals(globalNarrator.id, voiceGateway.getGlobalBinding("narrator", "narrator")?.voiceId)
     }
@@ -182,6 +204,7 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
             bookUrl = bookUrl,
             bookKnowledgeGateway = bookKnowledgeGateway,
             voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
         )
         waitUntil { !vm.uiState.value.isLoading }
         assertFalse(vm.uiState.value.canMergeCharacters)
@@ -198,6 +221,7 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
             bookUrl = bookUrl,
             bookKnowledgeGateway = bookKnowledgeGateway,
             voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
         )
         val toasts = collectToasts(vm)
         waitUntil { vm.uiState.value.canMergeCharacters }
@@ -231,6 +255,7 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
             bookUrl = bookUrl,
             bookKnowledgeGateway = bookKnowledgeGateway,
             voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
             mergeCharacters = { _, _, _ ->
                 directCallCount++
                 MergeBookCharactersResult.Success
@@ -263,6 +288,7 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
             bookUrl = bookUrl,
             bookKnowledgeGateway = bookKnowledgeGateway,
             voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
             mergeCharacters = { b, s, t ->
                 calls += Triple(b, s, t)
                 realUseCase(b, s, t)
@@ -305,6 +331,7 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
             bookUrl = bookUrl,
             bookKnowledgeGateway = bookKnowledgeGateway,
             voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
             mergeCharacters = { _, _, _ ->
                 calls++
                 started.complete(Unit)
@@ -354,6 +381,7 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
             bookUrl = bookUrl,
             bookKnowledgeGateway = bookKnowledgeGateway,
             voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
             mergeCharacters = { _, _, _ ->
                 calls++
                 throw CancellationException("user cancelled merge")
@@ -378,5 +406,218 @@ class BookVoiceCastingInheritanceMergeViewModelTest {
         vm.onIntent(BookVoiceCastingIntent.DismissMergeCharacters)
         testScheduler.advanceUntilIdle()
         assertNull(vm.uiState.value.mergeFlow)
+    }
+
+    @Test
+    fun `book narrator ttsEngine override syncs book voice and memory on set and restore`() = runTest {
+        val globalNarrator = seedVoice("gv-book", "全局旁白G")
+        val overrideVoice = seedVoice("bv-book", "单书旁白A")
+        val nextVoice = seedVoice("bv-next", "单书旁白B")
+        val app = RuntimeEnvironment.getApplication()
+        val prevReadBook = setReadBookField(null)
+        val prevSessionBook = ReadAloud.bookSession.book
+        try {
+            // 预置只有 book.ttsEngine、没有 book_voice_bindings 的单书覆盖（如 CloudTtsViewModel 写入）
+            val initialEngine = GSON.toJson(
+                ReadAloudEngineSelection(
+                    engineType = overrideVoice.engineType,
+                    engineId = overrideVoice.engineId,
+                    speakerId = overrideVoice.speakerId,
+                    displayName = overrideVoice.displayName,
+                )
+            )
+            val preBook = bookRepository.getBook(bookUrl)!!.apply { setTtsEngine(initialEngine) }
+            bookRepository.update(preBook)
+
+            val memoryBookA = Book(bookUrl = bookUrl, name = "内存书", author = "作者").apply {
+                setTtsEngine(initialEngine)
+            }
+            val readBookMem = memoryBookA.copy().apply { setTtsEngine(initialEngine) }
+            setReadBookField(readBookMem)
+            ReadAloud.bookSession.adopt(
+                ReadAloudBookSession.Snapshot(book = memoryBookA, chapterIndex = 0)
+            )
+            voiceGateway.upsertGlobalBinding(
+                GlobalVoiceBinding("narrator", "narrator", globalNarrator.id)
+            )
+
+            val vm = BookVoiceCastingViewModel(
+                bookUrl = bookUrl,
+                bookKnowledgeGateway = bookKnowledgeGateway,
+                voiceGateway = voiceGateway,
+                bookRepository = bookRepository,
+            )
+            waitUntil {
+                vm.uiState.value.items.firstOrNull { it.subjectId == "narrator" }?.let { item ->
+                    !vm.uiState.value.isLoading && item.hasBinding
+                } == true
+            }
+            val initialItem = vm.uiState.value.items.first { it.subjectId == "narrator" }
+            assertTrue(initialItem.hasBinding)
+            assertTrue(initialItem.voiceName.isNotBlank())
+
+            // 行内选空保存 -> 清 book.ttsEngine + narrator 绑定 + 内存 ttsEngine
+            vm.onIntent(BookVoiceCastingIntent.SetSlotVoice("narrator", ""))
+            waitUntil {
+                db.bookDao.getBook(bookUrl)?.getTtsEngine() == null &&
+                    !vm.uiState.value.items.first { it.subjectId == "narrator" }.hasBinding
+            }
+            assertNull(voiceGateway.getBinding(bookUrl, "narrator", "narrator"))
+            assertNull(ReadAloud.bookSession.book?.getTtsEngine())
+            assertNull(ReadBook.book?.getTtsEngine())
+
+            // 设置单书旁白覆盖 -> 同步 book.ttsEngine 与内存，且状态为已覆盖
+            vm.onIntent(BookVoiceCastingIntent.SetSlotVoice("narrator", nextVoice.id))
+            waitUntil {
+                vm.uiState.value.items.firstOrNull { it.subjectId == "narrator" }?.voiceId == nextVoice.id
+            }
+            assertTrue(vm.uiState.value.items.first { it.subjectId == "narrator" }.hasBinding)
+            assertEquals(
+                nextVoice.id,
+                voiceGateway.getBinding(bookUrl, "narrator", "narrator")?.voiceId,
+            )
+            val storedJson = db.bookDao.getBook(bookUrl)?.getTtsEngine()
+            assertNotNull(storedJson)
+            val sel = GSON.fromJson(storedJson, ReadAloudEngineSelection::class.java)
+            assertEquals(nextVoice.speakerId, sel.speakerId)
+            assertEquals(sel.speakerId, GSON.fromJson(ReadAloud.bookSession.book?.getTtsEngine(), ReadAloudEngineSelection::class.java).speakerId)
+            assertEquals(sel.speakerId, GSON.fromJson(ReadBook.book?.getTtsEngine(), ReadAloudEngineSelection::class.java).speakerId)
+
+            // 恢复跟随全局 -> DB 与内存都清空，全局绑定保留
+            vm.onIntent(BookVoiceCastingIntent.RestoreFollowGlobal("narrator", "narrator"))
+            waitUntil {
+                !vm.uiState.value.items.first { it.subjectId == "narrator" }.hasBinding &&
+                    db.bookDao.getBook(bookUrl)?.getTtsEngine() == null
+            }
+            assertNull(voiceGateway.getBinding(bookUrl, "narrator", "narrator"))
+            assertNull(ReadAloud.bookSession.book?.getTtsEngine())
+            assertNull(ReadBook.book?.getTtsEngine())
+            assertEquals(globalNarrator.id, voiceGateway.getGlobalBinding("narrator", "narrator")?.voiceId)
+        } finally {
+            setReadBookField(prevReadBook)
+            ReadAloud.bookSession.adopt(ReadAloudBookSession.Snapshot(book = prevSessionBook))
+        }
+    }
+
+    private fun setReadBookField(book: Book?): Book? {
+        val field = ReadBook::class.java.getDeclaredField("book")
+        field.isAccessible = true
+        val previous = field.get(null) as Book?
+        field.set(null, book)
+        return previous
+    }
+
+    @Test
+    fun `add and lock fish voice for narrator syncs book ttsEngine atomically`() = runTest {
+        val vm = BookVoiceCastingViewModel(
+            bookUrl = bookUrl,
+            bookKnowledgeGateway = bookKnowledgeGateway,
+            voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
+        )
+        waitUntil { !vm.uiState.value.isLoading }
+        vm.onIntent(
+            BookVoiceCastingIntent.AddAndLockFishAudioVoice(
+                subjectType = "narrator",
+                subjectId = "narrator",
+                engineId = "fish-test",
+                descriptor = CloudTtsVoiceDescriptor(id = "fish-narr-1", displayName = "Fish旁白一号"),
+            )
+        )
+        waitUntil {
+            vm.uiState.value.items.firstOrNull { it.subjectId == "narrator" }?.voiceName == "Fish旁白一号"
+        }
+        val item = vm.uiState.value.items.first { it.subjectId == "narrator" }
+        assertTrue(item.hasBinding)
+        assertTrue(item.voiceAvailable)
+        val engineJson = db.bookDao.getBook(bookUrl)?.getTtsEngine()
+        assertNotNull(engineJson)
+        val sel = GSON.fromJson(engineJson, ReadAloudEngineSelection::class.java)
+        assertEquals("fish-narr-1", sel.speakerId)
+        assertEquals(item.voiceId, voiceGateway.getBinding(bookUrl, "narrator", "narrator")?.voiceId)
+    }
+
+    @Test
+    fun `profiles flow removing source while merging does not clear mergeFlow`() = runTest {
+        seedCharacter("m-src", "合并源角色")
+        seedCharacter("m-dst", "合并目标角色")
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val vm = BookVoiceCastingViewModel(
+            bookUrl = bookUrl,
+            bookKnowledgeGateway = bookKnowledgeGateway,
+            voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
+            mergeCharacters = { _, _, _ ->
+                started.complete(Unit)
+                release.await()
+                MergeBookCharactersResult.Success
+            },
+        )
+        waitUntil { vm.uiState.value.canMergeCharacters }
+        vm.onIntent(BookVoiceCastingIntent.OpenMergeCharacters)
+        vm.onIntent(BookVoiceCastingIntent.SelectMergeSource("m-src"))
+        vm.onIntent(BookVoiceCastingIntent.SelectMergeTarget("m-dst"))
+        vm.onIntent(BookVoiceCastingIntent.ProceedToMergeConfirm)
+        testScheduler.advanceUntilIdle()
+        vm.onIntent(BookVoiceCastingIntent.ConfirmMergeCharacters)
+        while (!started.isCompleted) {
+            Thread.sleep(10)
+            testScheduler.advanceUntilIdle()
+        }
+        assertEquals(true, vm.uiState.value.mergeFlow?.isMerging)
+
+        // 模拟事务提交瞬间 observeCharacterProfiles 抢先发射：源角色已从活跃档案移除
+        db.bookKnowledgeDao.upsertCharacterProfile(
+            db.bookKnowledgeDao.getCharacterProfileById("m-src")!!.copy(
+                status = BookCharacterProfile.STATUS_DELETED
+            )
+        )
+        vm.onIntent(BookVoiceCastingIntent.Refresh)
+        testScheduler.advanceUntilIdle()
+        assertNotNull(vm.uiState.value.mergeFlow)
+        assertEquals(true, vm.uiState.value.mergeFlow?.isMerging)
+
+        release.complete(Unit)
+        waitUntil { vm.uiState.value.mergeFlow == null }
+    }
+
+    @Test
+    fun `merge Rejected reasons show specific toasts and keep dialog`() = runTest {
+        seedCharacter("r1", "被拒源")
+        seedCharacter("r2", "被拒目标")
+        val reasons = listOf(
+            MergeBookCharactersResult.Rejection.SelfMerge to R.string.merge_characters_rejected_self,
+            MergeBookCharactersResult.Rejection.SourceNotFound to R.string.merge_characters_rejected_missing,
+            MergeBookCharactersResult.Rejection.TargetNotFound to R.string.merge_characters_rejected_missing,
+            MergeBookCharactersResult.Rejection.TargetNotActive to R.string.merge_characters_rejected_target_inactive,
+            MergeBookCharactersResult.Rejection.CrossBook to R.string.merge_characters_rejected_cross_book,
+        )
+        val app = RuntimeEnvironment.getApplication()
+        var currentReason = MergeBookCharactersResult.Rejection.SelfMerge
+        val vm = BookVoiceCastingViewModel(
+            bookUrl = bookUrl,
+            bookKnowledgeGateway = bookKnowledgeGateway,
+            voiceGateway = voiceGateway,
+            bookRepository = bookRepository,
+            mergeCharacters = { _, _, _ -> MergeBookCharactersResult.Rejected(currentReason) },
+        )
+        val toasts = collectToasts(vm)
+        waitUntil { vm.uiState.value.canMergeCharacters }
+        vm.onIntent(BookVoiceCastingIntent.OpenMergeCharacters)
+        vm.onIntent(BookVoiceCastingIntent.SelectMergeSource("r1"))
+        vm.onIntent(BookVoiceCastingIntent.SelectMergeTarget("r2"))
+        testScheduler.advanceUntilIdle()
+        assertNotNull(vm.uiState.value.mergeFlow)
+        for ((reason, resId) in reasons) {
+            currentReason = reason
+            val expected = app.getString(resId)
+            vm.executeCharacterMerge("r1", "r2")
+            testScheduler.advanceUntilIdle()
+            assertTrue("expected toast for $reason", toasts.contains(expected))
+            assertNotNull(vm.uiState.value.mergeFlow)
+            assertEquals(false, vm.uiState.value.mergeFlow?.isMerging)
+            toasts.remove(expected)
+        }
     }
 }

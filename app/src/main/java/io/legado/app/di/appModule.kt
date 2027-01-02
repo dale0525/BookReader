@@ -747,6 +747,7 @@ val appModule = module {
             bookUrl = bookUrl,
             bookKnowledgeGateway = get(),
             voiceGateway = get(),
+            bookRepository = get(),
             mergeCharacters = mergeUseCase::invoke,
         )
     }

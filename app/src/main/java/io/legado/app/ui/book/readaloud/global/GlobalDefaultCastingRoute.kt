@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.ui.book.readaloud.rememberUnifiedVoicePickerData
+import kotlinx.collections.immutable.toImmutableSet
 import org.koin.androidx.compose.koinViewModel
 
 @Composable
@@ -21,6 +22,6 @@ fun GlobalDefaultCastingRouteScreen(
         onBack = onBack,
         onOpenGlobalSettings = onOpenGlobalSettings,
         fishEngine = pickerData.fishEngine,
-        configuredEngineIds = pickerData.configuredEngineIds,
+        configuredEngineIds = pickerData.configuredEngineIds.toImmutableSet(),
     )
 }

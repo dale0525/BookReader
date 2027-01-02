@@ -6,7 +6,6 @@ import io.legado.app.R
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
-import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
@@ -25,6 +24,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
@@ -37,12 +38,13 @@ class GlobalDefaultCastingViewModel(
     private val _uiState = MutableStateFlow(GlobalDefaultCastingUiState())
     val uiState = _uiState.asStateFlow()
 
-    private val _effects = MutableSharedFlow<GlobalDefaultCastingEffect>(extraBufferCapacity = 8)
+    private val _effects = MutableSharedFlow<GlobalDefaultCastingEffect>(extraBufferCapacity = 16)
     val effects = _effects.asSharedFlow()
 
     private var settings: ReadAloudSettings = settingsGateway.currentSettings
     private var voices: List<ReadAloudVoice> = emptyList()
     private var globalBindings: List<GlobalVoiceBinding> = emptyList()
+    private val writeMutex = Mutex()
 
     init {
         viewModelScope.launch {
@@ -71,7 +73,9 @@ class GlobalDefaultCastingViewModel(
     fun onIntent(intent: GlobalDefaultCastingIntent) {
         when (intent) {
             GlobalDefaultCastingIntent.Refresh -> viewModelScope.launch {
-                runCatchingCancellable { reloadSnapshot() }
+                writeMutex.withLock {
+                    runCatchingCancellable { reloadSnapshot() }
+                }
             }
             is GlobalDefaultCastingIntent.OpenPicker -> {
                 if (intent.subject !in GlobalDefaultCastingSubjects) return
@@ -95,17 +99,18 @@ class GlobalDefaultCastingViewModel(
     private fun setSlotVoice(subject: String, voiceId: String) {
         if (subject !in GlobalDefaultCastingSubjects || voiceId.isBlank()) return
         viewModelScope.launch {
-            runCatchingCancellable {
-                withContext(Dispatchers.IO) {
-                    val voice = voiceGateway.getVoice(voiceId)
-                        ?: error("voice not found: $voiceId")
-                    if (!voice.available || !voice.enabled || voice.excluded) {
-                        error("voice unavailable: $voiceId")
+            writeMutex.withLock {
+                runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val voice = voiceGateway.getVoice(voiceId)
+                            ?: error("voice not found: $voiceId")
+                        if (!voice.available || !voice.enabled || voice.excluded) {
+                            error("voice unavailable: $voiceId")
+                        }
+                        upsertSlotBindingLocked(subject, voice)
                     }
-                    upsertSlotBindingLocked(subject, voice)
+                    _uiState.update { it.copy(editingSubject = null) }
                 }
-                reloadSnapshot()
-                _uiState.update { it.copy(editingSubject = null) }
             }
         }
     }
@@ -115,17 +120,20 @@ class GlobalDefaultCastingViewModel(
         if (subject !in GlobalDefaultCastingSubjects || intent.engineId.isBlank()) return
         if (intent.descriptor.id.isBlank()) return
         viewModelScope.launch {
-            runCatchingCancellable {
-                withContext(Dispatchers.IO) {
-                    val saved = persistFishAudioVoice(
-                        voiceGateway = voiceGateway,
-                        engineId = intent.engineId,
-                        descriptor = intent.descriptor,
-                    ) ?: error("invalid fish voice")
-                    upsertSlotBindingLocked(subject, saved)
+            writeMutex.withLock {
+                runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        voiceGateway.withTransaction {
+                            val saved = persistFishAudioVoice(
+                                voiceGateway = voiceGateway,
+                                engineId = intent.engineId,
+                                descriptor = intent.descriptor,
+                            ) ?: error("invalid fish voice")
+                            upsertSlotBindingLocked(subject, saved)
+                        }
+                    }
+                    _uiState.update { it.copy(editingSubject = null) }
                 }
-                reloadSnapshot()
-                _uiState.update { it.copy(editingSubject = null) }
             }
         }
     }
@@ -149,20 +157,23 @@ class GlobalDefaultCastingViewModel(
     }
 
     private fun clearSlotVoice(subject: String) {
-        if (subject !in GlobalDefaultCastingSubjects) return
+        if (subject == GlobalVoiceBinding.SUBJECT_NARRATOR || subject !in GlobalDefaultCastingSubjects) {
+            return
+        }
         viewModelScope.launch {
-            runCatchingCancellable {
-                withContext(Dispatchers.IO) {
-                    val existing = voiceGateway.getGlobalBinding(subject, subject)
-                    voiceGateway.deleteGlobalBinding(
-                        existing ?: GlobalVoiceBinding(
-                            subjectType = subject,
-                            subjectId = subject,
-                            voiceId = "",
+            writeMutex.withLock {
+                runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val existing = voiceGateway.getGlobalBinding(subject, subject)
+                        voiceGateway.deleteGlobalBinding(
+                            existing ?: GlobalVoiceBinding(
+                                subjectType = subject,
+                                subjectId = subject,
+                                voiceId = "",
+                            )
                         )
-                    )
+                    }
                 }
-                reloadSnapshot()
             }
         }
     }
@@ -185,7 +196,7 @@ class GlobalDefaultCastingViewModel(
         val voicesById = voices.associateBy(ReadAloudVoice::id)
         val globalBySubject = globalBindings.associateBy { it.subjectType to it.subjectId }
         val slots = listOf(
-            narratorSlot(voicesById, globalBySubject),
+            narratorSlot(),
             genericSlot(
                 GlobalVoiceBinding.SUBJECT_UNKNOWN_MALE,
                 CastingSubjectKind.UnknownMale,
@@ -232,38 +243,29 @@ class GlobalDefaultCastingViewModel(
         }
     }
 
-    private fun narratorSlot(
-        voicesById: Map<String, ReadAloudVoice>,
-        globalBySubject: Map<Pair<String, String>, GlobalVoiceBinding>,
-    ): GlobalDefaultCastingSlotUi {
+    private fun narratorSlot(): GlobalDefaultCastingSlotUi {
         val subject = GlobalVoiceBinding.SUBJECT_NARRATOR
         val kind = CastingSubjectKind.Narrator
-        val ttsEngine = settings.ttsEngine
-        if (ttsEngine.isNullOrBlank()) {
-            return GlobalDefaultCastingSlotUi(subject = subject, kind = kind)
-        }
+        val ttsEngine = settings.ttsEngine?.takeIf { it.isNotBlank() }
+            ?: return GlobalDefaultCastingSlotUi(subject = subject, kind = kind)
         val selection = runCatching {
             GSON.fromJsonObject<ReadAloudEngineSelection>(ttsEngine).getOrNull()
         }.getOrNull()
-        val matched = selection?.let { sel ->
-            voices.firstOrNull {
-                !it.excluded && it.engineType == sel.engineType &&
-                    it.engineId == sel.engineId && it.speakerId == sel.speakerId
-            }
+            ?: return GlobalDefaultCastingSlotUi(subject = subject, kind = kind)
+        val matched = voices.firstOrNull {
+            it.engineType == selection.engineType &&
+                it.engineId == selection.engineId &&
+                it.speakerId == selection.speakerId
         }
-        val fallbackBinding = globalBySubject[subject to subject]
-        val voiceId = matched?.id ?: fallbackBinding?.voiceId.orEmpty()
-        val voice = matched ?: fallbackBinding?.voiceId?.let(voicesById::get)
-        val name = voice?.displayName?.takeIf(String::isNotBlank)
-            ?: selection?.displayName?.takeIf(String::isNotBlank)
-            .orEmpty()
+        val name = matched?.displayName?.takeIf(String::isNotBlank)
+            ?: selection.displayName
         return GlobalDefaultCastingSlotUi(
             subject = subject,
             kind = kind,
-            hasBinding = voiceId.isNotBlank(),
-            voiceId = voiceId,
+            hasBinding = true,
+            voiceId = matched?.id.orEmpty(),
             voiceName = name,
-            voiceAvailable = voice?.let { it.available && it.enabled && !it.excluded } ?: true,
+            voiceAvailable = matched?.let { it.available && it.enabled && !it.excluded } == true,
         )
     }
 
@@ -295,7 +297,7 @@ class GlobalDefaultCastingViewModel(
         }
     }
 
-    private suspend fun showError(error: Throwable) {
+    private fun showError(error: Throwable) {
         _effects.tryEmit(
             GlobalDefaultCastingEffect.ShowToast(
                 error.localizedMessage ?: appCtx.getString(R.string.save_error)

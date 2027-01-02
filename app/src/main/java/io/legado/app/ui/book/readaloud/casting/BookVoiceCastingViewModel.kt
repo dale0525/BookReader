@@ -3,6 +3,7 @@ package io.legado.app.ui.book.readaloud.casting
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.legado.app.R
+import io.legado.app.data.repository.BookRepository
 import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.domain.gateway.BookKnowledgeGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
@@ -10,11 +11,18 @@ import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
+import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.usecase.MergeBookCharactersResult
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.help.readaloud.cast.CastVoicePicker
+import io.legado.app.model.ReadAloud
+import io.legado.app.model.ReadBook
+import io.legado.app.ui.book.readaloud.player.engineSelectionJson
+import io.legado.app.ui.book.readaloud.player.persistAndSelectBookFishVoiceInTransaction
+import io.legado.app.ui.book.readaloud.player.persistBookFollowGlobalInTransaction
+import io.legado.app.ui.book.readaloud.player.persistBookNarratorSelectionInTransaction
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.ui.book.knowledge.deleteCharacterAvatar
@@ -38,6 +46,7 @@ class BookVoiceCastingViewModel(
     private val bookUrl: String,
     private val bookKnowledgeGateway: BookKnowledgeGateway,
     private val voiceGateway: ReadAloudVoiceGateway,
+    private val bookRepository: BookRepository,
     private val mergeCharacters: suspend (
         bookUrl: String,
         sourceCharacterId: String,
@@ -50,7 +59,7 @@ class BookVoiceCastingViewModel(
     private val _uiState = MutableStateFlow(BookVoiceCastingUiState(bookUrl = bookUrl))
     val uiState = _uiState.asStateFlow()
 
-    private val _effects = MutableSharedFlow<BookVoiceCastingEffect>(extraBufferCapacity = 8)
+    private val _effects = MutableSharedFlow<BookVoiceCastingEffect>(extraBufferCapacity = 16)
     val effects = _effects.asSharedFlow()
 
     private var profiles: List<BookCharacterProfile> = emptyList()
@@ -60,6 +69,7 @@ class BookVoiceCastingViewModel(
     private var voices: List<ReadAloudVoice> = emptyList()
     private var bindings: List<BookVoiceBinding> = emptyList()
     private var globalBindings: List<GlobalVoiceBinding> = emptyList()
+    private var bookTtsEngine: String? = null
     private var mergeInFlight: Boolean = false
 
     private var loadJob: Job? = null
@@ -119,13 +129,20 @@ class BookVoiceCastingViewModel(
                     voiceGateway.observeVoices(),
                     voiceGateway.observeBindings(bookUrl),
                     voiceGateway.observeGlobalBindings(),
-                ) { latestVoices, latestBindings, latestGlobalBindings ->
-                    Triple(latestVoices, latestBindings, latestGlobalBindings)
+                    bookRepository.flowBook(bookUrl),
+                ) { latestVoices, latestBindings, latestGlobalBindings, book ->
+                    BookCastingFlowSnapshot(
+                        voices = latestVoices,
+                        bindings = latestBindings,
+                        globalBindings = latestGlobalBindings,
+                        bookTtsEngine = book?.getTtsEngine(),
+                    )
                 }
-                    .collect { (latestVoices, latestBindings, latestGlobalBindings) ->
-                        voices = latestVoices
-                        bindings = latestBindings
-                        globalBindings = latestGlobalBindings
+                    .collect { snapshot ->
+                        voices = snapshot.voices
+                        bindings = snapshot.bindings
+                        globalBindings = snapshot.globalBindings
+                        bookTtsEngine = snapshot.bookTtsEngine
                         publishState()
                     }
             } catch (e: CancellationException) {
@@ -167,16 +184,43 @@ class BookVoiceCastingViewModel(
                 .thenByDescending { it.lineCount }
                 .thenBy { it.name }
         )
+        val narratorSelection = bookTtsEngine?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { GSON.fromJsonObject<ReadAloudEngineSelection>(raw).getOrNull() }.getOrNull()
+        }
         val items = (specialItems + characterItems).map { item ->
             val binding = bindingsBySubject[item.subjectType to item.subjectId]
             val voice = binding?.voiceId?.let(voicesById::get)
             val globalVoice = globalBySubject[item.subjectType to item.subjectId]
                 ?.voiceId?.let(voicesById::get)
+            val isNarrator = item.kind == CastingSubjectKind.Narrator
+            val hasBookEngineOverride = isNarrator && !bookTtsEngine.isNullOrBlank()
+            val overrideVoice = if (isNarrator) {
+                voice ?: narratorSelection?.let { sel ->
+                    voices.firstOrNull { v ->
+                        v.engineType == sel.engineType &&
+                            v.engineId == sel.engineId &&
+                            v.speakerId == sel.speakerId
+                    }
+                }
+            } else {
+                voice
+            }
+            val resolvedVoice = if (isNarrator) (voice ?: overrideVoice) else voice
             item.copy(
-                hasBinding = binding != null,
-                voiceId = binding?.voiceId.orEmpty(),
-                voiceName = voice?.displayName.orEmpty(),
-                voiceAvailable = voice?.let { it.available && it.enabled } == true,
+                hasBinding = binding != null || hasBookEngineOverride,
+                voiceId = if (isNarrator) {
+                    binding?.voiceId ?: overrideVoice?.id.orEmpty()
+                } else {
+                    binding?.voiceId.orEmpty()
+                },
+                voiceName = if (isNarrator) {
+                    voice?.displayName?.takeIf(String::isNotBlank)
+                        ?: overrideVoice?.displayName?.takeIf(String::isNotBlank)
+                        ?: narratorSelection?.displayName.orEmpty()
+                } else {
+                    voice?.displayName.orEmpty()
+                },
+                voiceAvailable = resolvedVoice?.let { it.available && it.enabled } == true,
                 globalVoiceName = globalVoice?.displayName.orEmpty(),
             )
         }
@@ -208,9 +252,9 @@ class BookVoiceCastingViewModel(
                 voices = voiceOptions.toImmutableList(),
                 canMergeCharacters = canMerge,
                 mergeFlow = state.mergeFlow?.takeIf {
-                    (canMerge || it.isMerging) &&
+                    it.isMerging || (canMerge &&
                         (it.sourceId.isBlank() || items.any { item -> item.subjectId == it.sourceId && item.canMerge }) &&
-                        (it.targetId.isBlank() || items.any { item -> item.subjectId == it.targetId && item.canMerge })
+                        (it.targetId.isBlank() || items.any { item -> item.subjectId == it.targetId && item.canMerge }))
                 },
             )
         }
@@ -263,11 +307,22 @@ class BookVoiceCastingViewModel(
     }
 
     /**
-     * 旁白与通用槽位的单书音色覆盖；空 voiceId 删除单书绑定并跟随全局。
-     * 只操作 `book_voice_bindings`，绝不直连 DAO。
+     * 旁白与通用槽位的单书音色覆盖；空 voiceId 恢复跟随全局。
+     * 旁白同时同步 `book.ttsEngine`（经 BookRepository + T3 事务函数，不直连 DAO），
+     * 通用槽位只写 `book_voice_bindings`。
      */
     private fun setSlotVoice(subject: String, voiceId: String) {
         if (subject !in BookVoiceCastingSpecialSubjects) return
+        if (subject == BookVoiceBinding.SUBJECT_NARRATOR) {
+            if (voiceId.isBlank()) {
+                restoreNarratorFollowGlobal()
+            } else {
+                val voice = voices.firstOrNull { it.id == voiceId && it.available && it.enabled }
+                    ?: return
+                overrideNarratorVoice(voice)
+            }
+            return
+        }
         val binding = bindings.firstOrNull {
             it.subjectType == subject && it.subjectId == subject
         }
@@ -313,8 +368,46 @@ class BookVoiceCastingViewModel(
         }
     }
 
+    private fun overrideNarratorVoice(voice: ReadAloudVoice) {
+        viewModelScope.launch {
+            try {
+                val engineValue = voice.engineSelectionJson()
+                withContext(Dispatchers.IO) {
+                    persistBookNarratorSelectionInTransaction(
+                        bookRepository = bookRepository,
+                        voiceGateway = voiceGateway,
+                        bookUrl = bookUrl,
+                        voiceId = voice.id,
+                        engineValue = engineValue,
+                    )
+                }
+                syncMemoryBookEngine(bookUrl, engineValue)
+                bookTtsEngine = engineValue
+                voiceGateway.getBinding(
+                    bookUrl,
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                )?.let { saved ->
+                    bindings = listOf(saved) + bindings.filterNot {
+                        it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR &&
+                            it.subjectId == BookVoiceBinding.SUBJECT_NARRATOR
+                    }
+                }
+                publishState()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showSaveError(e)
+            }
+        }
+    }
+
     private fun restoreFollowGlobal(subjectType: String, subjectId: String) {
         if (subjectType !in BookVoiceCastingSpecialSubjects || subjectId.isBlank()) return
+        if (subjectType == BookVoiceBinding.SUBJECT_NARRATOR) {
+            restoreNarratorFollowGlobal()
+            return
+        }
         val doomed = bindings.firstOrNull {
             it.subjectType == subjectType && it.subjectId == subjectId
         } ?: return
@@ -329,6 +422,45 @@ class BookVoiceCastingViewModel(
                 showSaveError(e)
             }
         }
+    }
+
+    private fun restoreNarratorFollowGlobal() {
+        val hasNarratorBinding = bindings.any {
+            it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR &&
+                it.subjectId == BookVoiceBinding.SUBJECT_NARRATOR
+        }
+        if (!hasNarratorBinding && bookTtsEngine.isNullOrBlank()) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    persistBookFollowGlobalInTransaction(
+                        bookRepository = bookRepository,
+                        voiceGateway = voiceGateway,
+                        bookUrl = bookUrl,
+                    )
+                }
+                syncMemoryBookEngine(bookUrl, null)
+                bookTtsEngine = null
+                bindings = bindings.filterNot {
+                    it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR &&
+                        it.subjectId == BookVoiceBinding.SUBJECT_NARRATOR
+                }
+                publishState()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showSaveError(e)
+            }
+        }
+    }
+
+    private fun syncMemoryBookEngine(targetBookUrl: String, engineValue: String?) {
+        ReadAloud.bookSession.book
+            ?.takeIf { it.bookUrl == targetBookUrl }
+            ?.setTtsEngine(engineValue)
+        ReadBook.book
+            ?.takeIf { it.bookUrl == targetBookUrl }
+            ?.setTtsEngine(engineValue)
     }
 
     private fun mergeCandidateIds(): Set<String> = _uiState.value.items
@@ -535,6 +667,46 @@ class BookVoiceCastingViewModel(
         if (descriptor.id.isBlank()) return
         val currentProfiles = profiles
         val currentRows = castRows
+        if (intent.subjectType == BookVoiceBinding.SUBJECT_NARRATOR) {
+            viewModelScope.launch {
+                try {
+                    val saved = withContext(Dispatchers.IO) {
+                        persistAndSelectBookFishVoiceInTransaction(
+                            bookRepository = bookRepository,
+                            voiceGateway = voiceGateway,
+                            bookUrl = bookUrl,
+                            engineId = engineId,
+                            descriptor = descriptor,
+                        )
+                    }
+                    val engineValue = saved.engineSelectionJson()
+                    syncMemoryBookEngine(bookUrl, engineValue)
+                    bookTtsEngine = engineValue
+                    voices = listOf(saved) + voices.filterNot { it.id == saved.id }
+                    voiceGateway.getBinding(
+                        bookUrl,
+                        BookVoiceBinding.SUBJECT_NARRATOR,
+                        BookVoiceBinding.SUBJECT_NARRATOR,
+                    )?.let { savedBinding ->
+                        bindings = listOf(savedBinding) + bindings.filterNot {
+                            it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR &&
+                                it.subjectId == BookVoiceBinding.SUBJECT_NARRATOR
+                        }
+                    }
+                    publishState()
+                    _effects.tryEmit(
+                        BookVoiceCastingEffect.ShowToast(
+                            appCtx.getString(R.string.fish_tts_voice_locked_toast)
+                        )
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    showSaveError(e)
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -620,6 +792,13 @@ class BookVoiceCastingViewModel(
         )
     }
 }
+
+private data class BookCastingFlowSnapshot(
+    val voices: List<ReadAloudVoice>,
+    val bindings: List<BookVoiceBinding>,
+    val globalBindings: List<GlobalVoiceBinding>,
+    val bookTtsEngine: String?,
+)
 
 /**
  * 选用 Fish 在线音色时把「写音色池」与「写绑定锁」放进同一个事务原子提交：

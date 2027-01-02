@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -18,12 +19,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.theme.LegadoTheme.composeEngine
+import io.legado.app.ui.theme.ComposeEngine
 import io.legado.app.ui.widget.components.text.AppText
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
 
 /**
  * 「合并角色」选择弹窗 + 后果确认弹窗。
@@ -39,6 +43,11 @@ fun MergeCharactersDialogs(
     val flow = state.mergeFlow ?: return
     val candidates = state.items.filter {
         it.kind == CastingSubjectKind.Character && it.canMerge && it.name.isNotBlank()
+    }.toImmutableList()
+    val couiContentScroll = if (composeEngine == ComposeEngine.Coui) {
+        Modifier.verticalScroll(rememberScrollState())
+    } else {
+        Modifier
     }
     if (!flow.confirming) {
         val canProceed = flow.sourceId.isNotBlank() &&
@@ -52,9 +61,14 @@ fun MergeCharactersDialogs(
             confirmEnabled = canProceed && !flow.isMerging,
             onConfirm = { onIntent(BookVoiceCastingIntent.ProceedToMergeConfirm) },
             dismissText = stringResource(R.string.cancel),
-            onDismiss = { onIntent(BookVoiceCastingIntent.DismissMergeCharacters) },
+            onDismiss = if (flow.isMerging) null else {
+                { onIntent(BookVoiceCastingIntent.DismissMergeCharacters) }
+            },
             content = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().then(couiContentScroll),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (!state.canMergeCharacters) {
                         AppText(
                             text = stringResource(R.string.merge_characters_unavailable_hint),
@@ -84,7 +98,7 @@ fun MergeCharactersDialogs(
                             .testTag("merge_target_label"),
                     )
                     MergeCandidateList(
-                        candidates = candidates.filter { it.subjectId != flow.sourceId },
+                        candidates = candidates.filter { it.subjectId != flow.sourceId }.toImmutableList(),
                         selectedId = flow.targetId,
                         tagPrefix = "merge_target_",
                         onSelect = {
@@ -118,9 +132,14 @@ fun MergeCharactersDialogs(
             confirmEnabled = !flow.isMerging,
             onConfirm = { onIntent(BookVoiceCastingIntent.ConfirmMergeCharacters) },
             dismissText = stringResource(R.string.cancel),
-            onDismiss = { onIntent(BookVoiceCastingIntent.DismissMergeCharacters) },
+            onDismiss = if (flow.isMerging) null else {
+                { onIntent(BookVoiceCastingIntent.DismissMergeCharacters) }
+            },
             content = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().then(couiContentScroll),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     AppText(
                         text = stringResource(
                             R.string.merge_characters_confirm_summary,
@@ -153,7 +172,7 @@ fun MergeCharactersDialogs(
 
 @Composable
 private fun MergeCandidateList(
-    candidates: List<VoiceCastingItemUi>,
+    candidates: ImmutableList<VoiceCastingItemUi>,
     selectedId: String,
     tagPrefix: String,
     onSelect: (String) -> Unit,
@@ -161,6 +180,7 @@ private fun MergeCandidateList(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .selectableGroup()
             .heightIn(max = 180.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp),

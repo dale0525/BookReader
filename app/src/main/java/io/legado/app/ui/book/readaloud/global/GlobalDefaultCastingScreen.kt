@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -41,6 +42,7 @@ import io.legado.app.ui.book.readaloud.cloudtts.rememberFishAudioVoiceBrowserCon
 import io.legado.app.ui.book.readaloud.rememberSavedVoicePreviewController
 import io.legado.app.ui.book.readaloud.toUnifiedOnlineVoicesUi
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.button.SecondaryButton
 import io.legado.app.ui.widget.components.card.GlassCard
@@ -51,6 +53,8 @@ import io.legado.app.ui.widget.components.topbar.GlassTopAppBarDefaults
 import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
 import io.legado.app.utils.toastOnUi
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
@@ -64,7 +68,7 @@ fun GlobalDefaultCastingScreen(
     onBack: () -> Unit,
     onOpenGlobalSettings: () -> Unit = {},
     fishEngine: CloudTtsEngine? = null,
-    configuredEngineIds: Set<String> = emptySet(),
+    configuredEngineIds: ImmutableSet<String> = persistentSetOf(),
 ) {
     val context = LocalContext.current
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
@@ -78,6 +82,7 @@ fun GlobalDefaultCastingScreen(
     }
 
     AppScaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             GlassMediumFlexibleTopAppBar(
                 title = stringResource(R.string.global_default_casting_title),
@@ -89,12 +94,10 @@ fun GlobalDefaultCastingScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
                 .testTag("global_default_casting_list"),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                bottom = 24.dp,
+            contentPadding = adaptiveContentPadding(
+                top = paddingValues.calculateTopPadding(),
+                bottom = paddingValues.calculateBottomPadding() + 16.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -183,13 +186,13 @@ private fun GlobalCastingSlotCard(
             ) {
                 AppText(text = title, softWrap = true)
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
-            ) {
-                if (slot.subject != GlobalVoiceBinding.SUBJECT_NARRATOR && slot.hasBinding) {
+            if (slot.subject != GlobalVoiceBinding.SUBJECT_NARRATOR && slot.hasBinding) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+                ) {
                     SecondaryButton(
                         onClick = onClear,
                         text = stringResource(R.string.clear),
@@ -246,8 +249,7 @@ private fun GlobalDefaultVoicePicker(
 
     val pickerOptions = remember(state.voices, targetSlot?.voiceId, configuredEngineIds) {
         state.voices.map { voice ->
-            val engineConfigured = configuredEngineIds.isEmpty() ||
-                voice.engineId in configuredEngineIds
+            val engineConfigured = voice.engineId in configuredEngineIds
             UnifiedVoiceOptionUi(
                 id = voice.id,
                 name = voice.name,
