@@ -132,6 +132,41 @@ class CharacterProfileMatcherTest {
     }
 
     @Test
+    fun `within batch reverse alias matches earlier profile main name`() {
+        var nextId = 0
+        val resolution = CharacterProfileMatcher.resolve(
+            bookUrl = "book",
+            candidates = listOf(
+                candidate(tempId = "t1", name = "小张", keywords = listOf("青年男声")),
+                candidate(
+                    tempId = "t2",
+                    name = "张三",
+                    aliases = listOf("小张"),
+                    keywords = listOf("温柔男声"),
+                ),
+            ),
+            existingProfiles = emptyList(),
+            referencedTempIds = setOf("t1", "t2"),
+            now = 100L,
+            idGenerator = { "id-${++nextId}" },
+        )
+
+        assertEquals(1, resolution.newProfiles.size)
+        val created = resolution.newProfiles.single()
+        assertEquals("小张", created.name)
+        assertEquals(
+            listOf("张三"),
+            io.legado.app.help.readaloud.cast.CastVoicePicker.parseTags(created.aliasesJson),
+        )
+        assertEquals("id-1", resolution.tempIdToProfile["t1"]?.id)
+        assertEquals("id-1", resolution.tempIdToProfile["t2"]?.id)
+        assertEquals(
+            listOf("青年男声", "温柔男声"),
+            resolution.voiceSearchKeywordsByCharacterId["id-1"],
+        )
+    }
+
+    @Test
     fun `new profile is active ai sourced with normalized gender age and truncated personality`() {
         val resolution = CharacterProfileMatcher.resolve(
             bookUrl = "book",

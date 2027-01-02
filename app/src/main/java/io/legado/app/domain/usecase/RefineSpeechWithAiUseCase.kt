@@ -18,6 +18,7 @@ import io.legado.app.domain.model.AiTaskPresetConfig
 import io.legado.app.domain.model.AiTaskType
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.ChapterSpeechAnalysisResult
+import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
 import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.ContentSplitPolicy
 import io.legado.app.domain.model.readaloud.SpeechAnalysisMode
@@ -202,7 +203,13 @@ class RefineSpeechWithAiUseCase(
                 now = now,
             )
         }
-        val createdNewCharacters = resolution?.newProfiles?.isNotEmpty() == true
+        // 只要提交后活跃角色集合与快照不同（新建或并发者先建），就升级到 V1，
+        // 避免后提交者仍落盘 V0 导致下次进入多耗一次 AI 请求。
+        val profilesUpgraded = resolution != null && (
+            resolution.newProfiles.isNotEmpty() ||
+                profileRevisionFingerprint(resolution.finalProfiles) !=
+                profileRevisionFingerprint(analysisSnapshot.profiles)
+            )
         val profilesById = (
             analysisSnapshot.profiles + resolution?.finalProfiles.orEmpty()
             ).associateBy(BookCharacterProfile::id)
@@ -214,7 +221,7 @@ class RefineSpeechWithAiUseCase(
         }
         // 新建了角色必须重算 resolverVersion（V1）与 analysisId / 全部 segmentId（segmentId 含 analysisId），
         // 使二次进入直接命中 V1 缓存，根除 characterRevision 自我作废的死循环。
-        val finalSnapshot = if (createdNewCharacters) {
+        val finalSnapshot = if (profilesUpgraded) {
             snapshotWithProfiles(
                 snapshot = analysisSnapshot,
                 mode = mode,
@@ -224,7 +231,7 @@ class RefineSpeechWithAiUseCase(
         } else {
             analysisSnapshot
         }
-        val finalAnalysisId = if (createdNewCharacters) {
+        val finalAnalysisId = if (profilesUpgraded) {
             SpeechIdentity.analysisId(
                 bookUrl = analysisResult.analysis.bookUrl,
                 chapterIndex = analysisResult.analysis.chapterIndex,
@@ -234,7 +241,7 @@ class RefineSpeechWithAiUseCase(
         } else {
             analysisResult.analysis.id
         }
-        val finalRefined = if (createdNewCharacters) {
+        val finalRefined = if (profilesUpgraded) {
             refined.map { segment ->
                 segment.copy(
                     id = SpeechIdentity.segmentId(
@@ -249,7 +256,7 @@ class RefineSpeechWithAiUseCase(
         } else {
             refined
         }
-        val analysisResolverVersion = if (createdNewCharacters) {
+        val analysisResolverVersion = if (profilesUpgraded) {
             finalSnapshot.resolverVersion
         } else {
             analysisSnapshot.resolverVersion
@@ -259,7 +266,7 @@ class RefineSpeechWithAiUseCase(
         val relatedResolverVersions = buildList {
             add(ruleResolverVersion(policy))
             add(analysisSnapshot.resolverVersion)
-            if (createdNewCharacters) add(finalSnapshot.resolverVersion)
+            if (profilesUpgraded) add(finalSnapshot.resolverVersion)
         }.distinct()
         val status = if (finalRefined.any { segment ->
                 segment.characterId == null && segment.roleType in setOf(
@@ -274,7 +281,7 @@ class RefineSpeechWithAiUseCase(
         val analysis = analysisResult.analysis.copy(
             id = finalAnalysisId,
             resolverVersion = analysisResolverVersion,
-            characterRevision = if (createdNewCharacters) {
+            characterRevision = if (profilesUpgraded) {
                 characterRevisionFor(resolution!!.finalProfiles)
             } else {
                 analysisResult.analysis.characterRevision
@@ -309,12 +316,35 @@ class RefineSpeechWithAiUseCase(
                     ] = kept
                 }
             }
+        // 本章新建/归并角色后必须重建角色表演档案，否则离线降级时 BuildSpeechPlan 拿不到
+        // 性别/年龄/性格，本地打分与备用音色链会退化。
+        val finalCharacterPerformances = if (resolution != null) {
+            resolution.finalProfiles
+                .filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
+                .map { profile ->
+                    CharacterPerformanceProfile(
+                        characterId = profile.id,
+                        role = profile.role,
+                        voiceGender = profile.voiceGender,
+                        voiceAgeBand = profile.voiceAgeBand,
+                        personality = profile.personality,
+                        updatedAt = profile.updatedAt,
+                    )
+                }
+        } else {
+            analysisResult.characterPerformances
+        }
         return analysisResult.copy(
             analysis = analysis,
             segments = projectEmotion(finalSegments, enableSpeechEmotion),
+            characterPerformances = finalCharacterPerformances,
             fromCache = analysisResult.fromCache && fullAiCacheHit,
         )
     }
+
+    private fun profileRevisionFingerprint(profiles: List<BookCharacterProfile>): String =
+        profiles.sortedBy(BookCharacterProfile::id)
+            .joinToString("|") { "${it.id}:${it.updatedAt}" }
 
     /** 与 [ResolveLocalSpeakersUseCase] 同口径的角色修订号，保证 V1 落库后二次进入命中本地解析缓存。 */
     private fun characterRevisionFor(profiles: List<BookCharacterProfile>): String {
@@ -343,9 +373,7 @@ class RefineSpeechWithAiUseCase(
         profiles: List<BookCharacterProfile>,
     ): SpeechAnalysisSnapshot {
         val preset = snapshot.preset
-        val characterRevision = profiles
-            .sortedBy(BookCharacterProfile::id)
-            .joinToString("|") { "${it.id}:${it.updatedAt}" }
+        val characterRevision = profileRevisionFingerprint(profiles)
         val promptHash = MD5Utils.md5Encode(systemPrompt(preset, mode))
         val version = listOf(
             ruleResolverVersion(policy),
@@ -583,19 +611,36 @@ class RefineSpeechWithAiUseCase(
             )
             parseRoot(generate(preset, SpeechAnalysisMode.RuleWithAi, payload, params))
         }
-        val newCharacters = roots.flatMap(::parseNewCharacters).distinctBy { it.tempId }
-        val tempIds = newCharacters.mapTo(HashSet()) { it.tempId }
+        // 每个分块是独立 AI 请求，tempId 只在块内有效：统一加上块前缀避免跨块 "tmp_1" 互相覆盖。
+        val chunkNewCharacters = ArrayList<List<DiscoveredCharacterCandidate>>(roots.size)
+        val chunkTempIdMaps = ArrayList<Map<String, String>>(roots.size)
+        roots.forEachIndexed { index, root ->
+            val parsed = parseNewCharacters(root).distinctBy { it.tempId }
+            val rawToScoped = HashMap<String, String>(parsed.size)
+            chunkNewCharacters += parsed.map { candidate ->
+                val scopedId = chunkTempId(index, candidate.tempId)
+                rawToScoped[candidate.tempId] = scopedId
+                candidate.copy(tempId = scopedId)
+            }
+            chunkTempIdMaps += rawToScoped
+        }
+        val newCharacters = chunkNewCharacters.flatten()
         val existingIds = profiles.mapTo(HashSet()) { it.id }
         val updates = linkedMapOf<String, AiSegmentDecision>()
         chunks.forEachIndexed { index, chunk ->
             val chunkIds = chunk.map(ChapterSpeechSegment::id).toSet()
+            val rawTempIdMap = chunkTempIdMaps[index]
             // 单条级容错：某一条 AI 输出非法（未知 segmentId/characterId、坏 JSON 项）只丢这一条，
             // 其余照常应用、缺的保持规则结果，绝不整章报废。
             parseSegmentDecisions(roots[index]).forEach { decision ->
                 if (decision.segmentId !in chunkIds) return@forEach
                 val ref = decision.characterId
-                if (ref != null && ref !in existingIds && ref !in tempIds) return@forEach
-                updates[decision.segmentId] = decision
+                val scopedRef = when {
+                    ref == null -> null
+                    ref in existingIds -> ref
+                    else -> rawTempIdMap[ref] ?: return@forEach
+                }
+                updates[decision.segmentId] = decision.copy(characterId = scopedRef)
             }
         }
         // 混合模式全部 AI 项均无效：显式失败/降级，不静默当成功
@@ -653,18 +698,35 @@ class RefineSpeechWithAiUseCase(
             )
             parseRoot(generate(preset, SpeechAnalysisMode.AiUnderstanding, payload, params))
         }
-        val newCharacters = roots.flatMap(::parseNewCharacters).distinctBy { it.tempId }
-        val tempIds = newCharacters.mapTo(HashSet()) { it.tempId }
+        val chunkNewCharacters = ArrayList<List<DiscoveredCharacterCandidate>>(roots.size)
+        val chunkTempIdMaps = ArrayList<Map<String, String>>(roots.size)
+        roots.forEachIndexed { index, root ->
+            val parsed = parseNewCharacters(root).distinctBy { it.tempId }
+            val rawToScoped = HashMap<String, String>(parsed.size)
+            chunkNewCharacters += parsed.map { candidate ->
+                val scopedId = chunkTempId(index, candidate.tempId)
+                rawToScoped[candidate.tempId] = scopedId
+                candidate.copy(tempId = scopedId)
+            }
+            chunkTempIdMaps += rawToScoped
+        }
+        val newCharacters = chunkNewCharacters.flatten()
         val existingIds = profiles.mapTo(HashSet()) { it.id }
         val profilesById = profiles.associateBy(BookCharacterProfile::id)
         val referencedTempIds = HashSet<String>()
         val result = mutableListOf<ChapterSpeechSegment>()
         var anyValidGroup = false
         chunks.forEachIndexed { chunkIndex, chunk ->
+            val rawTempIdMap = chunkTempIdMaps[chunkIndex]
             val rawGroups = parseAtomGroups(roots[chunkIndex])
             val chunkOrder = chunk.mapIndexed { index, atom -> atom.id to index }.toMap()
             val covered = HashSet<String>()
             for (group in rawGroups) {
+                val scopedRef = when (val ref = group.characterId) {
+                    null -> null
+                    in existingIds -> ref
+                    else -> rawTempIdMap[ref]
+                }
                 val grouped = runCatching {
                     if (group.atomIds.isEmpty()) error("empty atomIds")
                     // 严格连续相邻：拒绝 [A, C] 这类跳号跨度，避免拼出 A+B+C 后又补 B 重读
@@ -680,8 +742,7 @@ class RefineSpeechWithAiUseCase(
                     }
                     if (list.zipWithNext().any { (a, b) -> a.end > b.start }) error("atoms out of order")
                     if (group.atomIds.any { it in covered }) error("duplicate atom")
-                    val ref = group.characterId
-                    if (ref != null && ref !in existingIds && ref !in tempIds) {
+                    if (group.characterId != null && scopedRef == null) {
                         error("unknown characterId")
                     }
                     list
@@ -691,10 +752,11 @@ class RefineSpeechWithAiUseCase(
                 val first = grouped.first()
                 val last = grouped.last()
                 val paragraph = paragraphsByIndex.getValue(first.paragraphIndex)
-                val existing = group.characterId?.let(profilesById::get)
+                val existing = scopedRef?.let(profilesById::get)
                 if (group.roleType != SpeechRoleType.Narrator) {
-                    val ref = group.characterId
-                    if (ref != null && ref !in existingIds) referencedTempIds += ref
+                    if (scopedRef != null && scopedRef !in existingIds) {
+                        referencedTempIds += scopedRef
+                    }
                 }
                 result += ChapterSpeechSegment(
                     id = SpeechIdentity.segmentId(
@@ -712,7 +774,7 @@ class RefineSpeechWithAiUseCase(
                     chapterPosition = paragraph.chapterPosition + first.start,
                     text = paragraph.text.substring(first.start, last.end),
                     roleType = group.roleType,
-                    characterId = if (group.roleType == SpeechRoleType.Narrator) null else group.characterId,
+                    characterId = if (group.roleType == SpeechRoleType.Narrator) null else scopedRef,
                     characterName = if (group.roleType == SpeechRoleType.Narrator) "" else existing?.name.orEmpty(),
                     emotion = group.emotion,
                     confidence = group.confidence,
@@ -911,6 +973,8 @@ class RefineSpeechWithAiUseCase(
             }
         }
     }
+
+    private fun chunkTempId(chunkIndex: Int, tempId: String): String = "$chunkIndex:$tempId"
 
     private fun parseNewCharacters(root: JsonObject): List<DiscoveredCharacterCandidate> =
         root.get("newCharacters")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { element ->

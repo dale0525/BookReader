@@ -31,16 +31,20 @@ import io.legado.app.help.readaloud.playback.FishAudioVoiceSearch
 import io.legado.app.help.readaloud.playback.ReadAloudCommitLocks
 import io.legado.app.help.readaloud.playback.buildFishAudioReadAloudVoice
 import io.legado.app.help.readaloud.playback.isReadAloudGatewayConfigured
+import io.legado.app.help.readaloud.playback.resolveReadAloudEngineSelection
 import io.legado.app.help.readaloud.playback.resolveSelectableReadAloudGateway
 import io.legado.app.utils.GSON
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 从 Fish Audio 公共在线音色库为本章角色/旁白自动选角。
@@ -61,6 +65,10 @@ class AutoCastOnlineVoicesUseCase(
     private val readAloudVoiceGateway: ReadAloudVoiceGateway,
     private val cloudTtsEngineGateway: CloudTtsEngineGateway,
     private val readAloudSettingsGateway: ReadAloudSettingsGateway,
+    /** 单书 `ttsEngine` 覆盖读取入口；默认 IO 线程查 Room，测试可注入。 */
+    private val bookTtsEngineProvider: suspend (String) -> String? = { url ->
+        withContext(Dispatchers.IO) { appDb.bookDao.getBook(url)?.getTtsEngine() }
+    },
 ) {
 
     /** 测试可替换的检索入口，默认走匿名公共 Fish 音色检索。 */
@@ -69,6 +77,9 @@ class AutoCastOnlineVoicesUseCase(
 
     /** 测试可替换的时钟。 */
     internal var nowProvider: () -> Long = { System.currentTimeMillis() }
+
+    /** 阶段 1 在线召回总预算（毫秒）；测试可调短以验证总超时收敛。 */
+    internal var recallTimeoutMillis: Long = RECALL_TIMEOUT_MS
 
     /** 自动选角：角色优先，旁白兜底。任何异常都不向上抛出，交给本地打分/旁白兜底。 */
     suspend fun invoke(
@@ -82,9 +93,7 @@ class AutoCastOnlineVoicesUseCase(
         try {
             val settings = readAloudSettingsGateway.currentSettings
             val engines = cloudTtsEngineGateway.getAll()
-            val bookTtsEngine = runCatching {
-                appDb.bookDao.getBook(bookUrl)?.getTtsEngine()
-            }.getOrNull()
+            val bookTtsEngine = runCatching { bookTtsEngineProvider(bookUrl) }.getOrNull()
             val gateway = resolveSelectableReadAloudGateway(
                 engines = engines,
                 settingsTtsEngine = settings.ttsEngine,
@@ -104,8 +113,6 @@ class AutoCastOnlineVoicesUseCase(
                 it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR &&
                     it.subjectId == BookVoiceBinding.SUBJECT_NARRATOR
             } ?: bindings.firstOrNull { it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR }
-            val narratorNeedsCasting = narratorBinding == null ||
-                (!narratorBinding.locked && narratorBinding.voiceId.isBlank())
             val occupiedSpeakerIds = HashSet<String>()
             bindings.forEach { binding ->
                 if (binding.voiceId.isNotBlank()) {
@@ -114,13 +121,30 @@ class AutoCastOnlineVoicesUseCase(
                         ?.let(occupiedSpeakerIds::add)
                 }
             }
+            // 全局/单书默认旁白（ReadAloudEngineSelection.speakerId 非空）存在时：
+            // 1) 无单书旁白绑定则占用其 speakerId，避免角色与默认旁白撞声；
+            // 2) 绝不触发在线旁白兜底写入单书绑定，避免静默覆盖用户默认旁白。
+            val defaultNarratorSpeakerId = resolveReadAloudEngineSelection(
+                settings.ttsEngine,
+                bookTtsEngine,
+            )?.speakerId?.takeIf(String::isNotBlank)
+            val hasGlobalDefaultNarrator = defaultNarratorSpeakerId != null
+            if (narratorBinding == null && defaultNarratorSpeakerId != null) {
+                occupiedSpeakerIds += defaultNarratorSpeakerId
+            }
+            val narratorNeedsCasting = if (narratorBinding == null) {
+                !hasGlobalDefaultNarrator
+            } else {
+                !narratorBinding.locked && narratorBinding.voiceId.isBlank()
+            }
             val localUsableFishVoices = voices.filter { voice ->
                 voice.engineType == ReadAloudVoice.ENGINE_CLOUD &&
                     voice.engineId == engineId &&
                     voice.enabled && voice.available && !voice.excluded &&
                     voice.speakerId.isNotBlank() && voice.speakerId !in occupiedSpeakerIds
             }
-            val narratorNeedsOnline = narratorNeedsCasting && localUsableFishVoices.isEmpty()
+            val narratorNeedsOnline =
+                narratorNeedsCasting && !hasGlobalDefaultNarrator && localUsableFishVoices.isEmpty()
 
             val chapterCharacterIds = segments.mapNotNull { it.characterId }.distinct()
             val pendingCharacters = chapterCharacterIds.mapNotNull { id ->
@@ -162,12 +186,18 @@ class AutoCastOnlineVoicesUseCase(
                 apiKey = "",
             )
             val onlineTargets = pendingCharacters.take(MAX_ONLINE_CHARACTERS)
-            val semaphore = Semaphore(MAX_CONCURRENT_RECALLS)
-            val recalledByCharacter = coroutineScope {
-                onlineTargets.map { target ->
-                    async {
-                        semaphore.withPermit {
-                            recallForCharacter(
+            // 阶段 1 总预算：并行跑角色召回与旁白召回，统一 deadline + 外層 8s 平仓，
+            // 避免单个 8s 超时叠加到 6 批 + 旁白（最坏 56s）。
+            val budgetMillis = recallTimeoutMillis.coerceAtLeast(1L)
+            val deadlineNanos = System.nanoTime() + budgetMillis * 1_000_000L
+            val circuitOpen = AtomicBoolean(false)
+            val recalledByCharacter = ConcurrentHashMap<String, List<Candidate>>()
+            var narratorCandidates: List<Candidate> = emptyList()
+            withTimeoutOrNull(budgetMillis) {
+                coroutineScope {
+                    val characterJobs = onlineTargets.map { target ->
+                        async {
+                            val (characterId, candidates) = recallForCharacter(
                                 bookUrl = bookUrl,
                                 target = target,
                                 engine = placeholderEngine,
@@ -175,11 +205,30 @@ class AutoCastOnlineVoicesUseCase(
                                 occupiedSpeakerIds = occupiedSpeakerIds,
                                 localBySpeakerId = localBySpeakerId,
                                 localCandidates = localCandidates,
+                                deadlineNanos = deadlineNanos,
+                                circuitOpen = circuitOpen,
                             )
+                            recalledByCharacter[characterId] = candidates
                         }
                     }
-                }.awaitAll()
-            }.toMap()
+                    val narratorJob = if (narratorNeedsOnline) {
+                        async {
+                            narratorCandidates = recallNarrator(
+                                engine = placeholderEngine,
+                                engineId = engineId,
+                                occupiedSpeakerIds = occupiedSpeakerIds,
+                                localBySpeakerId = localBySpeakerId,
+                                deadlineNanos = deadlineNanos,
+                                circuitOpen = circuitOpen,
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    characterJobs.awaitAll()
+                    narratorJob?.await()
+                }
+            }
 
             val candidatesByCharacter = LinkedHashMap<String, List<Candidate>>()
             for (target in pendingCharacters) {
@@ -192,17 +241,6 @@ class AutoCastOnlineVoicesUseCase(
                         isNarrator = false,
                     )
                 candidatesByCharacter[target.profile.id] = candidates
-            }
-
-            val narratorCandidates = if (narratorNeedsOnline) {
-                recallNarrator(
-                    engine = placeholderEngine,
-                    engineId = engineId,
-                    occupiedSpeakerIds = occupiedSpeakerIds,
-                    localBySpeakerId = localBySpeakerId,
-                )
-            } else {
-                emptyList()
             }
 
             val aiSelections = if (pendingCharacters.any {
@@ -243,7 +281,7 @@ class AutoCastOnlineVoicesUseCase(
                         character = CastVoicePicker.CharacterVoiceProfile(
                             voiceGender = target.profile.voiceGender,
                             ageBand = target.profile.voiceAgeBand,
-                            timbreTags = CastVoicePicker.parseTags(target.profile.tagsJson),
+                            timbreTags = characterTimbreTags(target.profile),
                         ),
                         isNarrator = false,
                         usage = usage,
@@ -301,9 +339,7 @@ class AutoCastOnlineVoicesUseCase(
         try {
             val settings = readAloudSettingsGateway.currentSettings
             val engines = cloudTtsEngineGateway.getAll()
-            val bookTtsEngine = runCatching {
-                appDb.bookDao.getBook(bookUrl)?.getTtsEngine()
-            }.getOrNull()
+            val bookTtsEngine = runCatching { bookTtsEngineProvider(bookUrl) }.getOrNull()
             val gateway = resolveSelectableReadAloudGateway(
                 engines = engines,
                 settingsTtsEngine = settings.ttsEngine,
@@ -311,13 +347,37 @@ class AutoCastOnlineVoicesUseCase(
             )
             if (!isReadAloudGatewayConfigured(gateway)) return
             val engineId = gateway!!.id
+            // 全局/单书默认旁白已配置时不写单书旁白绑定，避免静默覆盖用户默认选择。
+            val defaultSpeakerId = resolveReadAloudEngineSelection(
+                settings.ttsEngine,
+                bookTtsEngine,
+            )?.speakerId?.takeIf(String::isNotBlank)
+            if (defaultSpeakerId != null) return
             val voices = readAloudVoiceGateway.getVoices()
-            if (voices.isNotEmpty()) return
             val bindings = readAloudVoiceGateway.getBindings(bookUrl)
             val narratorBinding = bindings.firstOrNull {
                 it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR
             }
-            if (narratorBinding != null) return
+            val narratorUnset = narratorBinding == null ||
+                (!narratorBinding.locked && narratorBinding.voiceId.isBlank())
+            if (!narratorUnset) return
+            val voicesById = voices.associateBy(ReadAloudVoice::id)
+            val occupiedSpeakerIds = HashSet<String>()
+            bindings.forEach { binding ->
+                if (binding.voiceId.isNotBlank()) {
+                    voicesById[binding.voiceId]?.speakerId
+                        ?.takeIf(String::isNotBlank)
+                        ?.let(occupiedSpeakerIds::add)
+                }
+            }
+            // 只用当前生效网关下可用且未占用的 Fish 音色判空：残留禁用/排除/旧 engineId 音色不再阻塞兵底。
+            val localUsableFishVoices = voices.filter { voice ->
+                voice.engineType == ReadAloudVoice.ENGINE_CLOUD &&
+                    voice.engineId == engineId &&
+                    voice.enabled && voice.available && !voice.excluded &&
+                    voice.speakerId.isNotBlank() && voice.speakerId !in occupiedSpeakerIds
+            }
+            if (localUsableFishVoices.isNotEmpty()) return
 
             val placeholderEngine = CloudTtsEngine(
                 id = PUBLIC_ENGINE_ID,
@@ -326,12 +386,19 @@ class AutoCastOnlineVoicesUseCase(
                 baseUrl = "",
                 apiKey = "",
             )
-            val candidates = recallNarrator(
-                engine = placeholderEngine,
-                engineId = engineId,
-                occupiedSpeakerIds = emptySet(),
-                localBySpeakerId = emptyMap(),
-            )
+            val budgetMillis = recallTimeoutMillis.coerceAtLeast(1L)
+            val deadlineNanos = System.nanoTime() + budgetMillis * 1_000_000L
+            val circuitOpen = AtomicBoolean(false)
+            val candidates = withTimeoutOrNull(budgetMillis) {
+                recallNarrator(
+                    engine = placeholderEngine,
+                    engineId = engineId,
+                    occupiedSpeakerIds = occupiedSpeakerIds,
+                    localBySpeakerId = emptyMap(),
+                    deadlineNanos = deadlineNanos,
+                    circuitOpen = circuitOpen,
+                )
+            }.orEmpty()
             val picked = candidates
                 .sortedWith(
                     compareByDescending<Candidate> { it.traits.narratorScore }
@@ -366,32 +433,19 @@ class AutoCastOnlineVoicesUseCase(
         occupiedSpeakerIds: Set<String>,
         localBySpeakerId: Map<String, ReadAloudVoice>,
         localCandidates: List<Candidate>,
+        deadlineNanos: Long,
+        circuitOpen: AtomicBoolean,
     ): Pair<String, List<Candidate>> {
-        val titles = if (target.keywords.isEmpty()) {
-            listOf("")
+        val derivedKeyword = fallbackKeyword(target.profile)
+        val keywordTitles = if (target.keywords.isEmpty()) {
+            listOf(derivedKeyword)
         } else {
             target.keywords.distinct().take(2)
         }
         val bySpeakerId = LinkedHashMap<String, Candidate>()
         var order = 0
-        for (title in titles) {
-            val query = FishAudioVoiceQuery(
-                pageSize = PAGE_SIZE,
-                pageNumber = 1,
-                title = title,
-                language = "zh",
-                tag = CHARACTER_VOICE_TAG,
-                sortBy = SORT_BY_TASK_COUNT,
-            )
-            val page = try {
-                withTimeout(RECALL_TIMEOUT_MS) { searchVoices(engine, query) }
-            } catch (timeout: TimeoutCancellationException) {
-                null
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                null
-            } ?: continue
+        val queriedTitles = LinkedHashSet<String>()
+        fun collect(page: FishAudioVoicePage) {
             for (descriptor in page.voices) {
                 if (descriptor.id.isBlank()) continue
                 if (descriptor.id in occupiedSpeakerIds) continue
@@ -401,6 +455,33 @@ class AutoCastOnlineVoicesUseCase(
                     existing = localBySpeakerId[descriptor.id],
                     order = order++,
                 )
+            }
+        }
+        for (title in keywordTitles) {
+            if (!queriedTitles.add(title)) continue
+            val page = fetchVoices(
+                engine = engine,
+                query = characterQuery(title),
+                deadlineNanos = deadlineNanos,
+                circuitOpen = circuitOpen,
+            ) ?: break
+            collect(page)
+        }
+        // 关键词检索 0 条且预算未耗尽：补 1 次宽泛查询（性别/年龄词或空标题）。
+        if (bySpeakerId.isEmpty() && !circuitOpen.get() && remainingMillis(deadlineNanos) > 0L) {
+            val broadTitle = buildList {
+                if (derivedKeyword.isNotEmpty() && derivedKeyword !in queriedTitles) {
+                    add(derivedKeyword)
+                }
+                if ("" !in queriedTitles) add("")
+            }.firstOrNull()
+            if (broadTitle != null && queriedTitles.add(broadTitle)) {
+                fetchVoices(
+                    engine = engine,
+                    query = characterQuery(broadTitle),
+                    deadlineNanos = deadlineNanos,
+                    circuitOpen = circuitOpen,
+                )?.let(::collect)
             }
         }
         for (local in localCandidates) {
@@ -421,6 +502,8 @@ class AutoCastOnlineVoicesUseCase(
         engineId: String,
         occupiedSpeakerIds: Set<String>,
         localBySpeakerId: Map<String, ReadAloudVoice>,
+        deadlineNanos: Long,
+        circuitOpen: AtomicBoolean,
     ): List<Candidate> {
         val query = FishAudioVoiceQuery(
             pageSize = PAGE_SIZE,
@@ -430,15 +513,12 @@ class AutoCastOnlineVoicesUseCase(
             tag = NARRATION_TAG,
             sortBy = SORT_BY_TASK_COUNT,
         )
-        val page = try {
-            withTimeout(RECALL_TIMEOUT_MS) { searchVoices(engine, query) }
-        } catch (timeout: TimeoutCancellationException) {
-            null
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            null
-        } ?: return emptyList()
+        val page = fetchVoices(
+            engine = engine,
+            query = query,
+            deadlineNanos = deadlineNanos,
+            circuitOpen = circuitOpen,
+        ) ?: return emptyList()
         val bySpeakerId = LinkedHashMap<String, Candidate>()
         var order = 0
         for (descriptor in page.voices) {
@@ -452,6 +532,74 @@ class AutoCastOnlineVoicesUseCase(
             )
         }
         return bySpeakerId.values.toList()
+    }
+
+    /** 阶段 1 统一拉取：受总 deadline 约束；超时/网络错误熔断同轮后续查询；外部取消原样传播。 */
+    private suspend fun fetchVoices(
+        engine: CloudTtsEngine,
+        query: FishAudioVoiceQuery,
+        deadlineNanos: Long,
+        circuitOpen: AtomicBoolean,
+    ): FishAudioVoicePage? {
+        if (circuitOpen.get()) return null
+        val remaining = remainingMillis(deadlineNanos)
+        if (remaining <= 0L) return null
+        val page = try {
+            withTimeoutOrNull(remaining) { searchVoices(engine, query) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            circuitOpen.set(true)
+            return null
+        }
+        if (page == null) circuitOpen.set(true)
+        return page
+    }
+
+    private fun remainingMillis(deadlineNanos: Long): Long =
+        ((deadlineNanos - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L)
+
+    private fun characterQuery(title: String) = FishAudioVoiceQuery(
+        pageSize = PAGE_SIZE,
+        pageNumber = 1,
+        title = title,
+        language = "zh",
+        tag = CHARACTER_VOICE_TAG,
+        sortBy = SORT_BY_TASK_COUNT,
+    )
+
+    /** 无 AI 检索词时按性别/年龄推导 1 个中文宽泛检索词（如 "青年男声" / "老年女声"）。 */
+    private fun fallbackKeyword(profile: BookCharacterProfile): String {
+        val gender = when (profile.voiceGender) {
+            BookCharacterProfile.VOICE_GENDER_MALE -> "男声"
+            BookCharacterProfile.VOICE_GENDER_FEMALE -> "女声"
+            else -> ""
+        }
+        val age = when (profile.voiceAgeBand) {
+            BookCharacterProfile.VOICE_AGE_CHILD -> "童声"
+            BookCharacterProfile.VOICE_AGE_TEEN -> "少年"
+            BookCharacterProfile.VOICE_AGE_YOUNG_ADULT -> "青年"
+            BookCharacterProfile.VOICE_AGE_ADULT -> "中年"
+            BookCharacterProfile.VOICE_AGE_ELDERLY -> "老年"
+            else -> ""
+        }
+        return when {
+            age == "童声" -> "童声"
+            age == "少年" && profile.voiceGender == BookCharacterProfile.VOICE_GENDER_FEMALE -> "少女"
+            age.isNotEmpty() && gender.isNotEmpty() -> "$age$gender"
+            age.isNotEmpty() -> age
+            else -> gender
+        }
+    }
+
+    /** 与 BuildSpeechPlan 同口径：合并 tagsJson 与 personality 分词，AI 建档的性格也能参与本地打分。 */
+    private fun characterTimbreTags(profile: BookCharacterProfile): List<String> {
+        val tagWords = CastVoicePicker.parseTags(profile.tagsJson)
+        val personalityWords = profile.personality
+            .split('、', '，', ',', ' ', '/', '；', ';')
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+        return (tagWords + personalityWords).distinct()
     }
 
     private suspend fun requestAiSelections(
@@ -566,7 +714,7 @@ class AutoCastOnlineVoicesUseCase(
         val voiceProfile = CastVoicePicker.CharacterVoiceProfile(
             voiceGender = profile.voiceGender,
             ageBand = profile.voiceAgeBand,
-            timbreTags = CastVoicePicker.parseTags(profile.tagsJson),
+            timbreTags = characterTimbreTags(profile),
         )
         return candidates.sortedWith(
             compareByDescending<Candidate> { candidate ->

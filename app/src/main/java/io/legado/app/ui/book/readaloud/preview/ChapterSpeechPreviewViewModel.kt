@@ -866,22 +866,43 @@ class ChapterSpeechPreviewViewModel(
             resolverVersion = ruleVersion,
         )
         val ruleSegments = ruleAnalysis?.let { chapterSpeechGateway.getSegments(it.id) }.orEmpty()
-        val aiVersion = activeAiResolverVersion
-        val displayedSegments = if (aiVersion != null) {
+        // 后台精修可能已把本章从 V0 升级到 V1（自动建档/自动选角）：每次刷新都先重算最新版本，
+        // 命中最新版本时同步收回 activeAiResolverVersion，避免停留在旧 V0 分段。
+        val latestAiVersion = if (loaded.settings.useMultiSpeaker) {
+            val configuredMode = SpeechAnalysisMode.fromStorage(loaded.settings.speechAnalysisMode)
+            if (configuredMode != SpeechAnalysisMode.Rule) {
+                runCatching {
+                    refineSpeechWithAi.resolverVersion(bookUrl, configuredMode, loaded.policy)
+                }.getOrNull()
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val candidateAiVersions = listOfNotNull(latestAiVersion, activeAiResolverVersion).distinct()
+        var displayedSegments = ruleSegments
+        var matchedAiVersion: String? = null
+        for (version in candidateAiVersions) {
             val aiAnalysis = chapterSpeechGateway.getAnalysis(
                 bookUrl = bookUrl,
                 chapterIndex = chapterIndex,
                 contentHash = contentHash,
-                resolverVersion = aiVersion,
+                resolverVersion = version,
             )
             val aiSegments = aiAnalysis?.let { chapterSpeechGateway.getSegments(it.id) }.orEmpty()
-            if (aiSegments.isNotEmpty()) aiSegments else ruleSegments
-        } else {
-            ruleSegments
+            if (aiSegments.isNotEmpty()) {
+                displayedSegments = aiSegments
+                matchedAiVersion = version
+                break
+            }
+        }
+        if (matchedAiVersion != null && matchedAiVersion == latestAiVersion) {
+            activeAiResolverVersion = matchedAiVersion
         }
         // Rule 分析行上的 userLocked=true 永远是权威锁：即使 AI 行镜像写入失败，
         // 也必须把刚锁定的片段叠加回显示结果，绝不回弹成旧 AI 归属。
-        val lockedRuleSegments = if (aiVersion != null && displayedSegments !== ruleSegments) {
+        val lockedRuleSegments = if (matchedAiVersion != null) {
             ruleSegments.filter { it.userLocked }
         } else {
             emptyList()

@@ -157,6 +157,19 @@ interface BookKnowledgeDao {
         limit: Int,
     ): List<BookCharacterProfile>
 
+    /** 自动建档冲突回查：按精确 `(bookUrl, name)` 不限状态取真实行，避免返回未落库的幽灵 id。 */
+    @Query(
+        """
+        select * from book_character_profiles
+        where bookUrl = :bookUrl and name = :name
+        limit 1
+        """
+    )
+    suspend fun getCharacterProfileByName(
+        bookUrl: String,
+        name: String,
+    ): BookCharacterProfile?
+
     /** 自动建档：只插入不冲突的新档案（OnConflictStrategy.IGNORE），绝不覆盖已有行。 */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCharacterProfilesIgnore(profiles: List<BookCharacterProfile>): List<Long>

@@ -47,12 +47,20 @@ import io.legado.app.support.InMemoryAppDatabaseFixture
 import io.legado.app.utils.GSON
 import java.io.IOException
 import java.util.concurrent.TimeoutException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -84,7 +92,7 @@ class AutoCastOnlineVoicesUseCaseTest {
         val app = RuntimeEnvironment.getApplication()
         app.injectAsAppCtx()
         fixture = InMemoryAppDatabaseFixture(app)
-        knowledge = BookKnowledgeRepository(fixture.database.bookKnowledgeDao)
+        knowledge = BookKnowledgeRepository(fixture.database.bookKnowledgeDao, fixture.database)
         voices = ReadAloudVoiceRepository(fixture.database.readAloudVoiceDao, fixture.database)
         engineGateway = FakeCloudTtsEngineGateway(emptyList())
         settingsGateway = FakeReadAloudSettingsGateway(
@@ -578,6 +586,322 @@ class AutoCastOnlineVoicesUseCaseTest {
     }
 
     @Test
+    fun `global default narrator is respected and characters never collide with it`() = runBlocking {
+        seedEngine()
+        settingsGateway = FakeReadAloudSettingsGateway(
+            ReadAloudSettings(
+                ttsEngine = GSON.toJson(
+                    ReadAloudEngineSelection(
+                        engineType = ReadAloudVoice.ENGINE_CLOUD,
+                        engineId = engineId,
+                        speakerId = "global-narrator",
+                        displayName = "全局旁白",
+                    ),
+                ),
+            ),
+        )
+        seedProfile("char-1", "张三", "male", "young_adult")
+        val descriptors = listOf(
+            descriptor("global-narrator", "沉稳旁白", listOf("旁白", "男声", "中年", "沉稳")),
+            descriptor("char-voice", "青年男声", listOf("男声", "青年", "磁性")),
+        )
+        val queries = mutableListOf<FishAudioVoiceQuery>()
+        textGateway.handler = { request ->
+            val root = JsonParser.parseString(request.messages.last().content).asJsonObject
+            val character = root.getAsJsonArray("characters").first().asJsonObject
+            val characterId = character.get("characterId").asString
+            val voiceId = character.getAsJsonArray("candidates")
+                .first().asJsonObject.get("voiceId").asString
+            """{"selections":[{"characterId":"$characterId","voiceId":"$voiceId"}]}"""
+        }
+        val useCase = useCase(
+            search = { _, query ->
+                queries += query
+                FishAudioVoicePage(descriptors, hasMore = false, pageSize = 20, pageNumber = 1)
+            },
+            bookTtsEngineProvider = { null },
+        )
+
+        useCase.invoke(
+            bookUrl, 0, listOf(segment("seg-1", "char-1", "张三")),
+            mapOf("char-1" to listOf("青年男声")),
+        )
+
+        assertTrue(queries.none { it.tag == AutoCastOnlineVoicesUseCase.NARRATION_TAG })
+        assertNull(
+            voices.getBinding(
+                bookUrl,
+                BookVoiceBinding.SUBJECT_NARRATOR,
+                BookVoiceBinding.SUBJECT_NARRATOR,
+            ),
+        )
+        val binding = voices.getBinding(
+            bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "char-1",
+        )
+        assertNotNull(binding)
+        assertEquals(
+            SpeechIdentity.voiceId(ReadAloudVoice.ENGINE_CLOUD, engineId, "char-voice"),
+            binding!!.voiceId,
+        )
+        assertEquals("char-voice", voices.getVoice(binding.voiceId)!!.speakerId)
+
+        useCase.ensureNarratorFallback(bookUrl)
+        assertNull(
+            voices.getBinding(
+                bookUrl,
+                BookVoiceBinding.SUBJECT_NARRATOR,
+                BookVoiceBinding.SUBJECT_NARRATOR,
+            ),
+        )
+        assertEquals(0, settingsGateway.updateCount)
+    }
+
+    @Test
+    fun `book level tts engine default narrator is honored via injected provider`() = runBlocking {
+        seedEngine()
+        val bookOverride = GSON.toJson(
+            ReadAloudEngineSelection(
+                engineType = ReadAloudVoice.ENGINE_CLOUD,
+                engineId = engineId,
+                speakerId = "book-narrator",
+                displayName = "单书旁白",
+            ),
+        )
+        var fallbackSearches = 0
+        val useCase = useCase(
+            search = { _, _ ->
+                fallbackSearches++
+                FishAudioVoicePage(emptyList(), hasMore = false, pageSize = 20, pageNumber = 1)
+            },
+            bookTtsEngineProvider = { bookOverride },
+        )
+
+        useCase.ensureNarratorFallback(bookUrl)
+
+        assertEquals(0, fallbackSearches)
+        assertTrue(voices.getBindings(bookUrl).isEmpty())
+    }
+
+    @Test
+    fun `ensureNarratorFallback skips residual unusable voices and fills empty unlocked narrator`() =
+        runBlocking {
+            seedEngine()
+            seedLocalVoice("disabled-voice", "spk-disabled", listOf("男声", "中年"))
+            voices.upsertVoice(
+                ReadAloudVoice(
+                    id = "disabled-voice",
+                    engineType = ReadAloudVoice.ENGINE_CLOUD,
+                    engineId = engineId,
+                    speakerId = "spk-disabled",
+                    displayName = "disabled-voice",
+                    enabled = false,
+                    traitsJson = GSON.toJson(
+                        FishAudioVoiceFeatureParser.parse(tags = listOf("男声"), title = "x"),
+                    ),
+                ),
+            )
+            voices.upsertVoice(
+                ReadAloudVoice(
+                    id = "excluded-voice",
+                    engineType = ReadAloudVoice.ENGINE_CLOUD,
+                    engineId = engineId,
+                    speakerId = "spk-excluded",
+                    displayName = "excluded-voice",
+                    excluded = true,
+                    traitsJson = GSON.toJson(
+                        FishAudioVoiceFeatureParser.parse(tags = listOf("男声"), title = "x"),
+                    ),
+                ),
+            )
+            voices.upsertVoice(
+                ReadAloudVoice(
+                    id = "old-engine-voice",
+                    engineType = ReadAloudVoice.ENGINE_CLOUD,
+                    engineId = "old-engine",
+                    speakerId = "spk-old",
+                    displayName = "old-engine-voice",
+                    traitsJson = GSON.toJson(
+                        FishAudioVoiceFeatureParser.parse(tags = listOf("男声"), title = "x"),
+                    ),
+                ),
+            )
+            voices.upsertBinding(
+                BookVoiceBinding(
+                    bookUrl = bookUrl,
+                    subjectType = BookVoiceBinding.SUBJECT_NARRATOR,
+                    subjectId = BookVoiceBinding.SUBJECT_NARRATOR,
+                    voiceId = "",
+                    locked = false,
+                    source = BookVoiceBinding.SOURCE_USER,
+                ),
+            )
+            var searchCalls = 0
+            val useCase = useCase(
+                search = { _, _ ->
+                    searchCalls++
+                    FishAudioVoicePage(
+                        listOf(descriptor("narr-1", "沉稳旁白", listOf("旁白", "男声", "沉稳"))),
+                        hasMore = false,
+                        pageSize = 20,
+                        pageNumber = 1,
+                    )
+                },
+                bookTtsEngineProvider = { null },
+            )
+
+            useCase.ensureNarratorFallback(bookUrl)
+
+            assertEquals(1, searchCalls)
+            val binding = voices.getBinding(
+                bookUrl,
+                BookVoiceBinding.SUBJECT_NARRATOR,
+                BookVoiceBinding.SUBJECT_NARRATOR,
+            )
+            assertNotNull(binding)
+            assertEquals(false, binding!!.locked)
+            assertEquals(BookVoiceBinding.SOURCE_AUTO, binding.source)
+            assertEquals(
+                SpeechIdentity.voiceId(ReadAloudVoice.ENGINE_CLOUD, engineId, "narr-1"),
+                binding.voiceId,
+            )
+        }
+
+    @Test
+    fun `stage one recall converges within total budget when network hangs`() = runBlocking {
+        seedEngine()
+        seedProfile("c1", "张三", "male", "young_adult")
+        seedProfile("c2", "李四", "female", "young_adult")
+        seedProfile("c3", "王五", "male", "adult")
+        val useCase = useCase(
+            search = { _, _ ->
+                delay(10_000)
+                FishAudioVoicePage(emptyList(), hasMore = false, pageSize = 20, pageNumber = 1)
+            },
+            bookTtsEngineProvider = { null },
+            recallTimeoutMillis = 250L,
+        )
+        val startedAt = System.nanoTime()
+
+        withTimeout(2_500L) {
+            useCase.invoke(
+                bookUrl, 0,
+                listOf(
+                    segment("seg-1", "c1", "张三"),
+                    segment("seg-2", "c2", "李四"),
+                    segment("seg-3", "c3", "王五"),
+                ),
+                mapOf("c1" to listOf("青年男声"), "c2" to listOf("少女"), "c3" to listOf("中年男声")),
+            )
+        }
+        val elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000L
+
+        assertEquals(8_000L, AutoCastOnlineVoicesUseCase.RECALL_TIMEOUT_MS)
+        assertTrue("elapsed=$elapsedMillis", elapsedMillis < 2_000L)
+        assertTrue(voices.getBindings(bookUrl).isEmpty())
+    }
+
+    @Test
+    fun `external cancellation propagates out of stage one recall`() = runBlocking {
+        seedEngine()
+        seedProfile("c1", "张三", "male", "young_adult")
+        val started = CompletableDeferred<Unit>()
+        val useCase = useCase(
+            search = { _, _ ->
+                started.complete(Unit)
+                awaitCancellation()
+            },
+            bookTtsEngineProvider = { null },
+            recallTimeoutMillis = 5_000L,
+        )
+        var completedNormally = false
+        val job = launch(Dispatchers.Default) {
+            useCase.invoke(
+                bookUrl, 0, listOf(segment("seg-1", "c1", "张三")),
+                mapOf("c1" to listOf("青年男声")),
+            )
+            completedNormally = true
+        }
+        started.await()
+        job.cancelAndJoin()
+
+        assertFalse(completedNormally)
+        assertTrue(job.isCancelled)
+    }
+
+    @Test
+    fun `search throwing cancellation exception is never swallowed`() = runBlocking {
+        seedEngine()
+        seedProfile("c1", "张三", "male", "young_adult")
+        val useCase = useCase(
+            search = { _, _ -> throw kotlinx.coroutines.CancellationException("cancelled") },
+            bookTtsEngineProvider = { null },
+            recallTimeoutMillis = 5_000L,
+        )
+
+        val result = runCatching {
+            useCase.invoke(
+                bookUrl, 0, listOf(segment("seg-1", "c1", "张三")),
+                mapOf("c1" to listOf("青年男声")),
+            )
+        }
+
+        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
+
+    @Test
+    fun `empty keywords derive gender age and zero result falls back to broad query`() = runBlocking {
+        seedEngine()
+        seedProfile("c1", "张三", "male", "young_adult")
+        textGateway.handler = { request ->
+            val root = JsonParser.parseString(request.messages.last().content).asJsonObject
+            val character = root.getAsJsonArray("characters").first().asJsonObject
+            val characterId = character.get("characterId").asString
+            val voiceId = character.getAsJsonArray("candidates")
+                .first().asJsonObject.get("voiceId").asString
+            """{"selections":[{"characterId":"$characterId","voiceId":"$voiceId"}]}"""
+        }
+        val queries = mutableListOf<FishAudioVoiceQuery>()
+        val useCase = useCase(
+            search = { _, query ->
+                queries += query
+                if (query.tag == AutoCastOnlineVoicesUseCase.CHARACTER_VOICE_TAG && query.title == "") {
+                    FishAudioVoicePage(
+                        listOf(descriptor("broad-1", "青年男声", listOf("男声", "青年", "磁性"))),
+                        hasMore = false,
+                        pageSize = 20,
+                        pageNumber = 1,
+                    )
+                } else {
+                    FishAudioVoicePage(emptyList(), hasMore = false, pageSize = 20, pageNumber = 1)
+                }
+            },
+            bookTtsEngineProvider = { null },
+        )
+
+        useCase.invoke(bookUrl, 0, listOf(segment("seg-1", "c1", "张三")), emptyMap())
+
+        assertTrue(
+            queries.any {
+                it.tag == AutoCastOnlineVoicesUseCase.CHARACTER_VOICE_TAG &&
+                    it.title == "青年男声"
+            },
+        )
+        assertTrue(
+            queries.any {
+                it.tag == AutoCastOnlineVoicesUseCase.CHARACTER_VOICE_TAG && it.title == ""
+            },
+        )
+        val binding = voices.getBinding(
+            bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "c1",
+        )
+        assertNotNull(binding)
+        assertEquals(
+            SpeechIdentity.voiceId(ReadAloudVoice.ENGINE_CLOUD, engineId, "broad-1"),
+            binding!!.voiceId,
+        )
+    }
+
+    @Test
     fun `ai cast params force off by default and preserve preset on explicit auto`() {
         val preset = preset(AiReasoningLevel.MEDIUM)
         assertEquals(AiReasoningLevel.OFF, aiCastSelectionParams(preset).reasoningLevel)
@@ -586,6 +910,8 @@ class AutoCastOnlineVoicesUseCaseTest {
     }
 
     private fun useCase(
+        bookTtsEngineProvider: suspend (String) -> String? = { null },
+        recallTimeoutMillis: Long? = null,
         search: suspend (CloudTtsEngine, FishAudioVoiceQuery) -> FishAudioVoicePage,
     ): AutoCastOnlineVoicesUseCase = AutoCastOnlineVoicesUseCase(
         aiProfileGateway = profileGateway,
@@ -594,9 +920,11 @@ class AutoCastOnlineVoicesUseCaseTest {
         readAloudVoiceGateway = voices,
         cloudTtsEngineGateway = engineGateway,
         readAloudSettingsGateway = settingsGateway,
+        bookTtsEngineProvider = bookTtsEngineProvider,
     ).also {
         it.searchVoices = search
         it.nowProvider = { 1_000L }
+        if (recallTimeoutMillis != null) it.recallTimeoutMillis = recallTimeoutMillis
     }
 
     private suspend fun seedEngine() {

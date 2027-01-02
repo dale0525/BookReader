@@ -145,15 +145,23 @@ object CharacterProfileMatcher {
             val keywordEntries = candidate.voiceSearchKeywords
                 .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
 
-            val matchedBatchKey = if (mainKey in outcomes) {
-                mainKey
-            } else {
-                newAliasToBatchKey[mainKey]?.takeIf { it in outcomes }
+            // 同批反向别名去重：主名与别名都要匹配已建批次的主名/别名，
+            // 避免 "小张" 先建档后 "张三"（别名="小张"）又建一个人。
+            val batchLookupKeys = listOf(mainKey) + aliasEntries.map { it.second }
+            val matchedBatchKey = batchLookupKeys.firstNotNullOfOrNull { key ->
+                if (key in outcomes) key else newAliasToBatchKey[key]?.takeIf { it in outcomes }
             }
             if (matchedBatchKey != null) {
                 val outcome = outcomes.getValue(matchedBatchKey)
                 if (outcome is BatchOutcome.Created) {
                     val builder = outcome.builder
+                    if (mainKey != builder.mainKey &&
+                        builder.aliases.none { normalizeKey(it) == mainKey } &&
+                        builder.aliases.size < MAX_ALIASES
+                    ) {
+                        builder.aliases += cleaned
+                    }
+                    newAliasToBatchKey.putIfAbsent(mainKey, matchedBatchKey)
                     aliasEntries.forEach { (display, key) ->
                         if (key != builder.mainKey &&
                             builder.aliases.none { normalizeKey(it) == key } &&

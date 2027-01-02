@@ -1,6 +1,7 @@
 package io.legado.app.data.repository
 
 import androidx.room.withTransaction
+import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.data.dao.BookKnowledgeDao
 import io.legado.app.data.entities.BookCharacterEvent
@@ -19,6 +20,7 @@ import kotlinx.coroutines.withContext
 
 class BookKnowledgeRepository(
     private val dao: BookKnowledgeDao,
+    private val database: AppDatabase = appDb,
 ) : BookKnowledgeGateway {
 
     override suspend fun searchCharacterProfiles(
@@ -54,7 +56,7 @@ class BookKnowledgeRepository(
         referencedTempIds: Set<String>,
         now: Long,
     ): CharacterDiscoveryResult = ReadAloudCommitLocks.withLock(bookUrl) {
-        appDb.withTransaction {
+        database.withTransaction {
             val existing = dao.getCharacterProfilesForMatching(bookUrl, MAX_CHARACTER_PROFILES)
             val resolution = CharacterProfileMatcher.resolve(
                 bookUrl = bookUrl,
@@ -63,16 +65,51 @@ class BookKnowledgeRepository(
                 referencedTempIds = referencedTempIds,
                 now = now,
             )
+            val insertedProfiles = ArrayList<BookCharacterProfile>()
+            // 插入因唯一索引冲突被忽略（rowId == -1）时，记录建档案 id -> 库中真实档案（null=非活跃/不可用）。
+            val conflictReplacements = HashMap<String, BookCharacterProfile?>()
             if (resolution.newProfiles.isNotEmpty()) {
-                dao.insertCharacterProfilesIgnore(resolution.newProfiles)
+                val rowIds = dao.insertCharacterProfilesIgnore(resolution.newProfiles)
+                resolution.newProfiles.forEachIndexed { index, profile ->
+                    val rowId = rowIds.getOrNull(index) ?: -1L
+                    if (rowId != -1L) {
+                        insertedProfiles += profile
+                    } else {
+                        val real = dao.getCharacterProfileByName(bookUrl, profile.name)
+                        conflictReplacements[profile.id] = real?.takeIf {
+                            it.status == BookCharacterProfile.STATUS_ACTIVE
+                        }
+                    }
+                }
+            }
+            val tempIdToProfile = LinkedHashMap<String, BookCharacterProfile>()
+            resolution.tempIdToProfile.forEach { (tempId, profile) ->
+                val resolved = if (conflictReplacements.containsKey(profile.id)) {
+                    conflictReplacements[profile.id]
+                } else {
+                    profile
+                }
+                if (resolved != null) tempIdToProfile[tempId] = resolved
+            }
+            val keywords = LinkedHashMap<String, List<String>>()
+            resolution.voiceSearchKeywordsByCharacterId.forEach { (profileId, words) ->
+                if (conflictReplacements.containsKey(profileId)) {
+                    val real = conflictReplacements[profileId] ?: return@forEach
+                    val merged = (keywords[real.id].orEmpty() + words)
+                        .distinct()
+                        .take(CharacterProfileMatcher.MAX_KEYWORDS)
+                    keywords[real.id] = merged
+                } else {
+                    keywords[profileId] = (keywords[profileId].orEmpty() + words).distinct()
+                }
             }
             val finalProfiles = dao.getCharacterProfiles(bookUrl, 200)
                 .filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
             CharacterDiscoveryResult(
-                newProfiles = resolution.newProfiles,
+                newProfiles = insertedProfiles,
                 finalProfiles = finalProfiles,
-                tempIdToProfile = resolution.tempIdToProfile,
-                voiceSearchKeywordsByCharacterId = resolution.voiceSearchKeywordsByCharacterId,
+                tempIdToProfile = tempIdToProfile,
+                voiceSearchKeywordsByCharacterId = keywords,
             )
         }
     }
