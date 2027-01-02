@@ -559,8 +559,6 @@ private fun SpeechPreviewPreCacheMessageAction(
     message: String?,
     actionLabel: String,
     onAction: () -> Unit,
-    secondaryLabel: String? = null,
-    onSecondaryAction: (() -> Unit)? = null,
 ) {
     val colors = LegadoTheme.colorScheme
     Row(
@@ -577,23 +575,6 @@ private fun SpeechPreviewPreCacheMessageAction(
             )
         } else {
             Spacer(Modifier.weight(1f))
-        }
-        if (secondaryLabel != null && onSecondaryAction != null) {
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clickable(role = Role.Button, onClick = onSecondaryAction)
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = secondaryLabel,
-                    style = LegadoTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
         }
         Box(
             modifier = Modifier
@@ -947,125 +928,125 @@ private fun SpeechPreviewSegmentCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clickable(
-                        onClickLabel = editActionLabel,
-                        onClick = onClick,
-                        role = Role.Button,
-                    ),
-            ) {
-                val speakerLabel = when (item.roleType) {
-                    SpeechRoleType.Narrator ->
-                        stringResource(R.string.speech_preview_role_narrator)
-
-                    SpeechRoleType.Unknown ->
-                        stringResource(R.string.speech_preview_role_pending)
-
-                    SpeechRoleType.Thought -> if (item.characterName.isBlank()) {
-                        stringResource(R.string.speech_preview_role_thought_only)
-                    } else {
-                        stringResource(
-                            R.string.speech_preview_role_thought_name,
-                            item.characterName,
-                        )
-                    }
-
-                    SpeechRoleType.Character -> item.characterName.ifBlank {
-                        stringResource(R.string.speech_preview_role_pending)
-                    }
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clickable(
+                            onClickLabel = editActionLabel,
+                            onClick = onClick,
+                            role = Role.Button,
+                        ),
                 ) {
-                    SpeechBadge(
-                        text = speakerLabel,
-                        background = when (item.roleType) {
-                            SpeechRoleType.Narrator -> colors.surfaceContainerHigh
-                            SpeechRoleType.Unknown -> amberBadge
-                            SpeechRoleType.Thought -> colors.primaryContainer
-                            SpeechRoleType.Character -> characterBadgeColors(item.characterName).second
-                        },
-                        contentColor = when (item.roleType) {
-                            SpeechRoleType.Narrator -> colors.onSurfaceVariant
-                            SpeechRoleType.Unknown -> amberText
-                            SpeechRoleType.Thought -> colors.onPrimaryContainer
-                            SpeechRoleType.Character -> characterBadgeColors(item.characterName).first
-                        },
-                    )
-                    Text(
-                        text = item.voiceName.ifBlank {
-                            stringResource(R.string.speech_preview_voice_unbound)
-                        },
-                        style = LegadoTheme.typography.labelMedium,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val emotion = SpeechEmotion.fromStorage(item.emotion)
-                    if (enableSpeechEmotion && emotion != SpeechEmotion.Neutral) {
+                    val speakerLabel = when (item.roleType) {
+                        SpeechRoleType.Narrator ->
+                            stringResource(R.string.speech_preview_role_narrator)
+
+                        SpeechRoleType.Unknown ->
+                            stringResource(R.string.speech_preview_role_pending)
+
+                        SpeechRoleType.Thought -> if (item.characterName.isBlank()) {
+                            stringResource(R.string.speech_preview_role_thought_only)
+                        } else {
+                            stringResource(
+                                R.string.speech_preview_role_thought_name,
+                                item.characterName,
+                            )
+                        }
+
+                        SpeechRoleType.Character -> item.characterName.ifBlank {
+                            stringResource(R.string.speech_preview_role_pending)
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
                         SpeechBadge(
-                            text = speechEmotionLabel(emotion),
-                            background = colors.secondaryContainer,
-                            contentColor = colors.onSecondaryContainer,
+                            text = speakerLabel,
+                            background = when (item.roleType) {
+                                SpeechRoleType.Narrator -> colors.surfaceContainerHigh
+                                SpeechRoleType.Unknown -> amberBadge
+                                SpeechRoleType.Thought -> colors.primaryContainer
+                                SpeechRoleType.Character -> characterBadgeColors(item.characterName).second
+                            },
+                            contentColor = when (item.roleType) {
+                                SpeechRoleType.Narrator -> colors.onSurfaceVariant
+                                SpeechRoleType.Unknown -> amberText
+                                SpeechRoleType.Thought -> colors.onPrimaryContainer
+                                SpeechRoleType.Character -> characterBadgeColors(item.characterName).first
+                            },
                         )
-                    }
-                    if (item.source != SpeechResolutionSource.User) {
                         Text(
-                            text = sourceLabel(item.source),
+                            text = item.voiceName.ifBlank {
+                                stringResource(R.string.speech_preview_voice_unbound)
+                            },
                             style = LegadoTheme.typography.labelMedium,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
                             color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                    if (item.userLocked) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = colors.primaryContainer,
-                            contentColor = colors.onPrimaryContainer,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        val emotion = SpeechEmotion.fromStorage(item.emotion)
+                        if (enableSpeechEmotion && emotion != SpeechEmotion.Neutral) {
+                            SpeechBadge(
+                                text = speechEmotionLabel(emotion),
+                                background = colors.secondaryContainer,
+                                contentColor = colors.onSecondaryContainer,
+                            )
+                        }
+                        if (item.source != SpeechResolutionSource.User) {
+                            Text(
+                                text = sourceLabel(item.source),
+                                style = LegadoTheme.typography.labelMedium,
+                                fontSize = 11.sp,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        if (item.userLocked) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.primaryContainer,
+                                contentColor = colors.onPrimaryContainer,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.speech_preview_locked),
-                                    style = LegadoTheme.typography.labelMedium,
-                                    fontSize = 11.sp,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.speech_preview_locked),
+                                        style = LegadoTheme.typography.labelMedium,
+                                        fontSize = 11.sp,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                if (isPending) {
-                    Spacer(Modifier.size(4.dp))
+                    if (isPending) {
+                        Spacer(Modifier.size(4.dp))
+                        Text(
+                            text = stringResource(R.string.speech_preview_pending_hint),
+                            style = LegadoTheme.typography.bodySmall,
+                            color = amberText,
+                        )
+                    }
+                    Spacer(Modifier.size(8.dp))
                     Text(
-                        text = stringResource(R.string.speech_preview_pending_hint),
-                        style = LegadoTheme.typography.bodySmall,
-                        color = amberText,
+                        text = item.text,
+                        style = LegadoTheme.typography.bodyMedium,
+                        color = colors.onSurface,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    text = item.text,
-                    style = LegadoTheme.typography.bodyMedium,
-                    color = colors.onSurface,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
                 Spacer(Modifier.width(8.dp))
                 SpeechAuditionButton(
                     isPlaying = isPlaying,

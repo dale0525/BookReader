@@ -43,7 +43,7 @@
     <string name="global_read_aloud_paragraph_interval">段间停顿</string>
     <string name="global_read_aloud_paragraph_interval_value">%1$d 毫秒</string>
     <string name="global_read_aloud_cache_manage">缓存管理与清理</string>
-    <string name="global_read_aloud_cache_summary">%1$s · 每本书最多保留最近 %2$d 章的音频与台词分段缓存</string>
+    <string name="global_read_aloud_cache_summary">%1$s · 保留 %2$d 章</string>
     <string name="global_read_aloud_cache_clean_value">%1$d 章</string>
     <string name="global_read_aloud_general_behavior">常规播放行为</string>
     <string name="global_read_aloud_general_summary">界面、章节标题、悬浮胶囊</string>
@@ -68,7 +68,6 @@
     <string name="book_read_aloud_precache">本章预缓存</string>
     <string name="book_read_aloud_precache_progress">%1$d/%2$d 块</string>
     <string name="book_read_aloud_precache_idle">尚未缓存</string>
-    <string name="book_read_aloud_precache_done">已缓存</string>
     <string name="book_read_aloud_precache_done_progress">本章音频已缓存（%1$d/%2$d 块）</string>
     <string name="book_read_aloud_precache_action">缓存本章</string>
     <string name="book_read_aloud_precache_cancel">取消缓存</string>

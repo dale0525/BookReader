@@ -656,22 +656,43 @@ class ReadBookViewModel(
         }
     }
 
-    /** 消费台词预览页「从此处朗读」待办：同章直接起播，跨章先定位再起播。 */
-    fun consumePendingReadAloudStart(isTopReader: Boolean) {
-        val request = ReadAloudStartRequestBus.consumePendingForReader(
+    /**
+     * 消费台词预览页「从此处朗读」待办：同章跨页先同步可见页并高亮，跨章先定位再起播。
+     * 冷开章节尚未加载完成时保留待办，等 contentLoadFinish 再次调用。
+     */
+    fun consumePendingReadAloudStart(isTopReader: Boolean): Boolean =
+        dispatchPendingReadAloudStart(
             isTopReader = isTopReader,
             loadedBookUrl = ReadBook.book?.bookUrl,
-        ) ?: return
-        if (ReadBook.durChapterIndex != request.chapterIndex) {
-            ReadBook.openChapter(request.chapterIndex, request.chapterPosition) {
-                ReadBook.updateReadingPosition(request.chapterPosition)
-                ReadBook.readAloud(chapterPosition = request.chapterPosition)
-            }
-        } else {
-            ReadBook.updateReadingPosition(request.chapterPosition)
-            ReadBook.readAloud(chapterPosition = request.chapterPosition)
-        }
-    }
+            target = object : ReadAloudStartTarget {
+                override fun isReaderContentReady(): Boolean =
+                    ReadBook.readerChapterInputWindow.current != null
+
+                override fun clearSheets() {
+                    _uiState.update { it.clearSheets() }
+                }
+
+                override fun isCurrentChapter(chapterIndex: Int): Boolean =
+                    ReadBook.durChapterIndex == chapterIndex
+
+                override fun openChapter(
+                    chapterIndex: Int,
+                    chapterPosition: Int,
+                    onReady: () -> Unit,
+                ) {
+                    ReadBook.openChapter(chapterIndex, chapterPosition, success = onReady)
+                }
+
+                override fun syncChapterPosition(chapterIndex: Int, chapterPosition: Int) {
+                    ReadBook.syncReadAloudPage(chapterIndex, chapterPosition)
+                    ReadBook.upTextChapterAloudSpan(chapterPosition)
+                }
+
+                override fun startReadAloud(chapterPosition: Int) {
+                    ReadBook.readAloud(chapterPosition = chapterPosition)
+                }
+            },
+        )
 
     /** 退出当前阅读页时取消属于它的待办，防止下次进入其他书时误弹经典控制页。 */
     fun onReaderRouteDisposed(routeBookUrl: String?) {

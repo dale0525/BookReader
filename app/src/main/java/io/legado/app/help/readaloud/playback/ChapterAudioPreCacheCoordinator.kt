@@ -271,6 +271,8 @@ class ChapterAudioPreCacheCoordinator(
     private val concurrencyProvider: (() -> Int)? = null,
     private val retryDelayMs: Long = 500L,
     private val onItemCached: (PreCacheCueItem) -> Unit = {},
+    private val synthesizeWithTouch: (suspend (PreCacheCueItem, Boolean) -> Result<Unit>)? = null,
+    private val onCacheHit: (suspend (PreCacheCueItem, Boolean) -> Unit)? = null,
     private val onStateChanged: (ChapterPreCacheState) -> Unit = {},
 ) {
     private val _state = MutableStateFlow(ChapterPreCacheState())
@@ -312,7 +314,7 @@ class ChapterAudioPreCacheCoordinator(
     fun start(bookUrl: String, chapterIndex: Int) {
         val gen = beginTask(bookUrl, chapterIndex)
         val job = scope.launch {
-            runTask(gen, bookUrl, chapterIndex)
+            runTask(gen, bookUrl, chapterIndex, touchChapterAccess = false)
         }
         synchronized(stateLock) {
             if (generation == gen) taskJob = job else job.cancel()
@@ -330,6 +332,7 @@ class ChapterAudioPreCacheCoordinator(
         bookUrl: String,
         chapterIndex: Int,
         preparedGeneration: Long? = null,
+        touchChapterAccess: Boolean = false,
     ) {
         val gen = preparedGeneration ?: beginTask(bookUrl, chapterIndex)
         val job = currentCoroutineContext()[Job]
@@ -340,7 +343,7 @@ class ChapterAudioPreCacheCoordinator(
             }
             taskJob = job
         }
-        runTask(gen, bookUrl, chapterIndex)
+        runTask(gen, bookUrl, chapterIndex, touchChapterAccess)
     }
 
     /** 取消当前任务：立即取消协程与 in-flight 合成，已落盘 `.mp3` 不删除。 */
@@ -363,7 +366,7 @@ class ChapterAudioPreCacheCoordinator(
     /**
      * 只读探测某章已缓存句数/总句数，不启动合成。
      *
-     * - 正在缓存同一章（或其顺带缓存的下一章）：直接返回运行态快照，不打断任务；
+     * - 正在缓存同一章：直接返回运行态快照，不打断任务；
      * - 正在缓存其他章：只返回该章快照，绝不覆盖当前运行态；
      * - 空闲：把探测结果发布为当前状态（Idle）。
      */
@@ -464,6 +467,7 @@ class ChapterAudioPreCacheCoordinator(
         gen: Long,
         bookUrl: String,
         chapterIndex: Int,
+        touchChapterAccess: Boolean,
     ) {
         try {
             if (!isCurrent(gen)) return
@@ -480,7 +484,7 @@ class ChapterAudioPreCacheCoordinator(
             updateFor(gen) {
                 it.copy(chapterTitle = plan.chapterTitle, totalCount = plan.items.size)
             }
-            cachePlan(gen, plan)
+            cachePlan(gen, plan, touchChapterAccess)
             updateFor(gen) { current ->
                 if (current.failedCount > 0) {
                     current.copy(
@@ -510,6 +514,7 @@ class ChapterAudioPreCacheCoordinator(
     private suspend fun cachePlan(
         gen: Long,
         plan: PreCacheChapterPlan,
+        touchChapterAccess: Boolean,
     ) {
         val cachedFlags = plan.items.map { item ->
             runCatching { isCached(item) }.getOrDefault(false)
@@ -517,7 +522,10 @@ class ChapterAudioPreCacheCoordinator(
         val hits = cachedFlags.count { it }
         updateFor(gen) { current -> current.copy(cachedCount = hits) }
         plan.items.forEachIndexed { index, item ->
-            if (cachedFlags[index]) onItemCached(item)
+            if (cachedFlags[index]) {
+                onCacheHit?.invoke(item, touchChapterAccess)
+                onItemCached(item)
+            }
         }
         val pending = plan.items.filterIndexed { index, _ -> !cachedFlags[index] }
         if (pending.isEmpty()) return
@@ -527,7 +535,7 @@ class ChapterAudioPreCacheCoordinator(
                 async {
                     limiter.withPermit {
                         currentCoroutineContext().ensureActive()
-                        if (synthesizeWithRetry(item)) {
+                        if (synthesizeWithRetry(item, touchChapterAccess)) {
                             onItemCached(item)
                             updateFor(gen) { current ->
                                 current.copy(cachedCount = current.cachedCount + 1)
@@ -543,12 +551,15 @@ class ChapterAudioPreCacheCoordinator(
         }
     }
 
-    private suspend fun synthesizeWithRetry(item: PreCacheCueItem): Boolean {
+    private suspend fun synthesizeWithRetry(
+        item: PreCacheCueItem,
+        touchChapterAccess: Boolean,
+    ): Boolean {
         var attempts = 0
         while (true) {
             attempts++
             val result = try {
-                synthesize(item)
+                synthesizeWithTouch?.invoke(item, touchChapterAccess) ?: synthesize(item)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

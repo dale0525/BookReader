@@ -142,6 +142,50 @@ class MainNavigatorBackStackTest {
     }
 
     @Test
+    fun `start read aloud from preview pops intermediate routes back to target reader`() {
+        val reader = MainRouteReadBook(bookUrl = "book-url")
+        val intermediate = MainRouteBookInfo("Book", "Author", "book-url")
+        val preview = MainRouteChapterSpeechPreview(
+            bookUrl = "book-url",
+            chapterIndex = 2,
+        )
+        val backStack = mutableListOf<NavKey>(
+            MainRouteHome,
+            reader,
+            intermediate,
+            preview,
+        )
+
+        val readerIndex = MainNavigator.findReadBookRouteIndex(
+            backStack = backStack,
+            bookUrl = "book-url",
+            currentBookUrl = "book-url",
+        )
+        assertEquals(1, readerIndex)
+        assertTrue(MainNavigator.popBackStackTo(backStack, readerIndex))
+        assertEquals(listOf(MainRouteHome, reader), backStack)
+    }
+
+    @Test
+    fun `start read aloud matches last read reader route by current book url`() {
+        val reader = MainRouteReadBook(bookUrl = null)
+        val backStack = mutableListOf<NavKey>(
+            MainRouteHome,
+            reader,
+            MainRouteChapterSpeechPreview(bookUrl = "book-url", chapterIndex = 0),
+        )
+
+        assertEquals(
+            1,
+            MainNavigator.findReadBookRouteIndex(
+                backStack = backStack,
+                bookUrl = "book-url",
+                currentBookUrl = "book-url",
+            ),
+        )
+    }
+
+    @Test
     fun `regular reader keeps book info as parent`() {
         val bookInfo = MainRouteBookInfo("Book", "Author", "book-url")
         val reader = MainRouteReadBook(bookUrl = "book-url", chapterChanged = true)

@@ -431,6 +431,32 @@ object MainNavigator {
         tracker?.onBackStackChanged(backStack)
     }
 
+    /** 在栈中从顶向下找目标书的阅读页路由下标；空 bookUrl 路由按当前加载书匹配。 */
+    internal fun findReadBookRouteIndex(
+        backStack: List<NavKey>,
+        bookUrl: String,
+        currentBookUrl: String?,
+    ): Int = backStack.indexOfLast { key ->
+        key is MainRouteReadBook && (
+            key.bookUrl == bookUrl ||
+                (key.bookUrl == null && currentBookUrl == bookUrl)
+            )
+    }
+
+    /** 一次弹出到指定下标（含中间页面），并同步栈快照。 */
+    fun popBackStackTo(
+        backStack: MutableList<NavKey>,
+        targetIndex: Int,
+        tracker: MainNavRouteTracker? = null,
+    ): Boolean {
+        if (targetIndex < 0 || targetIndex >= backStack.lastIndex) return false
+        while (backStack.lastIndex > targetIndex) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+        tracker?.onBackStackChanged(backStack)
+        return true
+    }
+
     fun navigateBack(
         activity: Activity,
         backStack: MutableList<NavKey>,

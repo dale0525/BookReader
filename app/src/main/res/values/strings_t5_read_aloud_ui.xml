@@ -43,7 +43,7 @@
     <string name="global_read_aloud_paragraph_interval">Paragraph pause</string>
     <string name="global_read_aloud_paragraph_interval_value">%1$d ms</string>
     <string name="global_read_aloud_cache_manage">Cache management</string>
-    <string name="global_read_aloud_cache_summary">%1$s · each book keeps the latest %2$d (chapters, audio + line-segment cache)</string>
+    <string name="global_read_aloud_cache_summary">%1$s · keep %2$d (chapters)</string>
     <string name="global_read_aloud_cache_clean_value">%1$d (chapters)</string>
     <string name="global_read_aloud_general_behavior">General playback behavior</string>
     <string name="global_read_aloud_general_summary">Interface, chapter title, floating capsule</string>
@@ -68,7 +68,6 @@
     <string name="book_read_aloud_precache">Pre-cache this chapter</string>
     <string name="book_read_aloud_precache_progress">%1$d/%2$d blocks</string>
     <string name="book_read_aloud_precache_idle">Not cached</string>
-    <string name="book_read_aloud_precache_done">Cached</string>
     <string name="book_read_aloud_precache_done_progress">Chapter audio cached: %1$d/%2$d (blocks)</string>
     <string name="book_read_aloud_precache_action">Pre-cache</string>
     <string name="book_read_aloud_precache_cancel">Cancel</string>

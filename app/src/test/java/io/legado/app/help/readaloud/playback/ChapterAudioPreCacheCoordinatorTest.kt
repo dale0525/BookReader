@@ -192,11 +192,11 @@ class ChapterAudioPreCacheCoordinatorTest {
     @Test
     fun `cancel keeps committed mp3 files and marks Cancelled`() = runBlocking {
         val scope = testScope()
+        val gate = CompletableDeferred<Unit>()
         try {
             val dir = tempFolder.newFolder("cancel")
             val chapterPlan = plan(chapterIndex = 0, count = 4)
-            val firstFileWritten = CompletableDeferred<Unit>()
-            val gate = CompletableDeferred<Unit>()
+            val firstFileWritten = CompletableDeferred<File>()
             val coordinator = ChapterAudioPreCacheCoordinator(
                 scope = scope,
                 loadChapterItems = { _, _ -> chapterPlan },
@@ -206,16 +206,15 @@ class ChapterAudioPreCacheCoordinatorTest {
                 synthesize = { item ->
                     val file = File(dir, "${item.fileName}.mp3")
                     file.writeBytes(byteArrayOf(1, 2, 3))
-                    if (item.cueIndex == 0) firstFileWritten.complete(Unit)
-                    withTimeout(5_000) { gate.await() }
+                    firstFileWritten.complete(file)
+                    gate.await()
                     Result.success(Unit)
                 },
                 maxConcurrency = 2,
                 retryDelayMs = 0L,
             )
             coordinator.start("book", 0)
-            withTimeout(5_000) { firstFileWritten.await() }
-            val keptFile = File(dir, "${chapterPlan.items[0].fileName}.mp3")
+            val keptFile = withTimeout(5_000) { firstFileWritten.await() }
             assertTrue(keptFile.isFile && keptFile.length() > 0)
 
             coordinator.cancel()
@@ -224,6 +223,7 @@ class ChapterAudioPreCacheCoordinatorTest {
             // 取消只停协程，已落盘 .mp3 保留
             assertTrue(keptFile.isFile && keptFile.length() > 0)
         } finally {
+            gate.complete(Unit)
             scope.cancel()
         }
     }
@@ -231,12 +231,12 @@ class ChapterAudioPreCacheCoordinatorTest {
     @Test
     fun `new chapter start isolates old generation and keeps previous files`() = runBlocking {
         val scope = testScope()
+        val gate = CompletableDeferred<Unit>()
         try {
             val dir = tempFolder.newFolder("generation")
             val chapter0 = plan(chapterIndex = 0, count = 4)
             val chapter1 = plan(chapterIndex = 1, count = 2)
-            val firstFileWritten = CompletableDeferred<Unit>()
-            val gate = CompletableDeferred<Unit>()
+            val firstFileWritten = CompletableDeferred<File>()
             val coordinator = ChapterAudioPreCacheCoordinator(
                 scope = scope,
                 loadChapterItems = { _, chapterIndex ->
@@ -253,8 +253,8 @@ class ChapterAudioPreCacheCoordinatorTest {
                     val file = File(dir, "${item.fileName}.mp3")
                     if (item.chapterIndex == 0) {
                         file.writeBytes(byteArrayOf(1, 2, 3))
-                        if (item.cueIndex == 0) firstFileWritten.complete(Unit)
-                        withTimeout(5_000) { gate.await() }
+                        firstFileWritten.complete(file)
+                        gate.await()
                         Result.success(Unit)
                     } else {
                         file.writeBytes(byteArrayOf(4, 5))
@@ -265,8 +265,7 @@ class ChapterAudioPreCacheCoordinatorTest {
                 retryDelayMs = 0L,
             )
             coordinator.start("book", 0)
-            withTimeout(5_000) { firstFileWritten.await() }
-            val oldFile = File(dir, "${chapter0.items[0].fileName}.mp3")
+            val oldFile = withTimeout(5_000) { firstFileWritten.await() }
             assertTrue(oldFile.isFile)
 
             // 不等待旧任务收尾，直接启动新章：代际递增使旧回调无法污染新章状态
@@ -288,6 +287,7 @@ class ChapterAudioPreCacheCoordinatorTest {
             assertEquals(2, finalState.totalCount)
             assertEquals(0, finalState.failedCount)
         } finally {
+            gate.complete(Unit)
             scope.cancel()
         }
     }
@@ -600,6 +600,51 @@ class ChapterAudioPreCacheCoordinatorTest {
         assertTrue(target.readBytes().contentEquals(byteArrayOf(4, 5)))
         part2.delete()
         Unit
+    }
+
+    @Test
+    fun `task touch flag is captured per run and cached hits register once`() = runBlocking {
+        val scope = testScope()
+        try {
+            val dir = tempFolder.newFolder("touch-flag")
+            val chapterPlan = plan(chapterIndex = 0, count = 2)
+            val hitTouches = CopyOnWriteArrayList<Boolean>()
+            val synthTouches = CopyOnWriteArrayList<Boolean>()
+            val cachedCallbacks = AtomicInteger(0)
+            val coordinator = ChapterAudioPreCacheCoordinator(
+                scope = scope,
+                loadChapterItems = { _, _ -> chapterPlan },
+                isCached = { item ->
+                    File(dir, "${item.fileName}.mp3").let { it.isFile && it.length() > 0 }
+                },
+                synthesize = { error("应使用带任务标记的 synthesizeWithTouch") },
+                synthesizeWithTouch = { item, touch ->
+                    synthTouches += touch
+                    File(dir, "${item.fileName}.mp3").writeBytes(byteArrayOf(1, 2))
+                    Result.success(Unit)
+                },
+                maxConcurrency = 1,
+                retryDelayMs = 0L,
+                onItemCached = { cachedCallbacks.incrementAndGet() },
+                onCacheHit = { _, touch -> hitTouches += touch },
+            )
+            File(dir, "${chapterPlan.items[0].fileName}.mp3").writeBytes(byteArrayOf(1))
+
+            val generation = coordinator.prepareStart("book", 0)
+            coordinator.run(
+                bookUrl = "book",
+                chapterIndex = 0,
+                preparedGeneration = generation,
+                touchChapterAccess = true,
+            )
+            awaitState(coordinator) { it.status == ChapterPreCacheStatus.Completed }
+
+            assertEquals(listOf(true), hitTouches)
+            assertEquals(listOf(true), synthTouches)
+            assertEquals(2, cachedCallbacks.get())
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

@@ -27,6 +27,7 @@ import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.settings.AppShellSettings
 import io.legado.app.domain.model.settings.AppUiConfiguration
 import io.legado.app.domain.model.settings.ReadAloudSettings
+import io.legado.app.ui.book.readaloud.cache.TtsCacheViewModel
 import io.legado.app.ui.book.readaloud.cloudtts.FishAudioQuickConfigUi
 import io.legado.app.ui.book.readaloud.cloudtts.FishAudioQuickStatus
 import io.legado.app.ui.theme.AppTheme
@@ -214,6 +215,7 @@ class GlobalReadAloudSettingsScreenTest {
                 showUpgradeBanner = true,
                 generalExpanded = true,
                 cacheKeepChapters = 30,
+                cacheSizeBytes = 2048L,
             ),
             onIntent = { intents += it },
         )
@@ -223,6 +225,16 @@ class GlobalReadAloudSettingsScreenTest {
         list.performScrollToNode(hasText(app.getString(R.string.audio_cache_clean_time)))
         compose.onNodeWithText(app.getString(R.string.audio_cache_clean_time)).performClick()
         assertTrue(intents.contains(GlobalReadAloudSettingsIntent.OpenCacheKeepChaptersPicker))
+        list.performScrollToNode(hasText(app.getString(R.string.global_read_aloud_cache_manage)))
+        compose.onNodeWithText(app.getString(R.string.audio_cache_clean_time_summary, 30))
+            .assertIsDisplayed()
+        compose.onNodeWithText(
+            app.getString(
+                R.string.global_read_aloud_cache_summary,
+                TtsCacheViewModel.formatSize(2048L),
+                30,
+            )
+        ).assertIsDisplayed()
         list.performScrollToNode(hasText(app.getString(R.string.read_aloud_player_background)))
         compose.onNodeWithText(app.getString(R.string.read_aloud_player_background))
             .assertIsDisplayed()

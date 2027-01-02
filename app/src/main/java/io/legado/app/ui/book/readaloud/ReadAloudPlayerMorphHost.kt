@@ -23,6 +23,7 @@ import io.legado.app.core.ui.player.PlayerMorphAppearance
 import io.legado.app.core.ui.player.PlayerMorphHost
 import io.legado.app.help.IntentHelp
 import io.legado.app.model.ReadAloud
+import io.legado.app.ui.book.read.ReadAloudStartRequestBus
 import io.legado.app.ui.book.read.sheet.ReadAloudNumberConfigSheet
 import io.legado.app.ui.book.read.sheet.asReadBookUiState
 import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsTab
@@ -151,12 +152,36 @@ fun ReadAloudPlayerMorphHost(
     val currentOpenChapterSpeechPreview by rememberUpdatedState(onOpenChapterSpeechPreview)
     val currentOpenAiSettings by rememberUpdatedState(onOpenAiSettings)
     val currentOpenGlobalReadAloudSettings by rememberUpdatedState(onOpenGlobalReadAloudSettings)
+    val currentVisible by rememberUpdatedState(visible)
 
     suspend fun collapsePlayer() {
         configVisible = false
         activeNumberConfig = null
         morph.animateTo(0f)
         currentDismiss()
+    }
+
+    suspend fun dismissPlayerForStartReadAloud() {
+        pendingConfigReturn = null
+        configWaitsForPlayer = false
+        if (shouldCollapseReadAloudPlayerForStart(
+                visible = currentVisible,
+                expanded = expanded,
+                configVisible = configVisible,
+                hasActiveNumberConfig = activeNumberConfig != null,
+            )
+        ) {
+            collapsePlayer()
+        } else {
+            configVisible = false
+            activeNumberConfig = null
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        ReadAloudStartRequestBus.events.collect {
+            dismissPlayerForStartReadAloud()
+        }
     }
 
     fun navigateFromPlayer(action: () -> Unit) {
@@ -250,6 +275,10 @@ fun ReadAloudPlayerMorphHost(
     }
     LaunchedEffect(navBackStack, visible, pendingConfigReturn) {
         val pending = pendingConfigReturn ?: return@LaunchedEffect
+        if (ReadAloudStartRequestBus.hasPending()) {
+            dismissPlayerForStartReadAloud()
+            return@LaunchedEffect
+        }
         if (navBackStack.isEmpty()) return@LaunchedEffect
         when {
             navBackStack == pending.origin -> {

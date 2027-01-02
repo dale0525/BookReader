@@ -1261,8 +1261,6 @@ private fun ReadAloudPreCacheRowWithAction(
     message: String?,
     actionLabel: String,
     onAction: () -> Unit,
-    secondaryLabel: String? = null,
-    onSecondaryAction: (() -> Unit)? = null,
     tonal: Boolean = false,
 ) {
     val colors = LegadoTheme.colorScheme
@@ -1282,24 +1280,6 @@ private fun ReadAloudPreCacheRowWithAction(
             )
         } else {
             Spacer(Modifier.weight(1f))
-        }
-        if (secondaryLabel != null && onSecondaryAction != null) {
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(50))
-                    .clickable(role = Role.Button, onClick = onSecondaryAction)
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                AppText(
-                    text = secondaryLabel,
-                    style = LegadoTheme.typography.labelMedium,
-                    color = colors.primary,
-                    maxLines = 1,
-                )
-            }
         }
         if (tonal) {
             Box(

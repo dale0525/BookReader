@@ -1065,7 +1065,10 @@ fun MainActivity.mainEntryProvider(
                 MainActivity.hasActiveReadBookRoute = true
                 controller.onClose = { onNavigateBack() }
                 controller.onStartContentLoadFinish = {
-                    if (route.readAloud) {
+                    val consumedStart = readBookViewModel.consumePendingReadAloudStart(
+                        isTopReader = backStack.lastOrNull() == route
+                    )
+                    if (route.readAloud && !consumedStart) {
                         io.legado.app.model.ReadBook.readAloud()
                     }
                 }
@@ -1697,14 +1700,13 @@ fun MainActivity.mainEntryProvider(
             onOpenSettings = { onNavigateToRoute(MainRouteSettingsAi) },
             onStartReadAloud = { bookUrl, chapterIndex, chapterPosition ->
                 ReadAloudStartRequestBus.requestPending(bookUrl, chapterIndex, chapterPosition)
-                val hasReaderBelow = backStack.dropLast(1).any { key ->
-                    key is MainRouteReadBook && (
-                        key.bookUrl == bookUrl ||
-                            (key.bookUrl == null && ReadBook.book?.bookUrl == bookUrl)
-                    )
-                }
-                if (hasReaderBelow) {
-                    onNavigateBack()
+                val readerIndex = MainNavigator.findReadBookRouteIndex(
+                    backStack = backStack,
+                    bookUrl = bookUrl,
+                    currentBookUrl = ReadBook.book?.bookUrl,
+                )
+                if (readerIndex >= 0) {
+                    MainNavigator.popBackStackTo(backStack, readerIndex, navRouteTracker)
                 } else {
                     onNavigateToRoute(MainRouteReadBook(bookUrl = bookUrl))
                 }

@@ -112,11 +112,14 @@ class ChapterCacheEvictionCoordinator(
         now: Long = nowProvider(),
         /** 后台预下载/预缓存不得推进章节 LRU，避免未来章比当前在播章更新。 */
         touchChapterAccess: Boolean = true,
+        /** 可选文件校验（在锁内读取真实文件），返回 false 时不写入清单。 */
+        fileValidator: ((File?) -> Boolean)? = null,
     ) = mutex.withLock {
         val normalized = normalizeFileName(fileName) ?: return@withLock
         if (bookUrl.isBlank() || chapterIndex < 0) return@withLock
         val existing = cacheDao.getAudioCache(normalized)
         val file = resolveCacheFile(normalized)
+        if (fileValidator != null && !fileValidator(file)) return@withLock
         val resolvedSize = sizeBytes ?: file?.takeIf { it.isFile }?.length() ?: 0L
         val accessedAt = if (touchChapterAccess) now else existing?.lastAccessedAt ?: 0L
         cacheDao.upsertAudioCache(

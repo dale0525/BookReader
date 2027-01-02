@@ -927,6 +927,10 @@ private fun PlaybackCacheCard(
         SettingsDivider()
         GlobalSettingsRow(
             title = stringResource(R.string.global_read_aloud_cache_manage),
+            summary = stringResource(
+                R.string.audio_cache_clean_time_summary,
+                state.cacheKeepChapters,
+            ),
             trailing = stringResource(
                 R.string.global_read_aloud_cache_summary,
                 TtsCacheViewModel.formatSize(state.cacheSizeBytes),

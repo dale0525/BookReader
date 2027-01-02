@@ -2,17 +2,29 @@ package io.legado.app.ui.book.read
 
 import io.legado.app.feature.reader.core.navigation.ReaderChapterPaginationSnapshot
 import io.legado.app.feature.reader.core.readaloud.ReaderVisibleTextPosition
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 class ReadAloudToggleResumePolicyTest {
 
-    private fun pagination(vararg starts: Int, end: Int = 1000) =
+    @Before
+    fun clearStartBusBefore() {
+        ReadAloudStartRequestBus.clearPending()
+    }
+
+    @After
+    fun clearStartBusAfter() {
+        ReadAloudStartRequestBus.clearPending()
+    }
+
+    private fun pagination(vararg starts: Int, end: Int = 1000, chapterIndex: Int = 2) =
         ReaderChapterPaginationSnapshot(
-            chapterIndex = 2,
+            chapterIndex = chapterIndex,
             pageStarts = starts.toList(),
             contentEnd = end,
             generation = 1L,
@@ -90,7 +102,6 @@ class ReadAloudToggleResumePolicyTest {
 
     @Test
     fun `start request bus only consumes matching top reader request once`() {
-        ReadAloudStartRequestBus.cancelPendingForReader(null)
         assertNull(ReadAloudStartRequestBus.consumePendingForReader(true, "book"))
         ReadAloudStartRequestBus.requestPending("book", 3, 420)
         assertNull(ReadAloudStartRequestBus.consumePendingForReader(false, "book"))
@@ -101,9 +112,10 @@ class ReadAloudToggleResumePolicyTest {
     }
 
     @Test
-    fun `start request bus cancel only removes matching route`() {
+    fun `start request bus cancel only removes matching route and null keeps pending`() {
         ReadAloudStartRequestBus.requestPending("book", 3, 420)
         ReadAloudStartRequestBus.cancelPendingForReader("other")
+        ReadAloudStartRequestBus.cancelPendingForReader(null)
         assertEquals(
             ReadAloudStartRequest("book", 3, 420),
             ReadAloudStartRequestBus.consumePendingForReader(true, "book"),
@@ -111,5 +123,31 @@ class ReadAloudToggleResumePolicyTest {
         ReadAloudStartRequestBus.requestPending("book", 3, 420)
         ReadAloudStartRequestBus.cancelPendingForReader("book")
         assertNull(ReadAloudStartRequestBus.consumePendingForReader(true, "book"))
+    }
+
+    @Test
+    fun `position at content end or mismatched pagination chapter is not same page`() {
+        val endPosition = resolveReadAloudResumeTarget(
+            currentBookUrl = "book",
+            visiblePosition = ReaderVisibleTextPosition(2, 900),
+            pagination = pagination(0, 100, 200, end = 1000),
+            lastBookUrl = "book",
+            lastChapterIndex = 2,
+            lastChapterPosition = 1000,
+        )
+        assertEquals(900, endPosition.chapterPosition)
+        assertFalse(endPosition.resumedFromLast)
+        assertTrue(endPosition.clearStalePosition)
+
+        val mismatchedPagination = resolveReadAloudResumeTarget(
+            currentBookUrl = "book",
+            visiblePosition = ReaderVisibleTextPosition(2, 120),
+            pagination = pagination(0, 100, 200, chapterIndex = 3),
+            lastBookUrl = "book",
+            lastChapterIndex = 2,
+            lastChapterPosition = 135,
+        )
+        assertEquals(120, mismatchedPagination.chapterPosition)
+        assertFalse(mismatchedPagination.resumedFromLast)
     }
 }

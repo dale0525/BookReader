@@ -335,8 +335,6 @@ class HttpReadAloudService : BaseReadAloudService(),
     @Volatile
     private var preDownloadCompletedGeneration = -1L
     private var preCacheTask: Coroutine<*>? = null
-    @Volatile
-    private var preCacheTouchChapterAccess: Boolean = false
     private lateinit var preCacheCoordinator: ChapterAudioPreCacheCoordinator
     private var preCacheNotificationShown = false
     private var lastPreCacheNotifyMs = 0L
@@ -876,12 +874,14 @@ class HttpReadAloudService : BaseReadAloudService(),
                 loadPreCacheChapterPlan(bookUrl, chapterIndex, readOnly = true)
             },
             isCached = { item -> isPreCacheItemCached(item) },
-            synthesize = { item -> synthesizePreCacheItem(item) },
+            synthesize = { item -> synthesizePreCacheItem(item, touchChapterAccess = false) },
+            synthesizeWithTouch = { item, touch -> synthesizePreCacheItem(item, touch) },
             maxConcurrency = synthesisConcurrency(),
             onItemCached = { item ->
                 rememberPreCachedFileName("${item.fileName}.mp3")
-                val touch = preCacheTouchChapterAccess
-                Coroutine.async { recordPreCacheAudioCache(item, touch) }
+            },
+            onCacheHit = { item, touch ->
+                recordPreCacheAudioCache(item, touch)
             },
             onStateChanged = { state ->
                 val coordinator = chapterCacheCoordinator
@@ -911,19 +911,22 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun isPreCacheItemCached(item: PreCacheCueItem): Boolean =
         isPreCacheFileCached(item.bookUrl, item.fileName)
 
-    private suspend fun synthesizePreCacheItem(item: PreCacheCueItem): Result<Unit> {
+    private suspend fun synthesizePreCacheItem(
+        item: PreCacheCueItem,
+        touchChapterAccess: Boolean,
+    ): Result<Unit> {
         val routedVoice = item.routedVoice
             ?: return Result.failure(NoStackTraceException("预缓存音色缺失"))
         if (routedVoice.engineType != ReadAloudVoice.ENGINE_CLOUD) {
             return Result.failure(NoStackTraceException("预缓存仅支持云端 TTS 引擎"))
         }
         if (hasSpeakFileForBook(item.bookUrl, item.fileName)) {
-            recordPreCacheAudioCache(item, preCacheTouchChapterAccess)
+            recordPreCacheAudioCache(item, touchChapterAccess)
             return Result.success(Unit)
         }
         return withSpeakFileLock(item.fileName) {
             if (hasSpeakFileForBook(item.bookUrl, item.fileName)) {
-                recordPreCacheAudioCache(item, preCacheTouchChapterAccess)
+                recordPreCacheAudioCache(item, touchChapterAccess)
                 return@withSpeakFileLock Result.success(Unit)
             }
             try {
@@ -935,7 +938,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     fileName = item.fileName,
                     bookUrl = item.bookUrl,
                     chapterIndex = item.chapterIndex,
-                    touchChapterAccess = preCacheTouchChapterAccess,
+                    touchChapterAccess = touchChapterAccess,
                 ) { output ->
                     cloudTtsAudioSynthesizer.synthesize(
                         engine = cloudEngine,
@@ -968,15 +971,15 @@ class HttpReadAloudService : BaseReadAloudService(),
     ) {
         val coordinator = chapterCacheCoordinator ?: return
         if (item.bookUrl.isBlank() || item.chapterIndex < 0) return
-        // 只登记缓存目录里的真实文件；显式下载区里仅存在同名文件时不得写入 0 字节清单行。
-        val cacheFile = getSpeakFileAsMd5(item.fileName)
-        if (!shouldRecordPreCacheAudioCache(cacheFile)) return
+        // 文件校验与大小读取都交给协调器在锁内完成，避免清除本章缓存时的 TOCTOU。
         coordinator.recordAudioCache(
             fileName = item.fileName,
             bookUrl = item.bookUrl,
             chapterIndex = item.chapterIndex,
-            sizeBytes = cacheFile.length(),
             touchChapterAccess = touchChapterAccess,
+            fileValidator = { cacheFile ->
+                cacheFile != null && shouldRecordPreCacheAudioCache(cacheFile)
+            },
         )
     }
 
@@ -989,7 +992,6 @@ class HttpReadAloudService : BaseReadAloudService(),
         val previous = preCacheTask
         preCacheTask = null
         previous?.cancel()
-        preCacheTouchChapterAccess = touchChapterAccess
         val generation = preCacheCoordinator.prepareStart(bookUrl, chapterIndex)
         upPreCacheNotification(preCacheCoordinator.state.value, force = true)
         val task = execute(executeContext = IO) {
@@ -997,13 +999,13 @@ class HttpReadAloudService : BaseReadAloudService(),
                 bookUrl = bookUrl,
                 chapterIndex = chapterIndex,
                 preparedGeneration = generation,
+                touchChapterAccess = touchChapterAccess,
             )
         }
         preCacheTask = task
         task.invokeOnCompletion {
             if (preCacheTask !== task) return@invokeOnCompletion
             preCacheTask = null
-            preCacheTouchChapterAccess = false
             preCacheNotificationShown = false
             notificationManager.cancel(PRE_CACHE_NOTIFICATION_ID)
             stopSelfIfIdle()
@@ -1014,7 +1016,6 @@ class HttpReadAloudService : BaseReadAloudService(),
         preCacheCoordinator.cancel()
         val task = preCacheTask
         preCacheTask = null
-        preCacheTouchChapterAccess = false
         task?.cancel()
         preCacheNotificationShown = false
         notificationManager.cancel(PRE_CACHE_NOTIFICATION_ID)

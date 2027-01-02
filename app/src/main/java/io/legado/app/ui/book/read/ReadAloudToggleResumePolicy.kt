@@ -43,7 +43,8 @@ internal fun resolveReadAloudResumeTarget(
         return startVisible
     }
     val samePage = if (pagination != null && pagination.pageStarts.isNotEmpty()) {
-        lastChapterPosition <= pagination.contentEnd &&
+        pagination.chapterIndex == visiblePosition.chapterIndex &&
+            lastChapterPosition < pagination.contentEnd &&
             pagination.pageIndex(lastChapterPosition) ==
             pagination.pageIndex(visiblePosition.chapterPosition)
     } else {

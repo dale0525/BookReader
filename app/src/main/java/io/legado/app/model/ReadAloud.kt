@@ -19,7 +19,9 @@ import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.matches
 import io.legado.app.R
 import io.legado.app.help.readaloud.playback.ChapterAudioPreCacheCoordinator
+import io.legado.app.help.readaloud.playback.ChapterCacheEvictionCoordinator
 import io.legado.app.help.readaloud.playback.ChapterPreCacheKey
+import io.legado.app.help.readaloud.playback.PreCacheChapterPlan
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
 import io.legado.app.help.readaloud.playback.ReadAloudAudioStore
@@ -556,9 +558,13 @@ object ReadAloud {
         requests.launch {
             try {
                 val coordinator = org.koin.core.context.GlobalContext.get()
-                    .get<io.legado.app.help.readaloud.playback.ChapterCacheEvictionCoordinator>()
+                    .get<ChapterCacheEvictionCoordinator>()
                 withContext(Dispatchers.IO) {
-                    coordinator.clearChapterAudioCache(bookUrl, chapterIndex)
+                    clearChapterAudioCacheWithDiskFallback(
+                        coordinator = coordinator,
+                        bookUrl = bookUrl,
+                        chapterIndex = chapterIndex,
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -681,4 +687,24 @@ object ReadAloud {
         }
     }
 
+}
+
+/**
+ * 清除单章普通音频缓存：先删清单内记录，再按只读计划补齐升级前已落盘但未入清单的
+ * `httpTTS` 普通文件（只走 T3 的按文件名清理，绝不触碰显式下载区与 `.part`）。
+ */
+internal suspend fun clearChapterAudioCacheWithDiskFallback(
+    coordinator: ChapterCacheEvictionCoordinator,
+    bookUrl: String,
+    chapterIndex: Int,
+    loadPlan: suspend (String, Int, Boolean) -> PreCacheChapterPlan? = { url, index, readOnly ->
+        ChapterPreCachePlanLoader.load(url, index, readOnly)
+    },
+): Int {
+    var deleted = coordinator.clearChapterAudioCache(bookUrl, chapterIndex)
+    val plan = loadPlan(bookUrl, chapterIndex, true) ?: return deleted
+    for (item in plan.items) {
+        if (coordinator.clearAudioCacheByFileName(item.fileName)) deleted++
+    }
+    return deleted
 }
