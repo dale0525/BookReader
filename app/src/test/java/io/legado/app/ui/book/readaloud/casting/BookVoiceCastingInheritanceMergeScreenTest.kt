@@ -13,6 +13,12 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
+import androidx.compose.ui.unit.height
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -55,6 +61,7 @@ class BookVoiceCastingInheritanceMergeScreenTest {
     private fun setContent(
         initial: BookVoiceCastingUiState,
         fontScale: Float = 1f,
+        onManageCloudTts: () -> Unit = {},
         onIntent: (BookVoiceCastingIntent) -> Unit = {},
     ): MutableState<BookVoiceCastingUiState> {
         RuntimeEnvironment.getApplication().injectAsAppCtx()
@@ -71,7 +78,7 @@ class BookVoiceCastingInheritanceMergeScreenTest {
                             onIntent = onIntent,
                             effects = emptyFlow(),
                             onBack = {},
-                            onManageCloudTts = {},
+                            onManageCloudTts = onManageCloudTts,
                             onOpenCharacterDetail = {},
                         )
                     }
@@ -367,5 +374,35 @@ class BookVoiceCastingInheritanceMergeScreenTest {
         compose.onNodeWithTag("merge_consequence_4", useUnmergedTree = true)
             .performScrollTo()
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun `top bar voice engines action has at least 48dp touch target and responds to click`() {
+        val app = RuntimeEnvironment.getApplication()
+        var manageClicks = 0
+        setContent(
+            initial = BookVoiceCastingUiState(
+                bookUrl = "book://topbar-touch",
+                isLoading = false,
+                items = baseItems(),
+            ),
+            onManageCloudTts = { manageClicks++ },
+        )
+        compose.waitForIdle()
+        val manageDesc = app.getString(R.string.read_aloud_engines_and_voices)
+        val manageButton = compose.onNode(hasContentDescription(manageDesc) and hasClickAction())
+        manageButton.assertIsDisplayed()
+        val manageBounds = manageButton.getUnclippedBoundsInRoot()
+        assertTrue("manage width=${manageBounds.width}", manageBounds.width >= 48.dp)
+        assertTrue("manage height=${manageBounds.height}", manageBounds.height >= 48.dp)
+        manageButton.performClick()
+        assertEquals(1, manageClicks)
+
+        val refreshButton = compose.onNode(
+            hasContentDescription(app.getString(R.string.refresh)) and hasClickAction()
+        )
+        val refreshBounds = refreshButton.getUnclippedBoundsInRoot()
+        assertTrue("refresh width=${refreshBounds.width}", refreshBounds.width >= 48.dp)
+        assertTrue("refresh height=${refreshBounds.height}", refreshBounds.height >= 48.dp)
     }
 }

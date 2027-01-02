@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -544,7 +545,7 @@ private fun SpeechPreviewPreCacheRow(
                         stringResource(R.string.read_aloud_precache_action)
                     }
                     SpeechPreviewPreCacheMessageAction(
-                        message = null,
+                        message = stringResource(R.string.read_aloud_precache_not_cached),
                         actionLabel = label,
                         onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter) },
                     )
@@ -569,15 +570,19 @@ private fun SpeechPreviewPreCacheMessageAction(
         if (message != null) {
             Text(
                 text = message,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("speech_preview_precache_message"),
                 style = LegadoTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant,
+                softWrap = true,
             )
         } else {
             Spacer(Modifier.weight(1f))
         }
         Box(
             modifier = Modifier
+                .testTag("speech_preview_precache_action")
                 .minimumInteractiveComponentSize()
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clickable(role = Role.Button, onClick = onAction)

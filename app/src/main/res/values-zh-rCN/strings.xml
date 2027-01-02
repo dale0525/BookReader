@@ -3743,4 +3743,8 @@
     <string name="merge_characters_rejected_missing">角色不存在或已被移除，请刷新后重试</string>
     <string name="merge_characters_rejected_target_inactive">目标角色不是活跃状态，无法合并</string>
     <string name="merge_characters_rejected_cross_book">不能跨书合并角色</string>
+    <string name="global_read_aloud_cache_manage_summary">查看已缓存音频并手动清理</string>
+    <string name="read_aloud_precache_not_cached">本章音频尚未缓存</string>
+    <string name="book_read_aloud_cast_voiced_ratio">已配音 %1$d/%2$d 位</string>
+    <string name="book_read_aloud_cast_empty">暂无角色</string>
 </resources>

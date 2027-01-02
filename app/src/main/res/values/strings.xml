@@ -3748,4 +3748,8 @@
     <string name="merge_characters_rejected_missing">Character no longer exists. Refresh and try again.</string>
     <string name="merge_characters_rejected_target_inactive">Target character is not active</string>
     <string name="merge_characters_rejected_cross_book">Cannot merge characters from different books</string>
+    <string name="global_read_aloud_cache_manage_summary">View cached audio and clear it manually</string>
+    <string name="read_aloud_precache_not_cached">Chapter audio not cached yet</string>
+    <string name="book_read_aloud_cast_voiced_ratio">Voiced %1$d/%2$d</string>
+    <string name="book_read_aloud_cast_empty">No characters</string>
 </resources>

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -225,16 +226,39 @@ class GlobalReadAloudSettingsScreenTest {
         list.performScrollToNode(hasText(app.getString(R.string.audio_cache_clean_time)))
         compose.onNodeWithText(app.getString(R.string.audio_cache_clean_time)).performClick()
         assertTrue(intents.contains(GlobalReadAloudSettingsIntent.OpenCacheKeepChaptersPicker))
+        // 保留章数规则说明挂在保留章数行自身，不再错挂到「缓存管理与清理」行
+        val summaryText = app.getString(R.string.audio_cache_clean_time_summary, 30)
+        val keepSummary = androidx.compose.ui.test.hasText(summaryText) and
+            hasAnyAncestor(hasTestTag("global_settings_cache_keep_row"))
+        val keepTrailing = androidx.compose.ui.test.hasText(
+            app.getString(R.string.global_read_aloud_cache_clean_value, 30)
+        ) and hasAnyAncestor(hasTestTag("global_settings_cache_keep_row"))
+        list.performScrollToNode(hasText(summaryText))
+        compose.onNode(keepSummary, useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
+        compose.onNode(keepTrailing, useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
         list.performScrollToNode(hasText(app.getString(R.string.global_read_aloud_cache_manage)))
-        compose.onNodeWithText(app.getString(R.string.audio_cache_clean_time_summary, 30))
-            .assertIsDisplayed()
-        compose.onNodeWithText(
-            app.getString(
-                R.string.global_read_aloud_cache_summary,
-                TtsCacheViewModel.formatSize(2048L),
-                30,
-            )
-        ).assertIsDisplayed()
+        compose.onNode(
+            androidx.compose.ui.test.hasText(
+                app.getString(R.string.global_read_aloud_cache_manage_summary)
+            ) and hasAnyAncestor(hasTestTag("global_settings_cache_manage_row")),
+            useUnmergedTree = true,
+        ).performScrollTo().assertIsDisplayed()
+        val keepSummaryBounds = compose.onNode(keepSummary, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val keepTrailingBounds = compose.onNode(keepTrailing, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "summary overlaps trailing: $keepSummaryBounds vs $keepTrailingBounds",
+            keepSummaryBounds.right <= keepTrailingBounds.left,
+        )
+        compose.onAllNodesWithText(summaryText).assertCountEquals(1)
+        compose.onNode(
+            androidx.compose.ui.test.hasText(TtsCacheViewModel.formatSize(2048L)) and
+                hasAnyAncestor(hasTestTag("global_settings_cache_manage_row")),
+            useUnmergedTree = true,
+        ).performScrollTo().assertIsDisplayed()
         list.performScrollToNode(hasText(app.getString(R.string.read_aloud_player_background)))
         compose.onNodeWithText(app.getString(R.string.read_aloud_player_background))
             .assertIsDisplayed()

@@ -80,6 +80,7 @@ class BookReadAloudSheetTest {
                 narratorFollowsGlobal = true,
                 globalDefaultVoiceName = "Qingsong",
                 castCount = 2,
+                castTotalCount = 5,
                 preCache = ChapterPreCacheState(
                     bookUrl = "book",
                     chapterIndex = 2,
@@ -94,7 +95,7 @@ class BookReadAloudSheetTest {
             app.getString(R.string.book_read_aloud_follow_global_named, "Qingsong")
         ).assertIsDisplayed()
         compose.onNodeWithText(app.getString(R.string.book_read_aloud_cast_table)).assertIsDisplayed()
-        compose.onNodeWithText(app.getString(R.string.book_read_aloud_cast_count, 2)).assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.book_read_aloud_cast_voiced_ratio, 2, 5)).assertIsDisplayed()
         val previewTitle = app.getString(R.string.book_read_aloud_preview)
         assertFalse("row 3 title is still truncated", previewTitle.startsWith("Chapter line"))
         compose.onNodeWithText(previewTitle).assertIsDisplayed()
@@ -348,5 +349,43 @@ class BookReadAloudSheetTest {
         assertEquals(1, dismissals)
         compose.onNodeWithText(app.getString(R.string.book_read_aloud_group_book))
             .assertDoesNotExist()
+    }
+
+    @Test
+    fun `cast table row shows voiced progress for active characters or empty label`() {
+        val app = RuntimeEnvironment.getApplication()
+        val state = mutableStateOf(
+            BookReadAloudSheetUiState(
+                visible = true,
+                bookName = "角色计数测试书",
+                castCount = 0,
+                castTotalCount = 3,
+            )
+        )
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        compose.setContent {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                AppTheme(materialConfiguration, applyBackground = false) {
+                    BookReadAloudSheet(state = state.value, onIntent = {})
+                }
+            }
+        }
+        // 3 个活跃角色、0 个已绑音色：显示「已配音 0/3 位」而不是「0 位角色」
+        compose.onNodeWithText(app.getString(R.string.book_read_aloud_cast_voiced_ratio, 0, 3))
+            .assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.book_read_aloud_cast_count, 0))
+            .assertDoesNotExist()
+
+        compose.runOnIdle {
+            state.value = state.value.copy(castCount = 2, castTotalCount = 3)
+        }
+        compose.onNodeWithText(app.getString(R.string.book_read_aloud_cast_voiced_ratio, 2, 3))
+            .assertIsDisplayed()
+
+        compose.runOnIdle {
+            state.value = state.value.copy(castCount = 0, castTotalCount = 0)
+        }
+        compose.onNodeWithText(app.getString(R.string.book_read_aloud_cast_empty))
+            .assertIsDisplayed()
     }
 }

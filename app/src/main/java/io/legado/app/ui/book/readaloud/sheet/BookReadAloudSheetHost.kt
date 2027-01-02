@@ -11,6 +11,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
+import io.legado.app.data.entities.BookCharacterProfile
+import io.legado.app.domain.gateway.BookKnowledgeGateway
 import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
@@ -73,10 +75,27 @@ fun BookReadAloudSheetHost(
             ?.displayName
             .orEmpty()
     }
+    val bookKnowledgeGateway: BookKnowledgeGateway = koinInject()
+    val activeCharacterCount by produceState(
+        initialValue = 0,
+        key1 = bookUrl,
+        key2 = bookKnowledgeGateway,
+    ) {
+        if (bookUrl.isBlank()) {
+            value = 0
+        } else {
+            runCatching {
+                bookKnowledgeGateway.observeCharacterProfiles(bookUrl).collect { profiles ->
+                    value = profiles.count { it.status == BookCharacterProfile.STATUS_ACTIVE }
+                }
+            }
+        }
+    }
     val effectiveState = state.copy(
         narratorFollowsGlobal = effectiveFollowsGlobal,
         narratorVoiceName = effectiveNarratorName,
         globalDefaultVoiceName = pickerData.globalDefaultVoiceName,
+        castTotalCount = activeCharacterCount,
     )
     BookReadAloudSheet(
         state = effectiveState,

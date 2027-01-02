@@ -5,10 +5,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -506,7 +509,17 @@ class ChapterSpeechPreviewScreenTest {
                 }
             }
         }
-        // 空闲：仅展示比例主操作，不再提供「顺带缓存下一章」。
+        // 空闲未缓存：左侧有明确未缓存状态说明，右侧为缓存主操作，左右无重叠。
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_not_cached))
+            .assertIsDisplayed()
+        val idleMsgBounds = compose.onNodeWithTag("speech_preview_precache_message")
+            .getUnclippedBoundsInRoot()
+        val idleActionBounds = compose.onNodeWithTag("speech_preview_precache_action")
+            .getUnclippedBoundsInRoot()
+        assertTrue("uncached message width=${idleMsgBounds.width}", idleMsgBounds.width > 0.dp)
+        assertTrue("uncached action width=${idleActionBounds.width}", idleActionBounds.width >= 48.dp)
+        assertTrue("uncached action height=${idleActionBounds.height}", idleActionBounds.height >= 48.dp)
+        assertTrue("message overlaps action: $idleMsgBounds vs $idleActionBounds", idleMsgBounds.right <= idleActionBounds.left)
         compose.onNodeWithText(app.getString(R.string.read_aloud_precache_action_ratio, 3, 24))
             .performClick()
         assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter))
@@ -739,5 +752,31 @@ class ChapterSpeechPreviewScreenTest {
         )
         compose.waitForIdle()
         assertEquals(listOf(2 to 345), started)
+    }
+
+    @Test
+    fun `uncached zero progress bar shows not cached status beside cache chapter action`() {
+        val app = setUpApp()
+        val intents = mutableListOf<ChapterSpeechPreviewIntent>()
+        setScreenContent(
+            state = sampleState(
+                segments = sampleSegments(),
+                preCache = ChapterPreCacheState(
+                    bookUrl = "book-1",
+                    chapterIndex = 0,
+                    status = ChapterPreCacheStatus.Idle,
+                    cachedCount = 0,
+                    totalCount = 0,
+                ),
+            ),
+            onIntent = { intents += it },
+        )
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_not_cached))
+            .assertIsDisplayed()
+        compose.onNodeWithTag("speech_preview_precache_message", useUnmergedTree = true)
+            .assertTextEquals(app.getString(R.string.read_aloud_precache_not_cached))
+        val actionNode = compose.onNodeWithTag("speech_preview_precache_action")
+        actionNode.assertIsDisplayed().performClick()
+        assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter))
     }
 }

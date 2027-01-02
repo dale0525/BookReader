@@ -76,6 +76,7 @@ data class BookReadAloudSheetUiState(
     val globalDefaultVoiceName: String = "",
     val isFullscreenHost: Boolean = false,
     val castCount: Int = 0,
+    val castTotalCount: Int = 0,
     val preCache: ChapterPreCacheState = ChapterPreCacheState(),
     val speed: Int = 10,
     val timerMode: String = ReadAloudTimerMode.Minute.storageValue,
@@ -146,10 +147,15 @@ fun BookReadAloudSheet(
                 testTag = "book_sheet_narrator",
                 onClick = { onIntent(BookReadAloudSheetIntent.OpenNarratorPicker) },
             )
+            val castTotal = state.castTotalCount.coerceAtLeast(state.castCount)
             BookSheetRow(
                 icon = Icons.Default.Groups,
                 title = stringResource(R.string.book_read_aloud_cast_table),
-                trailing = stringResource(R.string.book_read_aloud_cast_count, state.castCount),
+                trailing = if (castTotal > 0) {
+                    stringResource(R.string.book_read_aloud_cast_voiced_ratio, state.castCount, castTotal)
+                } else {
+                    stringResource(R.string.book_read_aloud_cast_empty)
+                },
                 testTag = "book_sheet_cast",
                 onClick = { onIntent(BookReadAloudSheetIntent.OpenVoiceCasting) },
             )

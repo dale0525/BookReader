@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -150,11 +151,13 @@ fun BookVoiceCastingScreen(
                         imageVector = Icons.Default.RecordVoiceOver,
                         contentDescription = stringResource(R.string.read_aloud_engines_and_voices),
                         onClick = onManageCloudTts,
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                     )
                     TopBarActionButton(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = stringResource(R.string.refresh),
                         onClick = { onIntent(BookVoiceCastingIntent.Refresh) },
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                     )
                 },
                 scrollBehavior = scrollBehavior,

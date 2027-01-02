@@ -932,6 +932,11 @@ private fun PlaybackCacheCard(
         SettingsDivider()
         GlobalSettingsRow(
             title = stringResource(R.string.audio_cache_clean_time),
+            modifier = Modifier.testTag("global_settings_cache_keep_row"),
+            summary = stringResource(
+                R.string.audio_cache_clean_time_summary,
+                state.cacheKeepChapters,
+            ),
             trailing = stringResource(
                 R.string.global_read_aloud_cache_clean_value,
                 state.cacheKeepChapters,
@@ -943,15 +948,9 @@ private fun PlaybackCacheCard(
         SettingsDivider()
         GlobalSettingsRow(
             title = stringResource(R.string.global_read_aloud_cache_manage),
-            summary = stringResource(
-                R.string.audio_cache_clean_time_summary,
-                state.cacheKeepChapters,
-            ),
-            trailing = stringResource(
-                R.string.global_read_aloud_cache_summary,
-                TtsCacheViewModel.formatSize(state.cacheSizeBytes),
-                state.cacheKeepChapters,
-            ),
+            modifier = Modifier.testTag("global_settings_cache_manage_row"),
+            summary = stringResource(R.string.global_read_aloud_cache_manage_summary),
+            trailing = TtsCacheViewModel.formatSize(state.cacheSizeBytes),
             onClick = { onIntent(GlobalReadAloudSettingsIntent.OpenCacheManagement) },
         )
         SettingsDivider()
