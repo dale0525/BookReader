@@ -6,21 +6,40 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.google.gson.JsonParser
+import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.BookSource
+import io.legado.app.help.book.BookContent
+import io.legado.app.model.reader.ReaderChapterInput
+import io.legado.app.feature.reader.core.source.ReaderChapterSource
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.ReadSettingsGateway
+import io.legado.app.domain.model.readaloud.CloudTtsAudio
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
 import io.legado.app.domain.model.readaloud.CloudTtsFishAudio
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
+import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
+import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.FishAudioConnectionState
 import io.legado.app.domain.model.readaloud.FishAudioConnectionStatusHolder
+import io.legado.app.domain.gateway.ChapterSpeechGateway
+import io.legado.app.domain.gateway.ReadAloudVoiceGateway
+import io.legado.app.domain.model.readaloud.ChapterSpeechAnalysis
+import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
+import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechEngineRoute
 import io.legado.app.domain.model.settings.OtherSettings
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.model.settings.ReadSettings
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.readaloud.playback.CloudTtsAudioSynthesizer
+import io.legado.app.help.readaloud.playback.CloudTtsProvider
+import io.legado.app.help.readaloud.playback.CloudTtsProviderRegistry
+import io.legado.app.help.readaloud.playback.DynamicConcurrencyLimiter
 import io.legado.app.help.readaloud.playback.preCacheSpeakFileName
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadAloudConfigurationIssue
@@ -30,24 +49,37 @@ import io.legado.app.service.readaloud.ReadAloudBookSession
 import io.legado.app.support.InMemoryAppDatabaseFixture
 import java.io.File
 import java.lang.reflect.Proxy
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -73,6 +105,7 @@ class HttpReadAloudParagraphResumeTest {
     private lateinit var fixture: InMemoryAppDatabaseFixture
     private lateinit var service: HttpReadAloudService
     private val items = mutableListOf<MediaItem>()
+    private val playerMutationThreads = Collections.synchronizedList(mutableListOf<Thread>())
     private var prepareCount = 0
     private var playCount = 0
     private lateinit var cacheDirectory: File
@@ -124,6 +157,47 @@ class HttpReadAloudParagraphResumeTest {
                         settings.value = transform(settings.value)
                     }
                 } }
+                single<ChapterSpeechGateway> { object : ChapterSpeechGateway {
+                    override suspend fun getAnalysis(
+                        bookUrl: String,
+                        chapterIndex: Int,
+                        contentHash: String,
+                        resolverVersion: String,
+                    ): ChapterSpeechAnalysis? = null
+                    override suspend fun upsertAnalysis(analysis: ChapterSpeechAnalysis) = Unit
+                    override suspend fun saveAnalysis(
+                        analysis: ChapterSpeechAnalysis,
+                        segments: List<ChapterSpeechSegment>,
+                    ) = Unit
+                    override suspend fun getSegments(analysisId: String): List<ChapterSpeechSegment> =
+                        emptyList()
+                    override suspend fun replaceSegments(
+                        analysisId: String,
+                        segments: List<ChapterSpeechSegment>,
+                    ) = Unit
+                    override suspend fun deleteChapter(bookUrl: String, chapterIndex: Int) = Unit
+                } }
+                single<ReadAloudVoiceGateway> { object : ReadAloudVoiceGateway {
+                    override suspend fun <T> withTransaction(block: suspend () -> T): T = block()
+                    override suspend fun countExcludedVoices(): Int = 0
+                    override fun observeVoices(): Flow<List<ReadAloudVoice>> = flowOf(emptyList())
+                    override suspend fun getVoices(): List<ReadAloudVoice> = emptyList()
+                    override suspend fun getEnabledVoices(): List<ReadAloudVoice> = emptyList()
+                    override suspend fun getVoice(id: String): ReadAloudVoice? = null
+                    override suspend fun upsertVoice(voice: ReadAloudVoice) = Unit
+                    override suspend fun deleteVoice(voice: ReadAloudVoice) = Unit
+                    override fun observeBindings(bookUrl: String): Flow<List<BookVoiceBinding>> =
+                        flowOf(emptyList())
+                    override suspend fun getBindings(bookUrl: String): List<BookVoiceBinding> =
+                        emptyList()
+                    override suspend fun getBinding(
+                        bookUrl: String,
+                        subjectType: String,
+                        subjectId: String,
+                    ): BookVoiceBinding? = null
+                    override suspend fun upsertBinding(binding: BookVoiceBinding) = Unit
+                    override suspend fun deleteBinding(binding: BookVoiceBinding) = Unit
+                } }
             })
         }
         setStatic("isRun", false)
@@ -139,10 +213,46 @@ class HttpReadAloudParagraphResumeTest {
             arrayOf(ExoPlayer::class.java)) { _, method, args ->
             when (method.name) {
                 "getMediaItemCount" -> items.size
-                "setMediaItem" -> { items.clear(); items.add(args!![0] as MediaItem); null }
-                "clearMediaItems" -> { items.clear(); null }
-                "prepare" -> { prepareCount++; null }
-                "play" -> { playCount++; null }
+                "getMediaItemAt" -> items.getOrNull(args!![0] as Int)
+                "getCurrentMediaItem" -> items.firstOrNull()
+                "getCurrentMediaItemIndex" -> 0
+                "setMediaItem" -> {
+                    playerMutationThreads += Thread.currentThread()
+                    items.clear()
+                    items.add(args!![0] as MediaItem)
+                    null
+                }
+                "addMediaItem" -> {
+                    playerMutationThreads += Thread.currentThread()
+                    items.add(args!![0] as MediaItem)
+                    null
+                }
+                "removeMediaItem" -> {
+                    playerMutationThreads += Thread.currentThread()
+                    args!![0].let { index -> if (index is Int && index in items.indices) items.removeAt(index) }
+                    null
+                }
+                "removeMediaItems" -> {
+                    playerMutationThreads += Thread.currentThread()
+                    items.clear()
+                    null
+                }
+                "clearMediaItems" -> {
+                    playerMutationThreads += Thread.currentThread()
+                    items.clear()
+                    null
+                }
+                "prepare" -> {
+                    playerMutationThreads += Thread.currentThread()
+                    prepareCount++
+                    null
+                }
+                "play" -> {
+                    playerMutationThreads += Thread.currentThread()
+                    playCount++
+                    null
+                }
+                "stop", "pause", "release", "setPlaybackParameters" -> null
                 else -> when (method.returnType) {
                     java.lang.Boolean.TYPE -> false
                     java.lang.Integer.TYPE -> 0
@@ -486,6 +596,386 @@ class HttpReadAloudParagraphResumeTest {
         }
     }
 
+    @Test
+    fun slidingWindowSynthesizesConcurrentlyAndCommitsInOrderOnMainThread() {
+        useZeroParagraphInterval()
+        aloudSettings.value = aloudSettings.value.copy(ttsPreSynthesisConcurrency = 2)
+        setField("readAloudSettings", aloudSettings.value)
+        fishEngine = configuredFishEngine()
+        service.contentList = listOf("第一段", "第二段", "第三段")
+        val gateFirst = CompletableDeferred<Unit>()
+        val gateSecond = CompletableDeferred<Unit>()
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val started = Collections.synchronizedList(mutableListOf<String>())
+        val completed = Collections.synchronizedList(mutableListOf<String>())
+        installFakeSynthesizer(RecordingCloudTtsProvider { text ->
+            started += text
+            val current = active.incrementAndGet()
+            maxActive.updateAndGet { maxOf(it, current) }
+            try {
+                when (text) {
+                    "第一段" -> gateFirst.await()
+                    "第二段" -> gateSecond.await()
+                }
+                completed += text
+            } finally {
+                active.decrementAndGet()
+            }
+        })
+        setStatic("isRun", true)
+        try {
+            invokeDownloadAndPlayAudios()
+            drainUntil { started.containsAll(listOf("第一段", "第二段")) }
+            assertEquals(2, maxActive.get())
+
+            gateSecond.complete(Unit)
+            drainUntil { completed.contains("第二段") }
+            assertTrue("later cue finishing first must not overtake head", items.isEmpty())
+
+            gateFirst.complete(Unit)
+            drainUntil { items.size == 3 && downloadTaskFinished() }
+            assertEquals(
+                listOf("第一段", "第二段", "第三段"),
+                items.map {
+                    (it.localConfiguration!!.tag as HttpReadAloudSpeechPosition).remainingText
+                },
+            )
+            assertTrue(playerMutationThreads.isNotEmpty())
+            assertTrue(
+                "ExoPlayer must only be accessed on main thread",
+                playerMutationThreads.all { it == Thread.currentThread() },
+            )
+        } finally {
+            gateFirst.complete(Unit)
+            gateSecond.complete(Unit)
+            setStatic("isRun", false)
+        }
+    }
+
+    @Test
+    fun lookaheadWatermarkCapsEnqueuedCuesAndResumesOnPlaybackAdvance() {
+        useZeroParagraphInterval()
+        aloudSettings.value = aloudSettings.value.copy(ttsPreSynthesisConcurrency = 2)
+        setField("readAloudSettings", aloudSettings.value)
+        service.contentList = (0 until 8).map { "第${it}段" }
+        service.contentList.forEach(::cacheParagraph)
+        setStatic("isRun", true)
+        try {
+            invokeDownloadAndPlayAudios()
+            drainUntil { items.size == 3 }
+            dispatcher.scheduler.runCurrent()
+            assertEquals(3, items.size)
+
+            invokePrivate("updateNextPos", false)
+            drainUntil { items.size == 4 }
+            assertEquals(4, items.size)
+        } finally {
+            setStatic("isRun", false)
+        }
+    }
+
+    @Test
+    fun speechPlanContentReplacedContinuesTailProducer() {
+        useZeroParagraphInterval()
+        service.contentList = listOf("第一段")
+        cacheParagraph("第一段")
+        setStatic("isRun", true)
+        try {
+            invokeDownloadAndPlayAudios()
+            drainUntil { items.size == 1 && downloadTaskFinished() }
+            assertEquals(
+                listOf("第一段"),
+                items.map {
+                    (it.localConfiguration!!.tag as HttpReadAloudSpeechPosition).remainingText
+                },
+            )
+            service.contentList = listOf("第一段", "第二段")
+            cacheParagraph("第二段")
+            setField("downloadTaskGeneration", getField("playbackGeneration")!!)
+            invokePrivate("onSpeechPlanContentReplaced", 1, 2)
+            drainUntil { items.size == 2 && downloadTaskFinished() }
+            assertEquals(
+                listOf("第一段", "第二段"),
+                items.map {
+                    (it.localConfiguration!!.tag as HttpReadAloudSpeechPosition).remainingText
+                },
+            )
+        } finally {
+            setStatic("isRun", false)
+        }
+    }
+
+    @Test
+    fun zeroIntervalResumeUsesTailProducerWithoutDoubleEnqueue() {
+        useZeroParagraphInterval()
+        service.contentList = listOf("第一段", "第二段")
+        cacheParagraph("第一段")
+        cacheParagraph("第二段")
+        setStatic("pause", true)
+        service.resumeReadAloud()
+        drainUntil { items.size == 2 && downloadTaskFinished() }
+        assertFalse(BaseReadAloudService.pause)
+        assertEquals(2, items.size)
+        assertEquals(1, prepareCount)
+    }
+
+    @Test
+    fun playNextParagraphRecordsLastEnqueuedCueIndex() {
+        useZeroParagraphInterval()
+        service.contentList = listOf("下一段")
+        cacheCurrentParagraph()
+        invokeNextParagraph()
+        drainUntil { items.isNotEmpty() }
+        assertEquals(0, getField("lastEnqueuedCueIndex"))
+    }
+
+    @Test
+    fun pausedSpeechPlanReplacementDoesNotRestartProducerOrPreDownload() {
+        val generation = getField("playbackGeneration") as Long
+        setStatic("pause", true)
+        try {
+            setField("downloadTaskGeneration", generation)
+            val before = getField("speechQueueRevision") as Long
+            invokePrivate("onSpeechPlanContentReplaced", 1, 2)
+            assertEquals(before + 1, getField("speechQueueRevision"))
+            assertNull(getField("downloadTask"))
+            assertNull(getField("preDownloadJob"))
+
+            invokePrivate("onCueEnqueued", generation)
+            assertEquals(-1L, getField("firstCueStartedGeneration"))
+            assertNull(getField("preDownloadJob"))
+        } finally {
+            setStatic("pause", false)
+        }
+    }
+
+    @Test
+    fun writeTextIndexEntryIsThreadSafeUnderConcurrency() {
+        val baseDir = service.externalCacheDir ?: service.cacheDir
+        val indexFile = File(baseDir, "httpTTS/tts_cache_index.json")
+        indexFile.delete()
+        val method = HttpReadAloudService::class.java.getDeclaredMethod(
+            "writeTextIndexEntry", String::class.java, String::class.java,
+        ).apply { isAccessible = true }
+        val threadCount = 8
+        val perThread = 25
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(threadCount)
+        val failures = Collections.synchronizedList(mutableListOf<Throwable>())
+        val workers = (0 until threadCount).map { t ->
+            Thread {
+                try {
+                    start.await()
+                    for (i in 0 until perThread) {
+                        method.invoke(service, "f-$t-$i.mp3", "文本$t-$i")
+                    }
+                } catch (e: Throwable) {
+                    failures += e
+                } finally {
+                    done.countDown()
+                }
+            }
+        }
+        workers.forEach(Thread::start)
+        start.countDown()
+        assertTrue(done.await(15, TimeUnit.SECONDS))
+        workers.forEach(Thread::join)
+        assertTrue("concurrent index writes failed: $failures", failures.isEmpty())
+        val root = JsonParser.parseString(indexFile.readText()).asJsonObject
+        assertEquals(threadCount * perThread, root.size())
+    }
+
+    @Test
+    fun cueEnqueuedTriggersPreDownloadOncePerGeneration() {
+        val generation = getField("playbackGeneration") as Long
+        setField("firstCueStartedGeneration", -1L)
+        setStatic("pause", false)
+        try {
+            invokePrivate("onCueEnqueued", generation)
+            val firstJob = getField("preDownloadJob") as Job
+            invokePrivate("onCueEnqueued", generation)
+            assertSame(firstJob, getField("preDownloadJob"))
+            assertEquals(generation, getField("firstCueStartedGeneration"))
+        } finally {
+            (getField("preDownloadJob") as? Job)?.cancel()
+        }
+    }
+
+    @Test
+    fun completedPreDownloadIsNotRelaunchedOnResume() {
+        useZeroParagraphInterval()
+        service.contentList = emptyList()
+        val generation = getField("playbackGeneration") as Long
+        setField("firstCueStartedGeneration", generation)
+        setField("preDownloadCompletedGeneration", generation)
+        setStatic("pause", true)
+        try {
+            service.resumeReadAloud()
+            assertNull(getField("preDownloadJob"))
+        } finally {
+            setStatic("pause", false)
+        }
+    }
+
+    @Test
+    fun pauseStopAndChapterRestartCancelPreDownload() {
+        val prePause = pendingPreDownloadJob()
+        setField("preDownloadJob", prePause)
+        service.pauseReadAloud(false)
+        assertTrue(prePause.isCancelled)
+        setStatic("pause", false)
+
+        val preStop = pendingPreDownloadJob()
+        setField("preDownloadJob", preStop)
+        service.playStop()
+        assertTrue(preStop.isCancelled)
+
+        val preRestart = pendingPreDownloadJob()
+        setField("preDownloadJob", preRestart)
+        service.contentList = emptyList()
+        invokeDownloadAndPlayAudios()
+        assertTrue(preRestart.isCancelled)
+        drainUntil { downloadTaskFinished() }
+    }
+
+    @Test
+    fun lowPriorityPreDownloadDoesNotStarveHighPriorityRealtimeCue() = runBlocking {
+        val limiter = DynamicConcurrencyLimiter(1)
+        val order = Collections.synchronizedList(mutableListOf<String>())
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val firstLow = launch(Dispatchers.Default) {
+            limiter.withLowPriorityPermit {
+                order += "pre-1"
+                firstStarted.complete(Unit)
+                releaseFirst.await()
+            }
+        }
+        firstStarted.await()
+        val queuedLow = (2..60).map { index ->
+            launch(Dispatchers.Default) {
+                limiter.withLowPriorityPermit { order += "pre-$index" }
+            }
+        }
+        delay(80)
+        val realtime = launch(Dispatchers.Default) {
+            limiter.withPermit { order += "realtime" }
+        }
+        delay(80)
+        releaseFirst.complete(Unit)
+        joinAll(firstLow, realtime, *queuedLow.toTypedArray())
+
+        assertEquals("pre-1", order.first())
+        assertEquals(
+            "high priority realtime cue must not wait behind whole pre-download queue",
+            "realtime",
+            order[1],
+        )
+    }
+
+    @Test
+    fun preDownloadChapterFetchesUncachedContentWithInjectedBookSource() {
+        val bookUrl = "book-predownload-test"
+        val sourceUrl = "https://source.example.com/predownload"
+        val book = Book(
+            bookUrl = bookUrl,
+            origin = sourceUrl,
+            originName = "测试源",
+            name = "预下载测试书",
+            author = "作者",
+            durChapterIndex = 0,
+        )
+        val chapter0 = BookChapter(
+            url = "第一章地址",
+            title = "第一章",
+            bookUrl = bookUrl,
+            index = 0,
+        )
+        val chapter1 = BookChapter(
+            url = "无缓存正文第一段。\n无缓存正文第二段。",
+            title = "第二章",
+            bookUrl = bookUrl,
+            index = 1,
+        )
+        val source = BookSource(bookSourceUrl = sourceUrl, bookSourceName = "测试源")
+        fixture.database.bookDao.insert(book)
+        fixture.database.bookChapterDao.insert(chapter0, chapter1)
+        fixture.database.bookSourceDao.insert(source)
+        val currentInput = ReaderChapterInput(
+            book = book,
+            bookSource = null,
+            chapter = chapter0,
+            displayTitle = "第一章",
+            content = BookContent(
+                sameTitleRemoved = false,
+                textList = listOf("当前正文"),
+                effectiveReplaceRules = null,
+            ),
+            source = ReaderChapterSource(
+                chapterIndex = 0,
+                title = "第一章",
+                blocks = emptyList(),
+                characterCount = 4,
+            ),
+            contentHash = 0,
+            contentProcessesHash = 0,
+            sourceHash = 0,
+            bookSourceHash = 0,
+            pageEstimateGeneration = 0,
+        )
+        ReadAloud.bookSession.adopt(
+            ReadAloudBookSession.Snapshot(
+                book = book,
+                bookSource = null,
+                chapterIndex = 0,
+                input = currentInput,
+            ),
+        )
+
+        val prepared = runBlocking {
+            val deferred = async(dispatcher) {
+                suspendCoroutine<Any?> { continuation ->
+                    val method = HttpReadAloudService::class.java.getDeclaredMethod(
+                        "getPreDownloadChapter",
+                        Book::class.java,
+                        BookChapter::class.java,
+                        Continuation::class.java,
+                    ).apply { isAccessible = true }
+                    method.invoke(service, book, chapter1, continuation)
+                }
+            }
+            val deadline = System.currentTimeMillis() + 15_000
+            while (!deferred.isCompleted && System.currentTimeMillis() < deadline) {
+                dispatcher.scheduler.runCurrent()
+                Thread.sleep(10)
+            }
+            assertTrue("getPreDownloadChapter timed out", deferred.isCompleted)
+            deferred.await()
+        }
+        assertNotNull(prepared)
+        val contentList = prepared!!.javaClass.getDeclaredField("contentList").apply {
+            isAccessible = true
+        }.get(prepared) as List<*>
+        assertTrue(contentList.any { it.toString().contains("无缓存正文第一段") })
+        assertTrue(contentList.any { it.toString().contains("无缓存正文第二段") })
+    }
+
+    @Test
+    fun attachFallbackBookSourceInjectsMissingSource() {
+        val source = BookSource(bookSourceUrl = "https://example.com", bookSourceName = "测试源")
+        val snapshot = ReadAloudBookSession.Snapshot(bookSource = null)
+        val attached = attachFallbackBookSource(snapshot, source)
+        assertSame(source, attached.bookSource)
+
+        val existing = BookSource(bookSourceUrl = "https://other.example.com", bookSourceName = "已有")
+        val preserved = attachFallbackBookSource(
+            ReadAloudBookSession.Snapshot(bookSource = existing),
+            source,
+        )
+        assertSame(existing, preserved.bookSource)
+    }
+
     private fun useZeroParagraphInterval() {
         aloudSettings.value = aloudSettings.value.copy(ttsParagraphInterval = 0)
         setField("readAloudSettings", aloudSettings.value)
@@ -514,6 +1004,22 @@ class HttpReadAloudParagraphResumeTest {
         return issues to job
     }
 
+    private fun installFakeSynthesizer(provider: CloudTtsProvider) {
+        val synthesizer = CloudTtsAudioSynthesizer(
+            FakeCloudTtsEngineGateway { fishEngine },
+            CloudTtsProviderRegistry(listOf(provider)),
+        )
+        setField("cloudTtsAudioSynthesizer\$delegate", lazyOf(synthesizer))
+    }
+
+    private fun invokePrivate(name: String, vararg args: Any?): Any? {
+        val method = HttpReadAloudService::class.java.declaredMethods.firstOrNull {
+            it.name == name && it.parameterCount == args.size
+        } ?: error("No method $name/${args.size}")
+        method.isAccessible = true
+        return method.invoke(service, *args)
+    }
+
     private fun invokeDownloadAndPlayAudios() {
         HttpReadAloudService::class.java.getDeclaredMethod("downloadAndPlayAudios").apply {
             isAccessible = true
@@ -521,6 +1027,9 @@ class HttpReadAloudParagraphResumeTest {
     }
 
     private fun pendingJob() = service.execute(context = dispatcher) { awaitCancellation() }
+
+    private fun pendingPreDownloadJob(): Job =
+        CoroutineScope(dispatcher).launch { awaitCancellation() }
 
     private fun downloadTaskFinished(): Boolean =
         (getField("downloadTask") as? Coroutine<*>)?.isCompleted == true
@@ -608,6 +1117,28 @@ class HttpReadAloudParagraphResumeTest {
             isAccessible = true
             get(service)
         }
+
+    private class RecordingCloudTtsProvider(
+        private val onSynthesize: suspend (String) -> Unit = {},
+    ) : CloudTtsProvider {
+        override val type: CloudTtsProviderType = CloudTtsProviderType.FishAudio
+
+        override fun fetchVoices(engine: CloudTtsEngine): List<CloudTtsVoiceDescriptor> =
+            emptyList()
+
+        override fun synthesize(
+            engine: CloudTtsEngine,
+            request: CloudTtsSynthesisRequest,
+        ): CloudTtsAudio = CloudTtsAudio(byteArrayOf(1, 2, 3), "mp3")
+
+        override suspend fun synthesizeAsync(
+            engine: CloudTtsEngine,
+            request: CloudTtsSynthesisRequest,
+        ): CloudTtsAudio {
+            onSynthesize(request.text)
+            return CloudTtsAudio(byteArrayOf(1, 2, 3), "mp3")
+        }
+    }
 
     private class FakeCloudTtsEngineGateway(
         private val engineProvider: () -> CloudTtsEngine,

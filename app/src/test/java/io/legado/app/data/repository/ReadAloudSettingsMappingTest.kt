@@ -78,6 +78,13 @@ class ReadAloudSettingsMappingTest {
     }
 
     @Test
+    fun `语音分析模式默认自动联动 AI`() {
+        val settings = emptyMap<String, Any?>().toTestPreferences().toReadAloudSettings()
+
+        assertEquals("rule_with_ai", settings.speechAnalysisMode)
+    }
+
+    @Test
     fun `TTS 并发数默认 5`() {
         val settings = emptyMap<String, Any?>().toTestPreferences().toReadAloudSettings()
 

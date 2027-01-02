@@ -4,6 +4,7 @@ import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
+import io.legado.app.domain.model.readaloud.ReadAloudDegradeState
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
@@ -282,6 +283,112 @@ class BuildSpeechPlanUseCaseTest {
         assertEquals(null, useCase.narrationVoice("book", useMultiSpeaker = false).voice)
     }
 
+    @Test
+    fun `character without distinguishable voice falls back to narrator without persisting auto binding`() =
+        runBlocking {
+            val narratorVoice = voice("narrator")
+            val gateway = FakeVoiceGateway(
+                voices = listOf(narratorVoice),
+                bindings = listOf(
+                    binding(
+                        BookVoiceBinding.SUBJECT_NARRATOR,
+                        BookVoiceBinding.SUBJECT_NARRATOR,
+                        narratorVoice.id,
+                    ),
+                ),
+            )
+
+            val plan = BuildSpeechPlanUseCase(gateway)(
+                bookUrl = "book",
+                segments = listOf(segment(SpeechRoleType.Character, "character-1")),
+            ).single()
+
+            assertEquals(narratorVoice, plan.voice)
+            assertTrue(
+                "no auto binding should be persisted for character when only narrator voice exists",
+                gateway.upsertedBindings.none { it.subjectType == BookVoiceBinding.SUBJECT_CHARACTER },
+            )
+        }
+
+    @Test
+    fun `unlocked stale narrator binding silently follows preferred default voice`() = runBlocking {
+        val oldNarrator = voice("old-narrator")
+        val newDefault = voice("new-default")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(newDefault),
+            bindings = listOf(
+                binding(
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    oldNarrator.id,
+                ),
+            ),
+        )
+        val notices = mutableListOf<ReadAloudDegradeState.VoiceFallbackNotice>()
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(segment(SpeechRoleType.Narrator, null)),
+            preferredDefaultVoiceId = newDefault.id,
+            onVoiceFallback = { notices += it },
+        ).single()
+
+        assertEquals(newDefault, plan.voice)
+        assertTrue("stale unlocked binding must not report voice unavailable", notices.isEmpty())
+    }
+
+    @Test
+    fun `unattributed dialogue falls back to narrator without voice fallback notice`() = runBlocking {
+        val narratorVoice = voice("narrator")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(narratorVoice),
+            bindings = listOf(
+                binding(
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    narratorVoice.id,
+                ),
+            ),
+        )
+        val notices = mutableListOf<ReadAloudDegradeState.VoiceFallbackNotice>()
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(segment(SpeechRoleType.Character, null)),
+            onVoiceFallback = { notices += it },
+        ).single()
+
+        assertEquals(narratorVoice, plan.voice)
+        assertTrue("characterId == null is normal fallback and must stay silent", notices.isEmpty())
+    }
+
+    @Test
+    fun `locked invalid narrator binding reports fallback notice`() = runBlocking {
+        val newDefault = voice("new-default")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(newDefault),
+            bindings = listOf(
+                binding(
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    "missing-voice",
+                ).copy(locked = true),
+            ),
+        )
+        val notices = mutableListOf<ReadAloudDegradeState.VoiceFallbackNotice>()
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(segment(SpeechRoleType.Narrator, null)),
+            preferredDefaultVoiceId = newDefault.id,
+            onVoiceFallback = { notices += it },
+        ).single()
+
+        assertEquals(newDefault, plan.voice)
+        assertEquals(1, notices.size)
+        assertEquals("missing-voice", notices.single().requestedVoiceId)
+    }
+
     private fun voice(id: String) = ReadAloudVoice(
         id = id,
         engineType = "http",
@@ -315,8 +422,11 @@ class BuildSpeechPlanUseCaseTest {
 
 private class FakeVoiceGateway(
     private val voices: List<ReadAloudVoice>,
-    private val bindings: List<BookVoiceBinding>,
+    bindings: List<BookVoiceBinding>,
 ) : ReadAloudVoiceGateway {
+    private val storedBindings = bindings.toMutableList()
+    val upsertedBindings = mutableListOf<BookVoiceBinding>()
+
     override suspend fun <T> withTransaction(block: suspend () -> T): T = block()
     override suspend fun countExcludedVoices(): Int = getVoices().count { it.excluded }
 
@@ -326,15 +436,27 @@ private class FakeVoiceGateway(
     override suspend fun getVoice(id: String): ReadAloudVoice? = voices.firstOrNull { it.id == id }
     override suspend fun upsertVoice(voice: ReadAloudVoice) = Unit
     override suspend fun deleteVoice(voice: ReadAloudVoice) = Unit
-    override fun observeBindings(bookUrl: String): Flow<List<BookVoiceBinding>> = flowOf(bindings)
-    override suspend fun getBindings(bookUrl: String): List<BookVoiceBinding> = bindings
+    override fun observeBindings(bookUrl: String): Flow<List<BookVoiceBinding>> =
+        flowOf(storedBindings.toList())
+    override suspend fun getBindings(bookUrl: String): List<BookVoiceBinding> =
+        storedBindings.toList()
     override suspend fun getBinding(
         bookUrl: String,
         subjectType: String,
         subjectId: String,
-    ): BookVoiceBinding? = bindings.firstOrNull {
+    ): BookVoiceBinding? = storedBindings.firstOrNull {
         it.bookUrl == bookUrl && it.subjectType == subjectType && it.subjectId == subjectId
     }
-    override suspend fun upsertBinding(binding: BookVoiceBinding) = Unit
-    override suspend fun deleteBinding(binding: BookVoiceBinding) = Unit
+    override suspend fun upsertBinding(binding: BookVoiceBinding) {
+        upsertedBindings += binding
+        storedBindings.removeAll {
+            it.subjectType == binding.subjectType && it.subjectId == binding.subjectId
+        }
+        storedBindings += binding
+    }
+    override suspend fun deleteBinding(binding: BookVoiceBinding) {
+        storedBindings.removeAll {
+            it.subjectType == binding.subjectType && it.subjectId == binding.subjectId
+        }
+    }
 }

@@ -21,7 +21,8 @@ class DynamicConcurrencyLimiter(
     private val lock = Any()
     private var limit = initialLimit.coerceIn(MIN_LIMIT, MAX_LIMIT)
     private var inFlight = 0
-    private val waiters = ArrayDeque<Waiter>()
+    private val highPriorityWaiters = ArrayDeque<Waiter>()
+    private val lowPriorityWaiters = ArrayDeque<Waiter>()
 
     val currentLimit: Int
         get() = synchronized(lock) { limit }
@@ -39,8 +40,21 @@ class DynamicConcurrencyLimiter(
         toWake.forEach { it.signal.complete(Unit) }
     }
 
-    suspend fun <T> withPermit(block: suspend () -> T): T {
-        acquire()
+    suspend fun <T> withPermit(block: suspend () -> T): T =
+        withPermitInternal(lowPriority = false, block = block)
+
+    /**
+     * 低优先级许可：仅当没有高优先级（实时播放）等待者时才占用许可或排队；
+     * 预下载/预合成使用该入口，避免整章排队把当前章实时 cue 饿死。
+     */
+    suspend fun <T> withLowPriorityPermit(block: suspend () -> T): T =
+        withPermitInternal(lowPriority = true, block = block)
+
+    private suspend fun <T> withPermitInternal(
+        lowPriority: Boolean,
+        block: suspend () -> T,
+    ): T {
+        acquire(lowPriority)
         try {
             return block()
         } finally {
@@ -48,13 +62,16 @@ class DynamicConcurrencyLimiter(
         }
     }
 
-    private suspend fun acquire() {
+    private suspend fun acquire(lowPriority: Boolean) {
         val waiter: Waiter? = synchronized(lock) {
-            if (inFlight < limit) {
+            if (inFlight < limit && (!lowPriority || highPriorityWaiters.isEmpty())) {
                 inFlight++
                 null
             } else {
-                Waiter().also { waiters.addLast(it) }
+                Waiter().also { waiter ->
+                    if (lowPriority) lowPriorityWaiters.addLast(waiter)
+                    else highPriorityWaiters.addLast(waiter)
+                }
             }
         }
         if (waiter == null) return
@@ -65,8 +82,10 @@ class DynamicConcurrencyLimiter(
             synchronized(lock) {
                 if (waiter.granted) {
                     releaseNeeded = true
+                } else if (lowPriority) {
+                    lowPriorityWaiters.remove(waiter)
                 } else {
-                    waiters.remove(waiter)
+                    highPriorityWaiters.remove(waiter)
                 }
             }
             if (releaseNeeded) release()
@@ -84,8 +103,10 @@ class DynamicConcurrencyLimiter(
 
     private fun drainWaitersLocked(): List<Waiter> {
         var woken: MutableList<Waiter>? = null
-        while (inFlight < limit && waiters.isNotEmpty()) {
-            val waiter = waiters.removeFirst()
+        while (inFlight < limit) {
+            val waiter = highPriorityWaiters.removeFirstOrNull()
+                ?: lowPriorityWaiters.removeFirstOrNull()
+                ?: break
             waiter.granted = true
             inFlight++
             (woken ?: ArrayList<Waiter>().also { woken = it }).add(waiter)

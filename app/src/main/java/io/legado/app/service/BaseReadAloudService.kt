@@ -41,6 +41,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Status
 import io.legado.app.domain.gateway.PlaybackCapsuleGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
+import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.PlaybackCapsuleSource
 import io.legado.app.domain.model.PlaybackTimer
@@ -57,6 +58,7 @@ import io.legado.app.domain.model.readaloud.mergeSmartSpeechUnits
 import io.legado.app.domain.model.readaloud.ReadAloudProgress
 import io.legado.app.domain.model.readaloud.RoutedSpeechVoice
 import io.legado.app.domain.model.readaloud.ReadAloudSessionStatus
+import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechAnalysisMode
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
@@ -67,6 +69,8 @@ import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
 import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
 import io.legado.app.domain.usecase.PrepareChapterSpeechPlanUseCase
+import io.legado.app.domain.usecase.RefineSpeechWithAiUseCase
+import io.legado.app.domain.usecase.resolveEffectiveSpeechAnalysisMode
 import io.legado.app.feature.reader.core.cast.CastMarkers
 import io.legado.app.feature.reader.core.readaloud.ReaderReadAloudChapter
 import io.legado.app.feature.reader.core.readaloud.isBlankReadAloudUnit
@@ -76,6 +80,7 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.readaloud.cast.CastSpeechOverlay
 import io.legado.app.help.readaloud.cast.LegacyVoiceBindingBackfill
+import io.legado.app.help.readaloud.playback.resolveReadAloudEngineSelection
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.model.ReadAloud
@@ -341,6 +346,12 @@ abstract class BaseReadAloudService : BaseService(),
     protected open fun onPlaybackStateReplaced() {
         enqueuedSegmentIds = emptySet()
     }
+
+    /** 队列尾部被 AI 精修替换后回调，供流式引擎续跑新增的 contentList 尾部。 */
+    protected open fun onSpeechPlanContentReplaced(
+        previousContentSize: Int,
+        newContentSize: Int,
+    ) = Unit
 
     /**
      * 朗读引擎在音频真正进入合成/播放队列时上报片段 id，供 AI 精修的队列水位消费。
@@ -767,12 +778,50 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
+    /** AI 精修替换播放队列期间暂停新 cue 入队，避免保护边界在重建挂起期间漂移。 */
+    @Volatile
+    protected var speechPlanAdoptionInProgress: Boolean = false
+
+    /** 统一解析并透传全局/单书默认旁白音色 id，供多角色计划与标题声线复用。 */
+    protected suspend fun resolvePreferredDefaultVoiceIdForBook(bookUrl: String?): String? {
+        val settings = readAloudSettingsGateway.currentSettings
+        var bookTtsEngine = bookSession.book
+            ?.takeIf { bookUrl == null || it.bookUrl == bookUrl }
+            ?.getTtsEngine()
+        if (bookTtsEngine == null && bookUrl != null && bookSession.book?.bookUrl != bookUrl) {
+            bookTtsEngine = try {
+                io.legado.app.data.appDb.bookDao.getBook(bookUrl)?.getTtsEngine()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val voiceGateway: ReadAloudVoiceGateway = get(ReadAloudVoiceGateway::class.java)
+        val voices: List<ReadAloudVoice> = try {
+            voiceGateway.getEnabledVoices()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        return resolvePreferredDefaultVoiceId(
+            settingsTtsEngine = settings.ttsEngine,
+            bookTtsEngine = bookTtsEngine,
+            voices = voices,
+        )
+    }
+
     /** 实时朗读与预下载共用：标题声线直接取配置，正文仍保留各自的正则覆盖。 */
     protected suspend fun buildPlaybackQueue(bookUrl: String, plan: List<SpeechPlanItem>): ReadAloudPlaybackQueue {
         if (plan.isEmpty()) return ReadAloudPlaybackQueue.Empty
         val narration = try {
             val buildSpeechPlan: BuildSpeechPlanUseCase = get(BuildSpeechPlanUseCase::class.java)
-            buildSpeechPlan.narrationVoice(bookUrl, useMultiSpeaker = ReadConfig.useMultiSpeaker)
+            buildSpeechPlan.narrationVoice(
+                bookUrl,
+                preferredDefaultVoiceId = resolvePreferredDefaultVoiceIdForBook(bookUrl),
+                useMultiSpeaker = ReadConfig.useMultiSpeaker,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -810,27 +859,66 @@ abstract class BaseReadAloudService : BaseService(),
             bookSession.resetDegrade(chapterIndex, sessionGeneration, bookUrl)
         }
         // 老用户一次性无损回填：常规构建计划路径也触发（幂等、不覆盖 locked=true）
-        runCatching { LegacyVoiceBindingBackfill.backfill(bookUrl) }
+        try {
+            LegacyVoiceBindingBackfill.backfill(bookUrl)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+        }
         val multiSpeakerOn = ReadConfig.useMultiSpeaker
         // 关闭多角色时仍生成统一旁白计划：整章走默认引擎，并在 SmartMerge 下按 ~250 字合并。
-        val aiMode = SpeechAnalysisMode.fromStorage(ReadConfig.speechAnalysisMode)
+        val configuredMode = SpeechAnalysisMode.fromStorage(ReadConfig.speechAnalysisMode)
+        val refineSpeechWithAi: RefineSpeechWithAiUseCase =
+            get(RefineSpeechWithAiUseCase::class.java)
+        val aiConfigured = multiSpeakerOn && try {
+            refineSpeechWithAi.isAiConfigured()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+        // 开启多角色且已配置 AI 模型时自动联动启用 AI 角色识别（无 AI 平滑降级 Rule）。
+        val aiMode = resolveEffectiveSpeechAnalysisMode(
+            configuredMode = configuredMode,
+            useMultiSpeaker = multiSpeakerOn,
+            aiConfigured = aiConfigured,
+        )
         // R2: ANALYZE_SPEECH 推理档位由 AI 任务预设（AiProfileRepository）决定，不再读朗读设置。
         val reasoningLevel: AiReasoningLevel? = null
         val prepareSpeechPlan: PrepareChapterSpeechPlanUseCase =
             get(PrepareChapterSpeechPlanUseCase::class.java)
-        val enableSpeechEmotion = readAloudSettingsGateway.currentSettings.enableSpeechEmotion
-        // 1) 首播快路径：只用本地规则同步/尽快出播放计划，绝不同步等待全章 AI
+        val readAloudSettings = readAloudSettingsGateway.currentSettings
+        val enableSpeechEmotion = readAloudSettings.enableSpeechEmotion
+        val preferredDefaultVoiceId = resolvePreferredDefaultVoiceIdForBook(bookUrl)
+        val hasCachedAiPlan = aiMode != SpeechAnalysisMode.Rule && try {
+            refineSpeechWithAi.hasCachedAiAnalysis(
+                bookUrl = bookUrl,
+                chapterIndex = chapterIndex,
+                paragraphs = paragraphs,
+                mode = aiMode,
+                policy = splitPolicy,
+                reasoningLevel = reasoningLevel,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+        // 1) 首播快路径：本章已有 AI 缓存直接复用（零 AI 请求）；否则只出本地规则计划，
+        //    绝不同步等待全章 AI。
         val rulePlan = runCatching {
             prepareSpeechPlan(
                 bookUrl = bookUrl,
                 chapterIndex = chapterIndex,
                 paragraphs = paragraphs,
-                analysisMode = SpeechAnalysisMode.Rule,
+                preferredDefaultVoiceId = preferredDefaultVoiceId,
+                analysisMode = if (hasCachedAiPlan) aiMode else SpeechAnalysisMode.Rule,
                 analysisReasoningLevel = reasoningLevel,
                 useMultiSpeaker = multiSpeakerOn,
                 policy = splitPolicy,
                 // emotion 开关按朗读设置透传；关闭时不污染缓存/计划情绪。
                 enableSpeechEmotion = enableSpeechEmotion,
+                cacheOnly = hasCachedAiPlan,
                 onDegrade = { state ->
                     if (liveChapter) {
                         bookSession.reportAiDegrade(state, sessionGeneration, bookUrl, chapterIndex)
@@ -864,8 +952,8 @@ abstract class BaseReadAloudService : BaseService(),
                 sessionGeneration = sessionGeneration,
             )
         }
-        // 2) 后台异步 AI 精修：实时章节且配置了 AI 才触发，不阻塞首播
-        if (liveChapter && multiSpeakerOn && aiMode != SpeechAnalysisMode.Rule) {
+        // 2) 后台异步 AI 精修：实时章节且配置了 AI 才触发，不阻塞首播；命中缓存不再重复请求
+        if (liveChapter && multiSpeakerOn && aiMode != SpeechAnalysisMode.Rule && !hasCachedAiPlan) {
             scheduleAiRefine(
                 bookUrl = bookUrl,
                 chapterIndex = chapterIndex,
@@ -876,6 +964,7 @@ abstract class BaseReadAloudService : BaseService(),
                 useMultiSpeaker = multiSpeakerOn,
                 chapterText = chapterText,
                 sessionGeneration = sessionGeneration,
+                preferredDefaultVoiceId = preferredDefaultVoiceId,
             )
         }
         // 3) 下一章异步、限流、去重预分析（仅活跃章节/代际且多角色开启；不阻塞本章首播）
@@ -942,6 +1031,7 @@ abstract class BaseReadAloudService : BaseService(),
         useMultiSpeaker: Boolean,
         chapterText: String?,
         sessionGeneration: Long,
+        preferredDefaultVoiceId: String? = null,
     ) {
         aiPlanJob?.cancel()
         val planGeneration = prepareReadAloudGeneration
@@ -949,12 +1039,15 @@ abstract class BaseReadAloudService : BaseService(),
             val prepareSpeechPlan: PrepareChapterSpeechPlanUseCase =
                 get(PrepareChapterSpeechPlanUseCase::class.java)
             val enableSpeechEmotion = readAloudSettingsGateway.currentSettings.enableSpeechEmotion
+            val effectivePreferredDefaultVoiceId = preferredDefaultVoiceId
+                ?: resolvePreferredDefaultVoiceIdForBook(bookUrl)
             var degraded = false
             val result = runCatching {
                 prepareSpeechPlan(
                     bookUrl = bookUrl,
                     chapterIndex = chapterIndex,
                     paragraphs = paragraphs,
+                    preferredDefaultVoiceId = effectivePreferredDefaultVoiceId,
                     analysisMode = requestedMode,
                     analysisReasoningLevel = reasoningLevel,
                     useMultiSpeaker = useMultiSpeaker,
@@ -1071,7 +1164,12 @@ abstract class BaseReadAloudService : BaseService(),
                 protectedSegmentIds = queuedBeforeRebuild,
             ) ?: return
             val oldTitle = playbackQueue.cues.firstOrNull { it.isChapterTitle }
-            val rebuilt = buildPlaybackQueue(pending.bookUrl, mergedPlan)
+            speechPlanAdoptionInProgress = true
+            val rebuilt = try {
+                buildPlaybackQueue(pending.bookUrl, mergedPlan)
+            } finally {
+                speechPlanAdoptionInProgress = false
+            }
             if (rebuilt.isEmpty) return
             // suspend 重建完成后、提交修改播放队列前重新核验代际/书/章/游标/已入队边界：
             // 期间切换章节、停止或游标推进导致保护边界变化，直接放弃本次替换，绝不覆盖新队。
@@ -1102,6 +1200,7 @@ abstract class BaseReadAloudService : BaseService(),
             } else {
                 rebuilt
             }
+            val previousContentSize = contentList.size
             speechPlan = mergedPlan
             playbackQueue = newQueue
             val cursor = playbackCursor
@@ -1110,6 +1209,7 @@ abstract class BaseReadAloudService : BaseService(),
             contentList = newQueue.cues.map { it.text }
             contentChapterPositions = newQueue.cues.map { it.chapterStart }
             queuedSegmentIdSnapshot = currentQueuedSnapshotNow()
+            onSpeechPlanContentReplaced(previousContentSize, contentList.size)
             publishPlaybackInfo(cursor)
             upMediaMetadata(showContent = true)
         } else {
@@ -1120,10 +1220,12 @@ abstract class BaseReadAloudService : BaseService(),
                 it.segment.chapterPosition >= currentSegment.chapterPosition + currentSegment.text.length
             }
             if (tail.isEmpty()) return
+            val previousContentSize = contentList.size
             speechPlan = speechPlan.take(nowSpeak + 1) + tail
             contentList = speechPlan.map { it.segment.text }
             contentChapterPositions = speechPlan.map { it.segment.chapterPosition }
             queuedSegmentIdSnapshot = currentQueuedSnapshotNow()
+            onSpeechPlanContentReplaced(previousContentSize, contentList.size)
             upMediaMetadata(showContent = true)
         }
     }
@@ -2737,6 +2839,24 @@ internal fun isLivePlaybackScope(
 ): Boolean = isLivePlayback &&
     sessionBookUrl == bookUrl &&
     sessionChapterIndex == chapterIndex
+
+/**
+ * 解析当前生效的默认旁白音色 id：单书 ttsEngine 覆盖优先，空白回落全局；
+ * 仅返回音色库里同引擎同 speakerId 的真实可用音色 id，缺失时返回 null。
+ */
+internal fun resolvePreferredDefaultVoiceId(
+    settingsTtsEngine: String?,
+    bookTtsEngine: String?,
+    voices: List<ReadAloudVoice>,
+): String? {
+    val selection = resolveReadAloudEngineSelection(settingsTtsEngine, bookTtsEngine) ?: return null
+    val speakerId = selection.speakerId.takeIf { it.isNotBlank() } ?: return null
+    val engineType = selection.engineType
+    val engineId = selection.engineId
+    return voices.firstOrNull {
+        it.engineType == engineType && it.engineId == engineId && it.speakerId == speakerId
+    }?.id
+}
 
 internal fun canAdoptRefinedPlan(
     isLivePlayback: Boolean,

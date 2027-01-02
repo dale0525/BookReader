@@ -48,9 +48,26 @@ class PrepareChapterSpeechPlanUseCase(
         onVoiceFallback: (ReadAloudDegradeState.VoiceFallbackNotice) -> Unit = {},
         /** 用户显式「AI 重新分析」：跳过 AI 缓存直接重新请求（仍不覆盖锁定/已入队段）。 */
         forceRefresh: Boolean = false,
+        /** 仅复用已有 AI 分析缓存，绝不发起 AI 请求（首播快路径）。 */
+        cacheOnly: Boolean = false,
     ): List<SpeechPlanItem> {
         if (paragraphs.isEmpty()) return emptyList()
-        val requestedMode = analysisMode
+        val requestedMode = if (
+            cacheOnly &&
+            analysisMode != SpeechAnalysisMode.Rule &&
+            !refineSpeechWithAi.hasCachedAiAnalysis(
+                bookUrl = bookUrl,
+                chapterIndex = chapterIndex,
+                paragraphs = paragraphs,
+                mode = analysisMode,
+                policy = policy,
+                reasoningLevel = analysisReasoningLevel,
+            )
+        ) {
+            SpeechAnalysisMode.Rule
+        } else {
+            analysisMode
+        }
         val ruleVersion = ruleResolverVersion(policy)
         var resolverError: Throwable? = null
         val analysisSnapshot: SpeechAnalysisSnapshot? = if (requestedMode == SpeechAnalysisMode.Rule) {
@@ -108,6 +125,7 @@ class PrepareChapterSpeechPlanUseCase(
                     queuedSegmentIdsProvider = queuedSegmentIdsProvider,
                     forceRefresh = forceRefresh,
                     snapshot = analysisSnapshot,
+                    cacheOnly = cacheOnly,
                 )
                 refineSucceeded = true
                 // AI 精修成功：清除上一次的 AI 降级错误状态
@@ -131,7 +149,8 @@ class PrepareChapterSpeechPlanUseCase(
             }
         }
         // AI 精修完成后自动从在线音色库为新角色/未绑定角色/旁白选角（失败静默，不阻塞计划）。
-        if (refineSucceeded && useMultiSpeaker && autoCastOnlineVoices != null) {
+        // 首播缓存快路径不做在线召回，避免阻塞起播。
+        if (!cacheOnly && refineSucceeded && useMultiSpeaker && autoCastOnlineVoices != null) {
             val keywords = refineSpeechWithAi.consumeVoiceSearchKeywords(bookUrl, chapterIndex)
             try {
                 autoCastOnlineVoices.invoke(
@@ -265,3 +284,17 @@ fun ruleResolverVersion(policy: ContentSplitPolicy): String =
 /** 判断某个解析器版本是否就是该划分方式下的纯规则分段。 */
 fun isRuleResolverVersion(resolverVersion: String, policy: ContentSplitPolicy): Boolean =
     resolverVersion == ruleResolverVersion(policy)
+
+/**
+ * 多角色朗读开启且已配置 AI 模型时自动联动启用 AI 角色识别（RuleWithAi），
+ * 无 AI 配置或关闭多角色时平滑降级为纯规则；用户显式选择的更强 AI 理解模式保持不变。
+ */
+internal fun resolveEffectiveSpeechAnalysisMode(
+    configuredMode: SpeechAnalysisMode,
+    useMultiSpeaker: Boolean,
+    aiConfigured: Boolean,
+): SpeechAnalysisMode = when {
+    !useMultiSpeaker || !aiConfigured -> SpeechAnalysisMode.Rule
+    configuredMode == SpeechAnalysisMode.Rule -> SpeechAnalysisMode.RuleWithAi
+    else -> configuredMode
+}

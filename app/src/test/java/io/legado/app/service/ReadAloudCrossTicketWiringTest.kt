@@ -51,6 +51,7 @@ import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
 import io.legado.app.domain.usecase.PrepareChapterSpeechPlanUseCase
 import io.legado.app.domain.usecase.RefineSpeechWithAiUseCase
 import io.legado.app.domain.usecase.ResolveLocalSpeakersUseCase
+import io.legado.app.domain.usecase.resolveEffectiveSpeechAnalysisMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -68,6 +69,56 @@ import org.junit.Test
  * - 引擎路由回退上报的活跃/离线门控与去重（离线预生成红线）。
  */
 class ReadAloudCrossTicketWiringTest {
+
+    @Test
+    fun `effective speech analysis mode auto enables RuleWithAi when multi speaker and ai configured`() {
+        assertEquals(
+            SpeechAnalysisMode.RuleWithAi,
+            resolveEffectiveSpeechAnalysisMode(SpeechAnalysisMode.Rule, true, true),
+        )
+        assertEquals(
+            SpeechAnalysisMode.Rule,
+            resolveEffectiveSpeechAnalysisMode(SpeechAnalysisMode.Rule, true, false),
+        )
+        assertEquals(
+            SpeechAnalysisMode.Rule,
+            resolveEffectiveSpeechAnalysisMode(SpeechAnalysisMode.RuleWithAi, false, true),
+        )
+        assertEquals(
+            SpeechAnalysisMode.AiUnderstanding,
+            resolveEffectiveSpeechAnalysisMode(SpeechAnalysisMode.AiUnderstanding, true, true),
+        )
+    }
+
+    @Test
+    fun `preferred default voice resolves matching enabled voice by engine and speaker`() {
+        val matching = ReadAloudVoice(
+            id = "voice-custom-id",
+            engineType = ReadAloudVoice.ENGINE_CLOUD,
+            engineId = "engine-1",
+            speakerId = "speaker-a",
+            displayName = "默认旁白",
+        )
+        val other = matching.copy(id = "other", speakerId = "speaker-b")
+        val selection = """{"engineType":"${ReadAloudVoice.ENGINE_CLOUD}","engineId":"engine-1","speakerId":"speaker-a"}"""
+
+        assertEquals(
+            "voice-custom-id",
+            resolvePreferredDefaultVoiceId(selection, null, listOf(matching, other)),
+        )
+        assertEquals(
+            null,
+            resolvePreferredDefaultVoiceId(selection, null, listOf(other)),
+        )
+        assertEquals(
+            null,
+            resolvePreferredDefaultVoiceId(
+                """{"engineType":"${ReadAloudVoice.ENGINE_CLOUD}","engineId":"engine-1","speakerId":""}""",
+                null,
+                listOf(matching),
+            ),
+        )
+    }
 
     @Test
     fun `live routed fallback produces a notice carrying requested and fallback voices`() {

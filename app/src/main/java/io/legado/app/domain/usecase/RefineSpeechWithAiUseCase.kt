@@ -28,12 +28,14 @@ import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.domain.model.readaloud.SpeakerCharacter
+import io.legado.app.help.readaloud.cast.CastVoicePicker
 import io.legado.app.help.readaloud.resolve.LocalCharacterSpeakerResolver
 import io.legado.app.help.readaloud.segment.AiSpeechAtom
 import io.legado.app.help.readaloud.segment.AiSpeechAtomizer
 import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.fromJsonArray
+import kotlinx.coroutines.CancellationException
 
 data class SpeechAnalysisSnapshot(
     val preset: AiTaskPresetConfig,
@@ -70,6 +72,59 @@ class RefineSpeechWithAiUseCase(
         policy: ContentSplitPolicy,
         reasoningLevel: AiReasoningLevel?,
     ): SpeechAnalysisSnapshot = buildAnalysisSnapshot(bookUrl, mode, policy, reasoningLevel)
+
+    /** 是否已配置可用 AI 模型（仅解析任务预设，不发网络请求）。 */
+    suspend fun isAiConfigured(): Boolean = try {
+        resolvePreset()
+        true
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** 当前章节在指定模式下是否已有可复用的 AI 分析缓存（只读探测，不写库、不发请求）。 */
+    suspend fun hasCachedAiAnalysis(
+        bookUrl: String,
+        chapterIndex: Int,
+        paragraphs: List<CanonicalSpeechParagraph>,
+        mode: SpeechAnalysisMode,
+        policy: ContentSplitPolicy,
+        reasoningLevel: AiReasoningLevel? = null,
+    ): Boolean {
+        if (mode == SpeechAnalysisMode.Rule || paragraphs.isEmpty()) return false
+        val snapshot = try {
+            buildAnalysisSnapshot(bookUrl, mode, policy, reasoningLevel)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            return false
+        }
+        val contentHash = SpeechIdentity.chapterContentHash(paragraphs)
+        val cached = chapterSpeechGateway.getAnalysis(
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+            contentHash = contentHash,
+            resolverVersion = snapshot.resolverVersion,
+        ) ?: return false
+        if (cached.status !in setOf(
+                SpeechAnalysisStatus.Success,
+                SpeechAnalysisStatus.Partial,
+            )
+        ) {
+            return false
+        }
+        val cachedSegments = chapterSpeechGateway.getSegments(cached.id)
+        if (cachedSegments.isEmpty()) return false
+        // 失败/超时/取消可能留下 AI resolverVersion 下的纯规则壳，必须看到真实 AI 产物；
+        // 全章无对白/独白且状态 Success 时无角色可解析，规则结果即最终 AI 可复用缓存。
+        val hasAiSegment = cachedSegments.any { it.source == SpeechResolutionSource.Ai }
+        val noDialogueToResolve = cached.status == SpeechAnalysisStatus.Success &&
+            cachedSegments.none {
+                it.roleType == SpeechRoleType.Character || it.roleType == SpeechRoleType.Thought
+            }
+        return hasAiSegment || noDialogueToResolve
+    }
 
     private suspend fun buildAnalysisSnapshot(
         bookUrl: String,
@@ -135,6 +190,8 @@ class RefineSpeechWithAiUseCase(
          */
         forceRefresh: Boolean = false,
         snapshot: SpeechAnalysisSnapshot? = null,
+        /** 仅复用已有 AI 缓存，绝不发起网络请求（首播快路径探测用）。 */
+        cacheOnly: Boolean = false,
     ): ChapterSpeechAnalysisResult {
         if (mode == SpeechAnalysisMode.Rule) {
             return analysisResult.copy(
@@ -148,19 +205,34 @@ class RefineSpeechWithAiUseCase(
             reasoningLevel = reasoningLevel,
         )
         val fullAiCacheHit = !forceRefresh &&
-            mode == SpeechAnalysisMode.AiUnderstanding &&
             analysisResult.fromCache &&
-            analysisResult.segments.all { it.userLocked || it.source == SpeechResolutionSource.Ai }
+            (
+                cacheOnly ||
+                    (
+                        mode == SpeechAnalysisMode.AiUnderstanding &&
+                            analysisResult.segments.all {
+                                it.userLocked || it.source == SpeechResolutionSource.Ai
+                            }
+                        )
+                )
         val queuedNow = queuedSegmentIdsProvider?.invoke() ?: queuedSegmentIds
+        // cacheOnly 命中且无新角色/锁变更时只读返回，不触发 saveAnalysisMerged 写库事务。
+        if (cacheOnly && fullAiCacheHit) {
+            return analysisResult.copy(
+                segments = projectEmotion(analysisResult.segments, enableSpeechEmotion),
+                fromCache = true,
+            )
+        }
         // 全 AI 缓存命中只跳过 AI 网络生成，不跳过下方的权威锁事务合并与情绪边界投影。
-        val pending: PendingRefinement? = if (fullAiCacheHit) {
+        val pending: PendingRefinement? = if (fullAiCacheHit || cacheOnly) {
             null
         } else {
             val profiles = analysisSnapshot.profiles
             val preset = analysisSnapshot.preset
             val effectiveParams = analysisSnapshot.effectiveParams
-            val protected = analysisResult.segments.any(ChapterSpeechSegment::userLocked) ||
-                queuedNow.isNotEmpty()
+            // 入队保护只针对 userLocked；已入队片段由下方跨版本合并按范围钉回，
+            // 不能因为前几句已入队就退化整章跳过 AI 理解。
+            val protected = analysisResult.segments.any(ChapterSpeechSegment::userLocked)
             when (mode) {
                 SpeechAnalysisMode.Rule -> null
                 SpeechAnalysisMode.RuleWithAi -> completeRuleSegments(
@@ -338,7 +410,7 @@ class RefineSpeechWithAiUseCase(
             analysis = analysis,
             segments = projectEmotion(finalSegments, enableSpeechEmotion),
             characterPerformances = finalCharacterPerformances,
-            fromCache = analysisResult.fromCache && fullAiCacheHit,
+            fromCache = analysisResult.fromCache && (fullAiCacheHit || cacheOnly),
         )
     }
 
@@ -1075,12 +1147,26 @@ class RefineSpeechWithAiUseCase(
     private fun BookCharacterProfile.toPromptMap(): Map<String, Any?> = mapOf(
         "characterId" to id,
         "name" to name,
-        "aliasesJson" to aliasesJson,
+        "aliases" to truncatedPromptAliases(aliasesJson, name),
         "role" to role,
         "voiceGender" to voiceGender,
         "voiceAgeBand" to voiceAgeBand,
-        "personality" to personality,
+        "personality" to personality.trim().take(MAX_PROMPT_PERSONALITY_CHARS),
     )
+
+    private fun truncatedPromptAliases(raw: String, name: String): List<String> {
+        val result = ArrayList<String>(MAX_PROMPT_ALIASES)
+        var totalChars = 0
+        for (alias in CastVoicePicker.parseTags(raw)) {
+            if (result.size >= MAX_PROMPT_ALIASES) break
+            val cleaned = alias.trim().take(MAX_PROMPT_ALIAS_CHARS)
+            if (cleaned.isEmpty() || cleaned == name.trim() || cleaned in result) continue
+            if (totalChars + cleaned.length > MAX_PROMPT_ALIAS_TOTAL_CHARS) break
+            result += cleaned
+            totalChars += cleaned.length
+        }
+        return result
+    }
 
     private fun <T> List<T>.chunkByTextLength(
         maxLength: Int,
@@ -1154,6 +1240,10 @@ class RefineSpeechWithAiUseCase(
     companion object {
         const val VERSION = "ai-speech-analysis-v3"
         private const val MAX_CHUNK_CHARS = 6_000
+        private const val MAX_PROMPT_ALIASES = 4
+        private const val MAX_PROMPT_ALIAS_CHARS = 16
+        private const val MAX_PROMPT_ALIAS_TOTAL_CHARS = 48
+        private const val MAX_PROMPT_PERSONALITY_CHARS = 80
         private const val HYBRID_CONFIDENCE_THRESHOLD = 0.75f
         private const val AI_TIMEOUT_MILLIS = 90_000L
         private const val DEFAULT_PROMPT =

@@ -166,6 +166,7 @@ class BuildSpeechPlanUseCase(
                 voices = voices,
                 voicesById = voicesById,
                 traitsById = traitsById,
+                narrator = narrator,
             )
         }
         // Phase 2：基于整章最终已占用绑定集合构建计划与固定降级链
@@ -224,28 +225,32 @@ class BuildSpeechPlanUseCase(
                         primary = chain.firstOrNull()
                         fallbackVoices = chain.drop(1)
                         val requestedId = resolution?.fallbackRequestedId
-                        when {
-                            requestedId != null -> {
-                                notice = ReadAloudDegradeState.VoiceFallbackNotice(
-                                    characterId = characterId,
-                                    requestedVoiceId = requestedId,
-                                    requestedName = requestedId,
-                                    fallbackVoiceId = primary?.id.orEmpty(),
-                                    fallbackName = primary?.displayName.orEmpty(),
-                                    reason = resolution.fallbackReason
-                                        ?: "角色绑定音色不可用，按固定降级链回退",
-                                )
-                            }
+                        // characterId == null 的未归属台词/未知说话人回落到默认音色是正常兜底，
+                        // 不触发音色失效误报；只有明确角色且请求音色失效/缺绑定才提示。
+                        if (characterId != null) {
+                            when {
+                                requestedId != null -> {
+                                    notice = ReadAloudDegradeState.VoiceFallbackNotice(
+                                        characterId = characterId,
+                                        requestedVoiceId = requestedId,
+                                        requestedName = requestedId,
+                                        fallbackVoiceId = primary?.id.orEmpty(),
+                                        fallbackName = primary?.displayName.orEmpty(),
+                                        reason = resolution.fallbackReason
+                                            ?: "角色绑定音色不可用，按固定降级链回退",
+                                    )
+                                }
 
-                            primary != null -> {
-                                notice = ReadAloudDegradeState.VoiceFallbackNotice(
-                                    characterId = characterId,
-                                    requestedVoiceId = "",
-                                    requestedName = "",
-                                    fallbackVoiceId = primary.id,
-                                    fallbackName = primary.displayName,
-                                    reason = "角色无可用权威绑定，按固定降级链回退",
-                                )
+                                primary != null -> {
+                                    notice = ReadAloudDegradeState.VoiceFallbackNotice(
+                                        characterId = characterId,
+                                        requestedVoiceId = "",
+                                        requestedName = "",
+                                        fallbackVoiceId = primary.id,
+                                        fallbackName = primary.displayName,
+                                        reason = "角色无可用权威绑定，按固定降级链回退",
+                                    )
+                                }
                             }
                         }
                     }
@@ -275,6 +280,7 @@ class BuildSpeechPlanUseCase(
         voices: List<ReadAloudVoice>,
         voicesById: Map<String, ReadAloudVoice>,
         traitsById: Map<String, CastVoicePicker.VoiceTraits>,
+        narrator: ReadAloudVoice?,
     ): CharacterResolution {
         val charBinding = bindings[BookVoiceBinding.SUBJECT_CHARACTER to characterId]
         val requestedChar = charBinding?.voiceId?.takeIf { it.isNotBlank() }
@@ -311,10 +317,22 @@ class BuildSpeechPlanUseCase(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() },
         )
-        // 首次自动选音：不预剔已用音色！先按人设分排序，同分才用同书最少使用/未占用决胜，
+        // 本地没有可与旁白区分的空闲可用音色时，只在内存用旁白兜底播放，
+        // 绝不把旁白（或他人已占用音色）持久化成角色自动绑定，避免后续在线选角被历史绑定锁死。
+        val usedVoiceIds = bindings.values
+            .mapNotNull { binding -> binding.voiceId.takeIf { it.isNotBlank() } }
+            .toSet()
+        val distinguishable = voices.filter {
+            it.id != narrator?.id && it.id !in usedVoiceIds
+        }
+        if (distinguishable.isEmpty()) {
+            val memoryFallback = narrator ?: voices.firstOrNull()
+            return CharacterResolution(boundVoice = memoryFallback, noBinding = true)
+        }
+        // 首次自动选音：先按人设分排序，同分才用同书最少使用/未占用决胜，
         // 再用 stableHash(bookUrl, canonicalName 主名) 确定性收口。
         val pickedId = CastVoicePicker.chooseVoiceId(
-            candidates = voices.map { voice ->
+            candidates = distinguishable.map { voice ->
                 CastVoicePicker.VoiceCandidate(
                     voice.id,
                     traitsById[voice.id] ?: CastVoicePicker.VoiceTraits(),
@@ -325,7 +343,7 @@ class BuildSpeechPlanUseCase(
             usage = characterUsage(bindings.values),
             bookUrl = bookUrl,
             canonicalName = canonicalName,
-        ) ?: return CharacterResolution(noBinding = true)
+        ) ?: return CharacterResolution(boundVoice = narrator, noBinding = true)
         val winner = upsertAutoBindingIfAbsent(
             bookUrl = bookUrl,
             subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
@@ -376,7 +394,10 @@ class BuildSpeechPlanUseCase(
                 )
                 return null
             }
+            // 未手工锁定的旧单书旁白绑定失效时静默回落跟随当前全局默认旁白，
+            // 不误报失效，也不写入额外失效提示。
         }
+        if (defaultVoice != null) return defaultVoice
         // 旁白无可用绑定：按 narratorScore 打分选音，排除已被角色/其他主体占用的音色
         val reserved = bindings.values
             .filter { it.voiceId.isNotBlank() && it.subjectType != BookVoiceBinding.SUBJECT_NARRATOR }

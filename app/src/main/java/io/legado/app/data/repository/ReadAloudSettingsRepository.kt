@@ -203,7 +203,7 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
     ),
     ttsFollowSys = compatDsValue(ReadAloudKeys.TtsFollowSys, false),
     ttsSpeechRate = compatDsValue(ReadAloudKeys.TtsSpeechRate, 15),
-    speechAnalysisMode = compatDsValue(ReadAloudKeys.SpeechAnalysisMode, "rule"),
+    speechAnalysisMode = compatDsValue(ReadAloudKeys.SpeechAnalysisMode, "rule_with_ai"),
     enableSpeechEmotion = compatDsValue(ReadAloudKeys.EnableSpeechEmotion, true),
     useMultiSpeaker = compatDsValue(ReadAloudKeys.UseMultiSpeaker, true),
     readChapterTitle = compatDsValue(ReadAloudKeys.ReadChapterTitle, true),

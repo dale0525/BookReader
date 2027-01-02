@@ -115,6 +115,10 @@ class AutoCastOnlineVoicesUseCase(
                 it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR &&
                     it.subjectId == BookVoiceBinding.SUBJECT_NARRATOR
             } ?: bindings.firstOrNull { it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR }
+            val narratorVoiceId = narratorBinding?.voiceId?.takeIf { it.isNotBlank() }
+            val narratorSpeakerId = narratorVoiceId
+                ?.let(voicesById::get)
+                ?.usableSpeakerId()
             val occupiedSpeakerIds = HashSet<String>()
             bindings.forEach { binding ->
                 if (binding.voiceId.isNotBlank()) {
@@ -131,9 +135,8 @@ class AutoCastOnlineVoicesUseCase(
                 bookTtsEngine,
             )?.speakerId?.takeIf(String::isNotBlank)
             val hasGlobalDefaultNarrator = defaultNarratorSpeakerId != null
-            if ((narratorBinding == null || narratorBinding.voiceId.isBlank()) &&
-                defaultNarratorSpeakerId != null
-            ) {
+            val effectiveNarratorSpeakerId = narratorSpeakerId ?: defaultNarratorSpeakerId
+            if (narratorSpeakerId == null && defaultNarratorSpeakerId != null) {
                 occupiedSpeakerIds += defaultNarratorSpeakerId
             }
             val narratorNeedsCasting = if (narratorBinding == null) {
@@ -156,8 +159,18 @@ class AutoCastOnlineVoicesUseCase(
                 val binding = bindings.firstOrNull {
                     it.subjectType == BookVoiceBinding.SUBJECT_CHARACTER && it.subjectId == id
                 }
+                val recastAutoCollision = binding != null &&
+                    !binding.locked &&
+                    binding.source == BookVoiceBinding.SOURCE_AUTO &&
+                    bindingCollidesWithNarrator(
+                        binding = binding,
+                        narratorVoiceId = narratorVoiceId,
+                        narratorSpeakerId = effectiveNarratorSpeakerId,
+                        voicesById = voicesById,
+                    )
                 val needsCasting = binding == null ||
-                    (!binding.locked && binding.voiceId.isBlank())
+                    (!binding.locked && binding.voiceId.isBlank()) ||
+                    recastAutoCollision
                 if (!needsCasting) return@mapNotNull null
                 val keywords = voiceSearchKeywords[id].orEmpty()
                     .map(String::trim)
@@ -330,7 +343,7 @@ class AutoCastOnlineVoicesUseCase(
             }
 
             if (selections.isNotEmpty()) {
-                persistSelections(bookUrl, engineId, selections)
+                persistSelections(bookUrl, engineId, selections, effectiveNarratorSpeakerId)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -780,6 +793,7 @@ class AutoCastOnlineVoicesUseCase(
         bookUrl: String,
         engineId: String,
         selections: List<PendingSelection>,
+        defaultNarratorSpeakerId: String? = null,
     ) {
         ReadAloudCommitLocks.withLock(bookUrl) {
             readAloudVoiceGateway.withTransaction {
@@ -793,10 +807,33 @@ class AutoCastOnlineVoicesUseCase(
                         it.subjectType == selection.subjectType &&
                             it.subjectId == selection.subjectId
                     }
-                    // 绝不覆盖 locked=true 或已有有效绑定；仅允许无绑定或未锁定空 voiceId。
-                    if (current != null &&
-                        (current.locked || current.voiceId.isNotBlank())
-                    ) {
+                    val freshNarratorBinding = bindings.firstOrNull {
+                        it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR &&
+                            it.subjectId == BookVoiceBinding.SUBJECT_NARRATOR
+                    } ?: bindings.firstOrNull {
+                        it.subjectType == BookVoiceBinding.SUBJECT_NARRATOR
+                    }
+                    val freshNarratorVoiceId =
+                        freshNarratorBinding?.voiceId?.takeIf { it.isNotBlank() }
+                    val freshNarratorSpeakerId = freshNarratorVoiceId
+                        ?.let(voicesById::get)
+                        ?.usableSpeakerId()
+                        ?: defaultNarratorSpeakerId
+                    // 绝不覆盖 locked=true 或已有有效绑定；仅允许无绑定、未锁定空 voiceId，
+                    // 或未锁定且与旁白撞声的历史自动绑定重新在线选角。
+                    val blankUnlocked = current != null &&
+                        !current.locked && current.voiceId.isBlank()
+                    val recastAutoCollision = current != null &&
+                        !current.locked &&
+                        current.source == BookVoiceBinding.SOURCE_AUTO &&
+                        current.voiceId.isNotBlank() &&
+                        bindingCollidesWithNarrator(
+                            binding = current,
+                            narratorVoiceId = freshNarratorVoiceId,
+                            narratorSpeakerId = freshNarratorSpeakerId,
+                            voicesById = voicesById,
+                        )
+                    if (current != null && !blankUnlocked && !recastAutoCollision) {
                         continue
                     }
                     val occupiedByOthers = bindings
@@ -857,6 +894,22 @@ class AutoCastOnlineVoicesUseCase(
                 }
             }
         }
+    }
+
+    private fun ReadAloudVoice.usableSpeakerId(): String? =
+        speakerId.takeIf { it.isNotBlank() && enabled && available && !excluded }
+
+    private fun bindingCollidesWithNarrator(
+        binding: BookVoiceBinding,
+        narratorVoiceId: String?,
+        narratorSpeakerId: String?,
+        voicesById: Map<String, ReadAloudVoice>,
+    ): Boolean {
+        if (binding.voiceId.isBlank()) return false
+        if (!narratorVoiceId.isNullOrBlank() && binding.voiceId == narratorVoiceId) return true
+        val speakerId = voicesById[binding.voiceId]?.speakerId?.takeIf(String::isNotBlank)
+            ?: return false
+        return !narratorSpeakerId.isNullOrBlank() && speakerId == narratorSpeakerId
     }
 
     private data class CharacterTarget(

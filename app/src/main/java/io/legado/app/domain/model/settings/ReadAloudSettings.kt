@@ -80,7 +80,7 @@ data class ReadAloudSettings(
     val timerChapters: Int = 0,
     val ttsFollowSys: Boolean = false,
     val ttsSpeechRate: Int = 15,
-    val speechAnalysisMode: String = "rule",
+    val speechAnalysisMode: String = "rule_with_ai",
     /** 全局「情绪语气演绎」开关：默认开启，关闭后回到平实朗读、零情绪注入。 */
     val enableSpeechEmotion: Boolean = true,
     val useMultiSpeaker: Boolean = true,

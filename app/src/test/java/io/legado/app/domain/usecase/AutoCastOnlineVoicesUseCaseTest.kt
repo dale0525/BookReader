@@ -927,6 +927,218 @@ class AutoCastOnlineVoicesUseCaseTest {
         if (recallTimeoutMillis != null) it.recallTimeoutMillis = recallTimeoutMillis
     }
 
+    @Test
+    fun `auto character binding colliding with narrator is recast online`() = runBlocking {
+        seedEngine()
+        seedProfile("char-1", "张三", "male", "young_adult")
+        seedLocalVoice("narrator-local", "narrator-spk", listOf("男声", "中年", "沉稳"))
+        seedLocalVoice("alt-voice", "alt-spk", listOf("男声", "青年", "磁性"))
+        voices.upsertBinding(
+            BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_NARRATOR,
+                subjectId = BookVoiceBinding.SUBJECT_NARRATOR,
+                voiceId = "narrator-local",
+                locked = false,
+                source = BookVoiceBinding.SOURCE_USER,
+            ),
+        )
+        voices.upsertBinding(
+            BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+                subjectId = "char-1",
+                voiceId = "narrator-local",
+                locked = false,
+                source = BookVoiceBinding.SOURCE_AUTO,
+            ),
+        )
+        val useCase = useCase { _, _ ->
+            FishAudioVoicePage(emptyList(), hasMore = false, pageSize = 20, pageNumber = 1)
+        }
+
+        useCase.invoke(bookUrl, 0, listOf(segment("seg-1", "char-1", "张三")))
+
+        val updated = voices.getBinding(
+            bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "char-1",
+        )!!
+        assertNotEquals("narrator-local", updated.voiceId)
+        assertEquals(false, updated.locked)
+        assertEquals(BookVoiceBinding.SOURCE_AUTO, updated.source)
+    }
+
+    @Test
+    fun `locked true character binding colliding with narrator is never overwritten`() = runBlocking {
+        seedEngine()
+        seedProfile("char-1", "张三", "male", "young_adult")
+        seedLocalVoice("narrator-local", "narrator-spk", listOf("男声", "中年", "沉稳"))
+        seedLocalVoice("alt-voice", "alt-spk", listOf("男声", "青年", "磁性"))
+        voices.upsertBinding(
+            BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_NARRATOR,
+                subjectId = BookVoiceBinding.SUBJECT_NARRATOR,
+                voiceId = "narrator-local",
+                locked = false,
+                source = BookVoiceBinding.SOURCE_USER,
+            ),
+        )
+        voices.upsertBinding(
+            BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+                subjectId = "char-1",
+                voiceId = "narrator-local",
+                locked = true,
+                source = BookVoiceBinding.SOURCE_AUTO,
+            ),
+        )
+        val useCase = useCase { _, _ ->
+            FishAudioVoicePage(emptyList(), hasMore = false, pageSize = 20, pageNumber = 1)
+        }
+
+        useCase.invoke(bookUrl, 0, listOf(segment("seg-1", "char-1", "张三")))
+
+        val locked = voices.getBinding(
+            bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "char-1",
+        )!!
+        assertEquals("narrator-local", locked.voiceId)
+        assertTrue(locked.locked)
+    }
+
+    @Test
+    fun `global default narrator speaker collision recasts auto character binding`() = runBlocking {
+        seedEngine()
+        seedProfile("char-1", "张三", "male", "young_adult")
+        seedLocalVoice("narrator-local", "narrator-spk", listOf("男声", "中年", "沉稳"))
+        seedLocalVoice("alt-voice", "alt-spk", listOf("男声", "青年", "磁性"))
+        settingsGateway.update {
+            it.copy(
+                ttsEngine = GSON.toJson(
+                    ReadAloudEngineSelection(
+                        engineType = ReadAloudVoice.ENGINE_CLOUD,
+                        engineId = engineId,
+                        speakerId = "narrator-spk",
+                    ),
+                ),
+            )
+        }
+        voices.upsertBinding(
+            BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+                subjectId = "char-1",
+                voiceId = "narrator-local",
+                locked = false,
+                source = BookVoiceBinding.SOURCE_AUTO,
+            ),
+        )
+        val useCase = useCase { _, _ ->
+            FishAudioVoicePage(emptyList(), hasMore = false, pageSize = 20, pageNumber = 1)
+        }
+
+        useCase.invoke(bookUrl, 0, listOf(segment("seg-1", "char-1", "张三")))
+
+        val updated = voices.getBinding(
+            bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "char-1",
+        )!!
+        assertNotEquals("narrator-local", updated.voiceId)
+        assertEquals("alt-voice", updated.voiceId)
+        assertFalse(updated.locked)
+        assertEquals(BookVoiceBinding.SOURCE_AUTO, updated.source)
+    }
+
+    @Test
+    fun `source user character binding colliding with narrator is not overwritten`() = runBlocking {
+        seedEngine()
+        seedProfile("char-1", "张三", "male", "young_adult")
+        seedLocalVoice("narrator-local", "narrator-spk", listOf("男声", "中年", "沉稳"))
+        seedLocalVoice("alt-voice", "alt-spk", listOf("男声", "青年", "磁性"))
+        settingsGateway.update {
+            it.copy(
+                ttsEngine = GSON.toJson(
+                    ReadAloudEngineSelection(
+                        engineType = ReadAloudVoice.ENGINE_CLOUD,
+                        engineId = engineId,
+                        speakerId = "narrator-spk",
+                    ),
+                ),
+            )
+        }
+        voices.upsertBinding(
+            BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+                subjectId = "char-1",
+                voiceId = "narrator-local",
+                locked = false,
+                source = BookVoiceBinding.SOURCE_USER,
+            ),
+        )
+        val useCase = useCase { _, _ ->
+            FishAudioVoicePage(emptyList(), hasMore = false, pageSize = 20, pageNumber = 1)
+        }
+
+        useCase.invoke(bookUrl, 0, listOf(segment("seg-1", "char-1", "张三")))
+
+        val binding = voices.getBinding(
+            bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "char-1",
+        )!!
+        assertEquals("narrator-local", binding.voiceId)
+        assertEquals(BookVoiceBinding.SOURCE_USER, binding.source)
+    }
+
+    @Test
+    fun `disabled old narrator binding does not mask global default narrator`() = runBlocking {
+        seedEngine()
+        seedProfile("char-1", "张三", "male", "young_adult")
+        seedLocalVoice("old-narrator", "old-spk", listOf("男声", "中年", "沉稳"))
+        voices.upsertVoice(voices.getVoice("old-narrator")!!.copy(enabled = false))
+        seedLocalVoice("global-narrator", "narrator-spk", listOf("男声", "中年", "沉稳"))
+        seedLocalVoice("alt-voice", "alt-spk", listOf("男声", "青年", "磁性"))
+        settingsGateway.update {
+            it.copy(
+                ttsEngine = GSON.toJson(
+                    ReadAloudEngineSelection(
+                        engineType = ReadAloudVoice.ENGINE_CLOUD,
+                        engineId = engineId,
+                        speakerId = "narrator-spk",
+                    ),
+                ),
+            )
+        }
+        voices.upsertBinding(
+            BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_NARRATOR,
+                subjectId = BookVoiceBinding.SUBJECT_NARRATOR,
+                voiceId = "old-narrator",
+                locked = false,
+                source = BookVoiceBinding.SOURCE_USER,
+            ),
+        )
+        voices.upsertBinding(
+            BookVoiceBinding(
+                bookUrl = bookUrl,
+                subjectType = BookVoiceBinding.SUBJECT_CHARACTER,
+                subjectId = "char-1",
+                voiceId = "global-narrator",
+                locked = false,
+                source = BookVoiceBinding.SOURCE_AUTO,
+            ),
+        )
+        val useCase = useCase { _, _ ->
+            FishAudioVoicePage(emptyList(), hasMore = false, pageSize = 20, pageNumber = 1)
+        }
+
+        useCase.invoke(bookUrl, 0, listOf(segment("seg-1", "char-1", "张三")))
+
+        val updated = voices.getBinding(
+            bookUrl, BookVoiceBinding.SUBJECT_CHARACTER, "char-1",
+        )!!
+        assertEquals("alt-voice", updated.voiceId)
+    }
+
     private suspend fun seedEngine() {
         fixture.database.cloudTtsEngineDao.upsert(
             CloudTtsEngineEntity(

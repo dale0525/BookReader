@@ -56,6 +56,7 @@ import io.legado.app.support.InMemoryAppDatabaseFixture
 import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -1069,6 +1070,275 @@ class RefineSpeechWithAiParamsTest {
             assertEquals(1, profileCalls)
         }
 
+    @Test
+    fun `queued prefix does not degrade whole chapter AiUnderstanding refinement`() = runBlocking {
+        val paragraph = CanonicalSpeechParagraph(index = 0, text = "第一句。第二句。", chapterPosition = 0)
+        val atoms = AiSpeechAtomizer.atomize(paragraph)
+        val ruleSegments = listOf(
+            segment("r1", SpeechRoleType.Narrator, start = atoms[0].start, end = atoms[0].end),
+            segment("r2", SpeechRoleType.Narrator, start = atoms[1].start, end = atoms[1].end),
+        )
+        var aiCalls = 0
+        val gateway = FakeChapterSpeechGateway()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway {
+                aiCalls++
+                """
+                {"segments":[
+                  {"atomIds":["${atoms[0].id}"],"roleType":"character","characterId":"c1","emotion":"angry","confidence":0.9},
+                  {"atomIds":["${atoms[1].id}"],"roleType":"character","characterId":"c1","emotion":"sad","confidence":0.9}
+                ]}
+                """.trimIndent()
+            },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+
+        val result = useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = analysis(), segments = ruleSegments, fromCache = false,
+            ),
+            paragraphs = listOf(paragraph),
+            mode = SpeechAnalysisMode.AiUnderstanding,
+            policy = ContentSplitPolicy.SentenceLevel,
+            queuedSegmentIds = setOf("r1"),
+        )
+
+        assertTrue("AiUnderstanding must still call AI even with queued prefix", aiCalls > 0)
+        assertEquals(2, result.segments.size)
+        val second = result.segments.first { it.start == atoms[1].start }
+        assertEquals(SpeechResolutionSource.Ai, second.source)
+    }
+
+    @Test
+    fun `prompt characters truncate aliases and personality`() = runBlocking {
+        val longProfile = BookCharacterProfile(
+            id = "c1",
+            bookUrl = "book",
+            name = "张三",
+            aliasesJson = GSON.toJson(
+                listOf("别称一", "别称二", "别称三", "别称四", "别称五", "别称六"),
+            ),
+            personality = "性".repeat(200),
+            status = BookCharacterProfile.STATUS_ACTIVE,
+        )
+        var captured: AiGenerateRequest? = null
+        val gateway = FakeChapterSpeechGateway()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway { request ->
+                captured = request
+                """{"segments":[{"segmentId":"s1","roleType":"narrator","characterId":null,"emotion":"neutral","confidence":0.9}]}"""
+            },
+            FakeBookKnowledgeGateway(listOf(longProfile)),
+            gateway,
+        )
+
+        useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = analysis(),
+                segments = listOf(segment("s1", SpeechRoleType.Character)),
+                fromCache = false,
+            ),
+            paragraphs = emptyList(),
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+        )
+
+        val payload = JsonParser.parseString(captured!!.messages.last().content).asJsonObject
+        val character = payload.getAsJsonArray("characters").first().asJsonObject
+        val aliases = character.getAsJsonArray("aliases")
+        assertTrue("aliases must be capped to <= 4", aliases.size() <= 4)
+        assertTrue(
+            "total alias chars must be bounded",
+            aliases.sumOf { it.asString.length } <= 48,
+        )
+        assertTrue(
+            "personality must be truncated",
+            character.get("personality").asString.length <= 80,
+        )
+    }
+
+    @Test
+    fun `prompt aliases deduplicate name and truncate long entries`() = runBlocking {
+        val longAlias = "超长别名超长别名超长别名超长别名"
+        val profile = BookCharacterProfile(
+            id = "c1",
+            bookUrl = "book",
+            name = "张三",
+            aliasesJson = GSON.toJson(
+                listOf("张三", "别名A", "别名A", longAlias, "别名B", "别名C", "别名D"),
+            ),
+            personality = "性".repeat(200),
+            status = BookCharacterProfile.STATUS_ACTIVE,
+        )
+        var captured: AiGenerateRequest? = null
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway { request ->
+                captured = request
+                """{"segments":[{"segmentId":"s1","roleType":"narrator","characterId":null,"emotion":"neutral","confidence":0.9}]}"""
+            },
+            FakeBookKnowledgeGateway(listOf(profile)),
+            FakeChapterSpeechGateway(),
+        )
+        useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = analysis(),
+                segments = listOf(segment("s1", SpeechRoleType.Character)),
+                fromCache = false,
+            ),
+            paragraphs = emptyList(),
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+        )
+        val payload = JsonParser.parseString(captured!!.messages.last().content).asJsonObject
+        val character = payload.getAsJsonArray("characters").first().asJsonObject
+        val aliases = character.getAsJsonArray("aliases").map { it.asString }
+        assertTrue(aliases.size <= 4)
+        assertTrue(aliases.all { it.length <= 16 })
+        assertTrue(aliases.all { it != "张三" })
+        assertEquals(aliases.distinct(), aliases)
+        assertTrue(aliases.sumOf { it.length } <= 48)
+        assertTrue("别名A" in aliases)
+    }
+
+    @Test
+    fun `hasCachedAiAnalysis rejects failed rule shell and accepts real ai segments`() = runBlocking {
+        val paragraph = CanonicalSpeechParagraph(index = 0, text = "第一句。", chapterPosition = 0)
+        val paragraphs = listOf(paragraph)
+        val gateway = FakeChapterSpeechGateway()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway { "{}" },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+        val snapshot = useCase.prepareSnapshot(
+            bookUrl = "book",
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+        )
+        val contentHash = SpeechIdentity.chapterContentHash(paragraphs)
+        val cached = analysis().copy(
+            id = "analysis-ai",
+            bookUrl = "book",
+            chapterIndex = 0,
+            contentHash = contentHash,
+            resolverVersion = snapshot.resolverVersion,
+            status = SpeechAnalysisStatus.Success,
+        )
+        gateway.cachedAnalysis = cached
+        gateway.cachedSegments = listOf(
+            segment("s1", SpeechRoleType.Character, analysisId = "analysis-ai", source = SpeechResolutionSource.Rule),
+        )
+
+        assertFalse(
+            "rule-only shell must not be treated as reusable AI cache",
+            useCase.hasCachedAiAnalysis(
+                bookUrl = "book",
+                chapterIndex = 0,
+                paragraphs = paragraphs,
+                mode = SpeechAnalysisMode.RuleWithAi,
+                policy = ContentSplitPolicy.SentenceLevel,
+                reasoningLevel = AiReasoningLevel.OFF,
+            ),
+        )
+
+        gateway.cachedSegments = listOf(
+            segment("s1", SpeechRoleType.Character, analysisId = "analysis-ai", source = SpeechResolutionSource.Ai),
+        )
+        assertTrue(
+            useCase.hasCachedAiAnalysis(
+                bookUrl = "book",
+                chapterIndex = 0,
+                paragraphs = paragraphs,
+                mode = SpeechAnalysisMode.RuleWithAi,
+                policy = ContentSplitPolicy.SentenceLevel,
+                reasoningLevel = AiReasoningLevel.OFF,
+            ),
+        )
+
+        gateway.cachedAnalysis = cached.copy(status = SpeechAnalysisStatus.Failed)
+        assertFalse(
+            useCase.hasCachedAiAnalysis(
+                bookUrl = "book",
+                chapterIndex = 0,
+                paragraphs = paragraphs,
+                mode = SpeechAnalysisMode.RuleWithAi,
+                policy = ContentSplitPolicy.SentenceLevel,
+                reasoningLevel = AiReasoningLevel.OFF,
+            ),
+        )
+    }
+
+    @Test
+    fun `cacheOnly cache hit returns read only without saving analysis`() = runBlocking {
+        val paragraph = CanonicalSpeechParagraph(index = 0, text = "第一句。", chapterPosition = 0)
+        val paragraphs = listOf(paragraph)
+        val gateway = FakeChapterSpeechGateway()
+        var aiCalls = 0
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway {
+                aiCalls++
+                "{}"
+            },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+        val snapshot = useCase.prepareSnapshot(
+            bookUrl = "book",
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+        )
+        val cached = analysis().copy(
+            id = "analysis-ai",
+            bookUrl = "book",
+            chapterIndex = 0,
+            contentHash = SpeechIdentity.chapterContentHash(paragraphs),
+            resolverVersion = snapshot.resolverVersion,
+            status = SpeechAnalysisStatus.Success,
+        )
+        val cachedSegments = listOf(
+            segment("s1", SpeechRoleType.Character, analysisId = "analysis-ai", source = SpeechResolutionSource.Ai),
+        )
+        gateway.cachedAnalysis = cached
+        gateway.cachedSegments = cachedSegments
+
+        val result = useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = cached,
+                segments = cachedSegments,
+                fromCache = true,
+            ),
+            paragraphs = paragraphs,
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+            cacheOnly = true,
+        )
+
+        assertEquals(0, aiCalls)
+        assertEquals(0, gateway.saveCount)
+        assertTrue(result.fromCache)
+        assertEquals(cachedSegments.size, result.segments.size)
+    }
+
+    @Test
+    fun `malformed ai json fails without saving partial analysis`() = runBlocking {
+        val gateway = FakeChapterSpeechGateway()
+        val failure = runCatching {
+            refine(gateway = gateway, response = "{not-valid-json")
+        }.exceptionOrNull()
+        assertNotNull(failure)
+        assertEquals(0, gateway.saveCount)
+        assertNull(gateway.savedSegments)
+    }
+
     private suspend fun refine(
         gateway: FakeChapterSpeechGateway,
         response: String,
@@ -1294,25 +1564,38 @@ private class FakeChapterSpeechGateway : ChapterSpeechGateway {
     var latest: List<ChapterSpeechSegment> = emptyList()
     var savedSegments: List<ChapterSpeechSegment>? = null
     var savedAnalysis: ChapterSpeechAnalysis? = null
+    var cachedAnalysis: ChapterSpeechAnalysis? = null
+    var cachedSegments: List<ChapterSpeechSegment> = emptyList()
+    var saveCount = 0
     val requestedResolverVersions = mutableListOf<String>()
 
     override suspend fun getAnalysis(
         bookUrl: String, chapterIndex: Int, contentHash: String, resolverVersion: String,
     ): ChapterSpeechAnalysis? {
         requestedResolverVersions += resolverVersion
-        return null
+        val cached = cachedAnalysis ?: return null
+        return cached.takeIf {
+            it.bookUrl == bookUrl &&
+                it.chapterIndex == chapterIndex &&
+                it.contentHash == contentHash &&
+                it.resolverVersion == resolverVersion
+        }
     }
 
     override suspend fun upsertAnalysis(analysis: ChapterSpeechAnalysis) = Unit
     override suspend fun saveAnalysis(
         analysis: ChapterSpeechAnalysis, segments: List<ChapterSpeechSegment>,
     ) {
+        saveCount++
         savedAnalysis = analysis
         savedSegments = segments
         latest = segments
     }
 
-    override suspend fun getSegments(analysisId: String): List<ChapterSpeechSegment> = latest
+    override suspend fun getSegments(analysisId: String): List<ChapterSpeechSegment> {
+        val cached = cachedAnalysis
+        return if (cached != null && cached.id == analysisId) cachedSegments else latest
+    }
     override suspend fun replaceSegments(
         analysisId: String, segments: List<ChapterSpeechSegment>,
     ) = Unit
