@@ -191,21 +191,63 @@ class IdentifyBookCharactersUseCase(
     }
 
     suspend fun save(bookUrl: String, candidates: List<Candidate>) {
+        val profiles = bookKnowledgeGateway.getCharacterProfilesForMatching(bookUrl, 500)
+            .filter { it.bookUrl == bookUrl }
+            .toMutableList()
+        fun replaceProfile(profile: BookCharacterProfile) {
+            val index = profiles.indexOfFirst { it.id == profile.id }
+            if (index >= 0) profiles[index] = profile else profiles += profile
+        }
+        fun aliasesOf(profile: BookCharacterProfile?): List<String> =
+            GSON.fromJsonArray<String>(profile?.aliasesJson.orEmpty()).getOrNull().orEmpty()
+                .map(String::trim)
+                .filter(String::isNotBlank)
+
         candidates.forEach { candidate ->
-            val existing = bookKnowledgeGateway.getCharacterProfile(bookUrl, candidate.name)
-            bookKnowledgeGateway.upsertCharacterProfile(
-                BookCharacterProfile(
-                    id = existing?.id ?: Uuid.random().toString(),
+            val name = candidate.name.trim()
+            if (name.isBlank()) return@forEach
+            val nameKey = CharacterProfileMatcher.normalizeKey(name)
+            val exact = profiles.firstOrNull { it.name.trim() == name }
+            val activeAliasMatches = if (nameKey == null) {
+                emptyList()
+            } else {
+                profiles.filter { profile ->
+                    profile.status == BookCharacterProfile.STATUS_ACTIVE &&
+                        aliasesOf(profile).any { alias ->
+                            CharacterProfileMatcher.normalizeKey(alias) == nameKey
+                        }
+                }
+            }
+            val exactBlocked = exact != null && (
+                exact.status == BookCharacterProfile.STATUS_DELETED ||
+                    exact.status == BookCharacterProfile.STATUS_DISABLED
+                )
+            if ((exact == null || exactBlocked) && activeAliasMatches.size > 1) {
+                // 多个活跃角色共用同一别名时无法判定归属，跳过而不是新建第三个重复角色。
+                return@forEach
+            }
+            val aliasMatch = if (exact == null || exactBlocked) {
+                activeAliasMatches.singleOrNull()
+            } else {
+                null
+            }
+            if (exactBlocked && aliasMatch == null) {
+                // 精确命中已软删/禁用档案时不复活，也不覆写唯一索引上的旧行。
+                return@forEach
+            }
+            val existing = if (exactBlocked) aliasMatch else exact ?: aliasMatch
+            val now = System.currentTimeMillis()
+            if (existing == null) {
+                val mergedAliases = candidate.aliases
+                    .map(String::trim)
+                    .filter(String::isNotBlank)
+                    .filter { it != name }
+                    .distinct()
+                val profile = BookCharacterProfile(
+                    id = Uuid.random().toString(),
                     bookUrl = bookUrl,
-                    name = candidate.name,
-                    aliasesJson = GSON.toJson(
-                        (GSON.fromJsonArray<String>(existing?.aliasesJson.orEmpty()).getOrNull()
-                            .orEmpty()
-                                + candidate.aliases)
-                            .map(String::trim)
-                            .filter(String::isNotBlank)
-                            .distinct(),
-                    ),
+                    name = name,
+                    aliasesJson = GSON.toJson(mergedAliases),
                     role = candidate.role,
                     voiceGender = candidate.voiceGender,
                     voiceAgeBand = candidate.voiceAgeBand,
@@ -213,10 +255,54 @@ class IdentifyBookCharactersUseCase(
                     summary = candidate.summary,
                     source = BookCharacterProfile.SOURCE_AI,
                     confidence = candidate.confidence,
-                    createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-                    updatedAt = System.currentTimeMillis(),
+                    createdAt = now,
+                    updatedAt = now,
                 )
+                bookKnowledgeGateway.upsertCharacterProfile(profile)
+                replaceProfile(profile)
+                return@forEach
+            }
+            val canonicalName = existing.name
+            if (aliasMatch != null && existing.id == aliasMatch.id) {
+                // 命中别名只补充归并：复用原档案 id 与规范主名，绝不把主名改成别名。
+                val mergedAliases = buildList {
+                    addAll(aliasesOf(existing))
+                    add(name)
+                    addAll(candidate.aliases)
+                }
+                    .map(String::trim)
+                    .filter(String::isNotBlank)
+                    .filter { it != canonicalName }
+                    .distinct()
+                val updated = existing.copy(
+                    aliasesJson = GSON.toJson(mergedAliases),
+                    updatedAt = now,
+                )
+                bookKnowledgeGateway.upsertCharacterProfile(updated)
+                replaceProfile(updated)
+                return@forEach
+            }
+            val mergedAliases = buildList {
+                addAll(aliasesOf(existing))
+                addAll(candidate.aliases)
+            }
+                .map(String::trim)
+                .filter(String::isNotBlank)
+                .filter { it != canonicalName }
+                .distinct()
+            val updated = existing.copy(
+                aliasesJson = GSON.toJson(mergedAliases),
+                role = candidate.role,
+                voiceGender = candidate.voiceGender,
+                voiceAgeBand = candidate.voiceAgeBand,
+                personality = candidate.personality,
+                summary = candidate.summary,
+                source = BookCharacterProfile.SOURCE_AI,
+                confidence = candidate.confidence,
+                updatedAt = now,
             )
+            bookKnowledgeGateway.upsertCharacterProfile(updated)
+            replaceProfile(updated)
         }
     }
 

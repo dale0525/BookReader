@@ -20,6 +20,8 @@ class CharacterProfileMatcherTest {
         assertNull(CharacterProfileMatcher.cleanName("众人"))
         assertNull(CharacterProfileMatcher.cleanName("他"))
         assertNull(CharacterProfileMatcher.cleanName("未知"))
+        assertNull(CharacterProfileMatcher.cleanName("咱"))
+        assertNull(CharacterProfileMatcher.cleanName("叙述者"))
         assertNull(CharacterProfileMatcher.cleanName("说".repeat(33)))
         assertEquals("说".repeat(32), CharacterProfileMatcher.cleanName("说".repeat(32)))
     }
@@ -79,6 +81,41 @@ class CharacterProfileMatcherTest {
 
         assertTrue(resolution.newProfiles.isEmpty())
         assertTrue(resolution.tempIdToProfile.isEmpty())
+    }
+
+    @Test
+    fun `active alias wins over deleted main name while ordinary deleted stays dropped`() {
+        val deletedSource = profile(
+            id = "source",
+            name = "公子",
+            status = BookCharacterProfile.STATUS_DELETED,
+        )
+        val activeTarget = profile(
+            id = "target",
+            name = "张三",
+            aliasesJson = "[\"公子\"]",
+            status = BookCharacterProfile.STATUS_ACTIVE,
+        )
+        val ordinaryDeleted = profile(
+            id = "deleted",
+            name = "赵六",
+            status = BookCharacterProfile.STATUS_DELETED,
+        )
+        val resolution = CharacterProfileMatcher.resolve(
+            bookUrl = "book",
+            candidates = listOf(
+                candidate("t1", "公子"),
+                candidate("t2", "赵六"),
+            ),
+            existingProfiles = listOf(deletedSource, activeTarget, ordinaryDeleted),
+            referencedTempIds = setOf("t1", "t2"),
+            now = 999L,
+            idGenerator = { error("must not generate id") },
+        )
+
+        assertTrue(resolution.newProfiles.isEmpty())
+        assertEquals("target", resolution.tempIdToProfile["t1"]?.id)
+        assertNull(resolution.tempIdToProfile["t2"])
     }
 
     @Test

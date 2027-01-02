@@ -63,6 +63,19 @@ interface ChapterSpeechDao {
     @Query("delete from chapter_speech_segments where analysisId = :analysisId")
     suspend fun deleteSegments(analysisId: String)
 
+    /** 角色合并：把源角色名下的台词段整体迁给目标角色，保留 userLocked 等用户锁定字段。 */
+    @Query(
+        "update chapter_speech_segments set characterId = :targetId, characterName = :targetName, " +
+            "updatedAt = :now where bookUrl = :bookUrl and characterId in (:sourceIds)"
+    )
+    suspend fun migrateCharacter(
+        bookUrl: String,
+        sourceIds: List<String>,
+        targetId: String,
+        targetName: String,
+        now: Long,
+    ): Int
+
     @Transaction
     suspend fun replaceSegments(
         analysisId: String,

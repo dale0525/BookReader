@@ -31,9 +31,10 @@ object CharacterProfileMatcher {
     private val WHITESPACE = Regex("[\\s\\u3000]+")
     private val GENERIC_STOP_WORDS = setOf(
         "旁白", "众人", "路人", "他", "她", "它", "我", "你", "您",
+        "咱", "俺", "本人", "自己", "人家",
         "我们", "你们", "他们", "她们", "它们",
         "未知", "说话人", "某人", "有人", "别人", "大家", "所有人", "其他人",
-        "人群", "群众", "观众", "读者", "作者",
+        "人群", "群众", "观众", "读者", "作者", "叙述者", "叙述", "主播", "无",
         "男人", "女人", "男子", "女子", "少年", "少女", "青年", "老者", "老人",
         "小孩", "孩子", "男孩", "女孩", "声音", "系统", "旁白君",
         "narrator", "unknown", "speaker", "voice",
@@ -119,6 +120,14 @@ object CharacterProfileMatcher {
             }
         }
         fun lookup(keys: List<String>): BookCharacterProfile? {
+            for (key in keys) {
+                mainIndex[key]?.takeIf { it.status == BookCharacterProfile.STATUS_ACTIVE }
+                    ?.let { return it }
+            }
+            for (key in keys) {
+                aliasIndex[key]?.takeIf { it.status == BookCharacterProfile.STATUS_ACTIVE }
+                    ?.let { return it }
+            }
             for (key in keys) mainIndex[key]?.let { return it }
             for (key in keys) aliasIndex[key]?.let { return it }
             return null

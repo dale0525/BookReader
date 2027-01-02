@@ -88,6 +88,27 @@ object CastMemoryMirror {
     }
 
     /**
+     * 合并角色后的记忆同步：用 [line] 替换/追加目标行，并移除 [removeNames] 里的源角色行。
+     *
+     * 目标行存在时保留其原位置，其余行顺序不变；记忆为空时也会生成目标行。
+     */
+    fun mergeProfileLine(
+        memory: String,
+        line: Line,
+        removeNames: Set<String> = emptySet(),
+    ): String {
+        fun mainNameOf(raw: String) = raw.split('｜', '|').first().trim()
+        val removed = removeNames - line.name
+        val lines = memory.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+            .toMutableList()
+        val at = lines.indexOfFirst { mainNameOf(it) == line.name }
+        val rendered = render(line)
+        if (at >= 0) lines[at] = rendered else lines += rendered
+        return lines.filter { mainNameOf(it) == line.name || mainNameOf(it) !in removed }
+            .joinToString("\n")
+    }
+
+    /**
      * 只把记忆里 [name] 那一行的**池**那一栏换成 [pool]，别名与关系一个字都不动。
      *
      * 不能整行替换（[replaceLine]）：这一行是 AI 逐章滚出来的，用户在配音页或正文胶囊里

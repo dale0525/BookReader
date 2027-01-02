@@ -780,7 +780,7 @@ private fun ReadBookSheetContent(
             onIntent = { intent ->
                 when (intent) {
                     BookReadAloudSheetIntent.Dismiss ->
-                        dismissSheet(visibleState.findSheet<ReadBookSheet.ReadAloudConfig>())
+                        dismissSheet(visibleState.findSheet<ReadBookSheet.ReadAloudConfig>())()
                     BookReadAloudSheetIntent.OpenNarratorPicker -> Unit
                     BookReadAloudSheetIntent.OpenVoiceCasting ->
                         onIntent(ReadBookIntent.OpenBookVoiceCasting)

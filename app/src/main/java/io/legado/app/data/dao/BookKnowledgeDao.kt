@@ -157,6 +157,10 @@ interface BookKnowledgeDao {
         limit: Int,
     ): List<BookCharacterProfile>
 
+    /** 按主键取档案（不限状态），合并角色时用于识别源/目标与跨书校验。 */
+    @Query("select * from book_character_profiles where id = :id limit 1")
+    suspend fun getCharacterProfileById(id: String): BookCharacterProfile?
+
     /** 自动建档冲突回查：按精确 `(bookUrl, name)` 不限状态取真实行，避免返回未落库的幽灵 id。 */
     @Query(
         """
@@ -179,6 +183,7 @@ interface BookKnowledgeDao {
         """
         select * from book_character_profiles
         where bookUrl = :bookUrl
+          and status != ${BookCharacterProfile.STATUS_DELETED}
         order by updatedAt desc
         limit 500
         """

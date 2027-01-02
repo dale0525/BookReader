@@ -2,16 +2,23 @@ package io.legado.app.ui.book.readaloud.sheet
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import io.legado.app.R
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
@@ -31,6 +38,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowDialog
 import splitties.init.injectAsAppCtx
 
 @RunWith(RobolectricTestRunner::class)
@@ -220,5 +228,85 @@ class BookReadAloudSheetTest {
             .assertIsDisplayed()
         compose.onNodeWithTag("book_sheet_precache_action").performClick()
         assertTrue(intents.contains(BookReadAloudSheetIntent.CancelPreCache))
+    }
+
+    private fun setDismissibleContent(
+        visible: MutableState<Boolean>,
+        onDismiss: () -> Unit,
+    ) {
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        compose.setContent {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                AppTheme(materialConfiguration, applyBackground = false) {
+                    BookReadAloudSheet(
+                        state = BookReadAloudSheetUiState(
+                            visible = visible.value,
+                            bookName = "Test Book",
+                            chapterIndex = 0,
+                        ),
+                        onIntent = { intent ->
+                            if (intent == BookReadAloudSheetIntent.Dismiss) {
+                                onDismiss()
+                                visible.value = false
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `tapping outside the read aloud sheet emits dismiss`() {
+        val app = RuntimeEnvironment.getApplication()
+        var dismissals = 0
+        setDismissibleContent(mutableStateOf(true)) { dismissals++ }
+
+        compose.onAllNodes(isRoot()).onLast().performTouchInput {
+            click(Offset(center.x, 4f))
+        }
+        compose.waitForIdle()
+
+        assertEquals(1, dismissals)
+        compose.onNodeWithText(app.getString(R.string.book_read_aloud_group_book))
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun `swiping down the read aloud sheet emits dismiss`() {
+        val app = RuntimeEnvironment.getApplication()
+        var dismissals = 0
+        setDismissibleContent(mutableStateOf(true)) { dismissals++ }
+        val group = compose.onNodeWithText(app.getString(R.string.book_read_aloud_group_book))
+        val bounds = group.fetchSemanticsNode().boundsInRoot
+
+        compose.onAllNodes(isRoot()).onLast().performTouchInput {
+            down(Offset(bounds.center.x, bounds.top + 4f))
+            moveBy(Offset(0f, 120f), delayMillis = 100)
+            moveBy(Offset(0f, 480f), delayMillis = 200)
+            up()
+        }
+        compose.waitForIdle()
+
+        assertEquals(1, dismissals)
+        compose.onNodeWithText(app.getString(R.string.book_read_aloud_group_book))
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun `system back closes the read aloud sheet`() {
+        val app = RuntimeEnvironment.getApplication()
+        var dismissals = 0
+        setDismissibleContent(mutableStateOf(true)) { dismissals++ }
+        val dialog = ShadowDialog.getLatestDialog()
+        assertTrue("expected modal sheet dialog", dialog != null)
+
+        compose.runOnIdle { dialog.onBackPressed() }
+        compose.waitForIdle()
+
+        assertEquals(1, dismissals)
+        compose.onNodeWithText(app.getString(R.string.book_read_aloud_group_book))
+            .assertDoesNotExist()
     }
 }

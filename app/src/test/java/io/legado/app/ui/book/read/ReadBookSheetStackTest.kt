@@ -3,7 +3,9 @@ package io.legado.app.ui.book.read
 import io.legado.app.ui.book.read.sheet.ReaderBookSheetTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ReadBookSheetStackTest {
     @Test
@@ -125,5 +127,46 @@ class ReadBookSheetStackTest {
 
         assertNull(state.withSheet(null).pendingEditedSource)
         assertNull(state.clearSheets().pendingEditedSource)
+    }
+
+    @Test
+    fun `dismissing read aloud config pops only that sheet layer`() {
+        val state = ReadBookUiState().withSheet(ReadBookSheet.MoreConfig)
+            .withSheet(ReadBookSheet.ReadAloudConfig)
+
+        val dismissed = state.withDismissedSheet()
+
+        assertNull(dismissed.findSheet<ReadBookSheet.ReadAloudConfig>())
+        assertEquals(ReadBookSheet.MoreConfig, dismissed.activeSheet)
+        assertEquals(listOf(ReadBookSheet.MoreConfig), dismissed.sheetStack)
+        assertNull(state.withDismissedSheet().withDismissedSheet().activeSheet)
+    }
+
+    @Test
+    fun `read aloud sheet dismiss branch actually dispatches the dismiss intent`() {
+        val source = projectPath(
+            "app/src/main/java/io/legado/app/ui/book/read/ReadBookScreen.kt",
+        ).readText()
+        val branch = source.substringAfter("BookReadAloudSheetIntent.Dismiss ->")
+            .substringBefore("BookReadAloudSheetIntent.OpenNarratorPicker")
+        val invokesLambda = branch.contains("dismissSheet(") && branch.contains(")()")
+        val dispatchesDirectly = branch.contains("DismissSheetIfTop")
+        assertTrue(
+            "朗读设置关闭必须真正派发 DismissSheetIfTop，不能只返回未调用的 lambda：$branch",
+            invokesLambda || dispatchesDirectly,
+        )
+    }
+
+    private fun projectPath(relativePath: String): File {
+        val candidates = listOf(relativePath, relativePath.removePrefix("app/"))
+        var directory: File? = File("").absoluteFile
+        while (directory != null) {
+            candidates.forEach { candidatePath ->
+                val candidate = File(directory, candidatePath)
+                if (candidate.exists()) return candidate
+            }
+            directory = directory.parentFile
+        }
+        error("cannot locate $relativePath")
     }
 }
