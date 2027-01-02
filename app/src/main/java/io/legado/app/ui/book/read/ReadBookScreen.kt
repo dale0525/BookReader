@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.model.ReadAloud
 import io.legado.app.R
 import io.legado.app.data.repository.ReadPreferences
+import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.domain.usecase.BookmarkTargetVerdict
 import io.legado.app.ui.book.read.sheet.AiRewritePresetConfigSheet
 import io.legado.app.ui.book.read.sheet.AiTextCleanSheet
@@ -679,19 +680,20 @@ private fun ReadBookSheetContent(
             onDismissRequest = dismissSheet(visibleState.findSheet<ReadBookSheet.PreSynthesisConcurrencyConfig>()),
         )
     }
-    if (state.activeSheet is ReadBookSheet.AudioCacheCleanConfig) {
+    if (state.activeSheet is ReadBookSheet.AudioCacheKeepConfig) {
         ReadAloudNumberConfigSheet(
-            show = visibleState.findSheet<ReadBookSheet.AudioCacheCleanConfig>() != null,
+            show = visibleState.findSheet<ReadBookSheet.AudioCacheKeepConfig>() != null,
             title = stringResource(R.string.audio_cache_clean_time),
             description = stringResource(
                 R.string.audio_cache_clean_time_summary,
-                state.audioCacheCleanTime
+                state.audioCacheKeepChapters
             ),
-            value = state.audioCacheCleanTime,
-            defaultValue = 10,
-            valueRange = 0f..10080f,
-            onValueChange = { onIntent(ReadBookIntent.ApplyAudioCacheCleanTime(it)) },
-            onDismissRequest = dismissSheet(visibleState.findSheet<ReadBookSheet.AudioCacheCleanConfig>()),
+            value = state.audioCacheKeepChapters,
+            defaultValue = ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT,
+            valueRange = ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN.toFloat()..
+                ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MAX.toFloat(),
+            onValueChange = { onIntent(ReadBookIntent.ApplyAudioCacheKeepChapters(it)) },
+            onDismissRequest = dismissSheet(visibleState.findSheet<ReadBookSheet.AudioCacheKeepConfig>()),
         )
     }
     if (state.activeSheet is ReadBookSheet.ParagraphIntervalConfig) {
@@ -760,6 +762,11 @@ private fun ReadBookSheetContent(
         val aloudBookUrl = state.book?.bookUrl.orEmpty()
         val aloudChapterIndex = state.durChapterIndex
         val aloudPreCache by ReadAloud.preCacheState.collectAsStateWithLifecycle()
+        LaunchedEffect(aloudBookUrl, aloudChapterIndex) {
+            if (aloudBookUrl.isNotBlank() && aloudChapterIndex >= 0) {
+                ReadAloud.probeChapterCache(context, aloudBookUrl, aloudChapterIndex)
+            }
+        }
         val aloudCastCount = rememberBookCastCount(aloudBookUrl)
         BookReadAloudSheetHost(
             state = BookReadAloudSheetUiState(
@@ -786,18 +793,23 @@ private fun ReadBookSheetContent(
                         onIntent(ReadBookIntent.OpenBookVoiceCasting)
                     BookReadAloudSheetIntent.OpenSpeechPreview ->
                         onIntent(ReadBookIntent.OpenChapterSpeechPreview)
-                    is BookReadAloudSheetIntent.PreCacheChapter -> {
+                    BookReadAloudSheetIntent.PreCacheChapter -> {
                         if (aloudBookUrl.isNotBlank() && aloudChapterIndex >= 0) {
                             ReadAloud.preCacheChapter(
                                 context,
                                 aloudBookUrl,
                                 aloudChapterIndex,
-                                intent.includeNextChapter,
+                                touchChapterAccess = true,
                             )
                         }
                     }
                     BookReadAloudSheetIntent.CancelPreCache ->
                         ReadAloud.cancelPreCacheChapter(context)
+                    BookReadAloudSheetIntent.ClearChapterCache -> {
+                        if (aloudBookUrl.isNotBlank() && aloudChapterIndex >= 0) {
+                            ReadAloud.clearChapterCache(context, aloudBookUrl, aloudChapterIndex)
+                        }
+                    }
                     is BookReadAloudSheetIntent.SetSpeed ->
                         onIntent(ReadBookIntent.SetReadAloudTtsSpeechRate(intent.value))
                     is BookReadAloudSheetIntent.SetTimerMode ->

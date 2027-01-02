@@ -13,7 +13,7 @@ internal enum class ReadAloudPlayerConfigHostAction {
     OpenPreDownloadNumPicker,
     OpenPreSynthesisConcurrencyPicker,
     OpenParagraphIntervalPicker,
-    OpenCacheCleanTimePicker,
+    OpenCacheKeepChaptersPicker,
 }
 
 /**
@@ -52,8 +52,8 @@ internal fun ReadBookIntent.toReadAloudPlayerConfigHostAction():
         ReadBookIntent.OpenParagraphIntervalPicker ->
             ReadAloudPlayerConfigHostAction.OpenParagraphIntervalPicker
 
-        ReadBookIntent.OpenCacheCleanTimePicker ->
-            ReadAloudPlayerConfigHostAction.OpenCacheCleanTimePicker
+        ReadBookIntent.OpenCacheKeepChaptersPicker ->
+            ReadAloudPlayerConfigHostAction.OpenCacheKeepChaptersPicker
 
         else -> null
     }
@@ -131,8 +131,8 @@ internal fun ReadAloudPlayerViewModel.applyReadBookConfigIntent(
         is ReadBookIntent.ApplyParagraphInterval ->
             onConfigIntent(ReadAloudConfigOption.ParagraphInterval, intValue = intent.value)
 
-        is ReadBookIntent.ApplyAudioCacheCleanTime ->
-            onConfigIntent(ReadAloudConfigOption.AudioCacheCleanTime, intValue = intent.value)
+        is ReadBookIntent.ApplyAudioCacheKeepChapters ->
+            onConfigIntent(ReadAloudConfigOption.AudioCacheKeepChapters, intValue = intent.value)
 
         ReadBookIntent.ResetReadAloudCapsulePosition -> resetCapsulePosition()
         ReadBookIntent.ClearTtsCache -> clearTtsCache()

@@ -115,9 +115,8 @@ class BookReadAloudSheetTest {
         compose.onNodeWithText("1.5x").assertIsDisplayed()
         compose.onNodeWithTag("book_sheet_narrator").performClick()
         assertEquals(BookReadAloudSheetIntent.OpenNarratorPicker, intents.last())
-        compose.onNodeWithText(app.getString(R.string.book_read_aloud_precache_next)).performClick()
         compose.onNodeWithTag("book_sheet_precache_action").performClick()
-        assertEquals(BookReadAloudSheetIntent.PreCacheChapter(true), intents.last())
+        assertEquals(BookReadAloudSheetIntent.PreCacheChapter, intents.last())
         compose.onNodeWithTag("book_sheet_fullscreen").performClick()
         assertEquals(BookReadAloudSheetIntent.OpenFullscreenPlayer, intents.last())
         compose.onNodeWithTag("book_sheet_global_settings").performClick()
@@ -143,7 +142,7 @@ class BookReadAloudSheetTest {
     }
 
     @Test
-    fun `completed pre-cache shows cached state and recache action`() {
+    fun `completed pre-cache shows cached state and clear action instead of cache action`() {
         val app = RuntimeEnvironment.getApplication()
         val intents = mutableListOf<BookReadAloudSheetIntent>()
         setContent(
@@ -162,9 +161,50 @@ class BookReadAloudSheetTest {
         )
         compose.onNodeWithText(app.getString(R.string.book_read_aloud_precache_done_progress, 4, 4))
             .assertIsDisplayed()
-        compose.onNodeWithText(app.getString(R.string.book_read_aloud_precache_recache))
+        compose.onNodeWithText(app.getString(R.string.book_read_aloud_precache_clear))
             .assertIsDisplayed()
         compose.onAllNodesWithText(app.getString(R.string.book_read_aloud_precache_action))
+            .assertCountEquals(0)
+        compose.onNodeWithTag("book_sheet_precache_clear").performClick()
+        assertEquals(BookReadAloudSheetIntent.ClearChapterCache, intents.last())
+    }
+
+    @Test
+    fun `running or empty pre-cache never offers clear action`() {
+        val app = RuntimeEnvironment.getApplication()
+        val state = mutableStateOf(
+            BookReadAloudSheetUiState(
+                visible = true,
+                chapterIndex = 1,
+                preCache = ChapterPreCacheState(
+                    bookUrl = "book",
+                    chapterIndex = 1,
+                    status = ChapterPreCacheStatus.Running,
+                    cachedCount = 4,
+                    totalCount = 4,
+                ),
+            )
+        )
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        compose.setContent {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                AppTheme(materialConfiguration, applyBackground = false) {
+                    BookReadAloudSheet(state = state.value, onIntent = {})
+                }
+            }
+        }
+        compose.onAllNodesWithText(app.getString(R.string.book_read_aloud_precache_clear))
+            .assertCountEquals(0)
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                preCache = state.value.preCache.copy(
+                    status = ChapterPreCacheStatus.Completed,
+                    cachedCount = 0,
+                    totalCount = 0,
+                )
+            )
+        }
+        compose.onAllNodesWithText(app.getString(R.string.book_read_aloud_precache_clear))
             .assertCountEquals(0)
     }
 

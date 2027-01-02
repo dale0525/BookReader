@@ -517,7 +517,7 @@ object ReadAloud {
         context: Context,
         bookUrl: String,
         chapterIndex: Int,
-        includeNextChapter: Boolean = false,
+        touchChapterAccess: Boolean = false,
     ) {
         if (bookUrl.isBlank() || chapterIndex < 0) return
         val alive = BaseReadAloudService.isAlive
@@ -525,7 +525,7 @@ object ReadAloud {
             action = IntentAction.preCacheChapter
             putExtra("bookUrl", bookUrl)
             putExtra("chapterIndex", chapterIndex)
-            putExtra("includeNextChapter", includeNextChapter)
+            putExtra("touchChapterAccess", touchChapterAccess)
         }
         val label = context.getString(R.string.t4_precache_start_label)
         try {
@@ -544,6 +544,28 @@ object ReadAloud {
             )
             AppLog.put(msg, e)
             context.toastOnUi(msg)
+        }
+    }
+
+    /**
+     * 手动清除本章普通音频缓存：只删缓存目录文件与 chapter_audio_cache 清单，
+     * 不触碰显式下载区、.part 临时文件与章节分析 DB；完成后立即重新探测刷新 UI。
+     */
+    fun clearChapterCache(context: Context, bookUrl: String, chapterIndex: Int) {
+        if (bookUrl.isBlank() || chapterIndex < 0) return
+        requests.launch {
+            try {
+                val coordinator = org.koin.core.context.GlobalContext.get()
+                    .get<io.legado.app.help.readaloud.playback.ChapterCacheEvictionCoordinator>()
+                withContext(Dispatchers.IO) {
+                    coordinator.clearChapterAudioCache(bookUrl, chapterIndex)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("清除本章音频缓存失败", e)
+            }
+            probeChapterCache(context, bookUrl, chapterIndex)
         }
     }
 

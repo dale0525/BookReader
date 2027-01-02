@@ -103,6 +103,7 @@ import io.legado.app.ui.book.read.ReadBookController
 import io.legado.app.ui.book.read.ReadBookInitRequest
 import io.legado.app.ui.book.read.ReadBookIntent
 import io.legado.app.ui.book.read.ReadBookRouteScreen
+import io.legado.app.ui.book.read.ReadAloudStartRequestBus
 import io.legado.app.ui.book.read.ReadBookViewModel
 import io.legado.app.ui.book.read.ReaderSessionViewModel
 import io.legado.app.ui.book.readRecord.ReadRecordOverviewRouteScreen
@@ -1110,6 +1111,9 @@ fun MainActivity.mainEntryProvider(
                     readBookViewModel.consumePendingClassicReadAloudControls(
                         isTopReader = backStack.lastOrNull() == route
                     )
+                    readBookViewModel.consumePendingReadAloudStart(
+                        isTopReader = backStack.lastOrNull() == route
+                    )
                     controller.onRouteInitialized()
                     if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                         resumeReader()
@@ -1691,6 +1695,20 @@ fun MainActivity.mainEntryProvider(
             initialParagraphIndex = route.initialParagraphIndex,
             onBackClick = { onNavigateBack() },
             onOpenSettings = { onNavigateToRoute(MainRouteSettingsAi) },
+            onStartReadAloud = { bookUrl, chapterIndex, chapterPosition ->
+                ReadAloudStartRequestBus.requestPending(bookUrl, chapterIndex, chapterPosition)
+                val hasReaderBelow = backStack.dropLast(1).any { key ->
+                    key is MainRouteReadBook && (
+                        key.bookUrl == bookUrl ||
+                            (key.bookUrl == null && ReadBook.book?.bookUrl == bookUrl)
+                    )
+                }
+                if (hasReaderBelow) {
+                    onNavigateBack()
+                } else {
+                    onNavigateToRoute(MainRouteReadBook(bookUrl = bookUrl))
+                }
+            },
         )
     }
 

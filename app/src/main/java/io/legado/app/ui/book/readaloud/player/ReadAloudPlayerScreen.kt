@@ -102,6 +102,7 @@ import io.legado.app.core.ui.player.TrackPlayerMorphCoverPage
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
+import io.legado.app.help.readaloud.playback.isChapterAudioCached
 import io.legado.app.ui.book.readaloud.ReadAloudTimerConfig
 import io.legado.app.ui.book.readaloud.UnifiedVoicePickerIntent
 import io.legado.app.ui.book.readaloud.UnifiedVoicePickerSheet
@@ -148,8 +149,9 @@ fun ReadAloudPlayerScreenContent(
     onRetryAiAnalysis: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onOpenVoiceCasting: () -> Unit = {},
-    onPreCacheChapter: (Boolean) -> Unit = {},
+    onPreCacheChapter: () -> Unit = {},
     onCancelPreCache: () -> Unit = {},
+    onClearPreCache: () -> Unit = {},
     voicePickerState: UnifiedVoicePickerUiState = UnifiedVoicePickerUiState(),
     onVoicePickerIntent: (UnifiedVoicePickerIntent) -> Unit = {},
 ) {
@@ -281,13 +283,14 @@ fun ReadAloudPlayerScreenContent(
                             preCache = state.preCache,
                             chapterIndex = state.chapterIndex,
                             isSlowFreeFishModel = state.isSlowFreeFishModel,
-                            onPreCache = { onPreCacheChapter(false) },
+                            onPreCache = onPreCacheChapter,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         ReadAloudPreCacheStatusBar(
                             preCache = state.preCache,
                             onPreCache = onPreCacheChapter,
                             onCancel = onCancelPreCache,
+                            onClear = onClearPreCache,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -1130,9 +1133,10 @@ private fun ReadAloudPreCacheHintBar(
 @Composable
 internal fun ReadAloudPreCacheStatusBar(
     preCache: ChapterPreCacheState,
-    onPreCache: (Boolean) -> Unit,
+    onPreCache: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    onClear: () -> Unit = {},
 ) {
     val status = preCache.status
     val hasContent = status != ChapterPreCacheStatus.Idle ||
@@ -1193,7 +1197,7 @@ internal fun ReadAloudPreCacheStatusBar(
                         preCache.totalCount,
                     ),
                     actionLabel = stringResource(R.string.retry),
-                    onAction = { onPreCache(false) },
+                    onAction = onPreCache,
                 )
             }
 
@@ -1205,11 +1209,11 @@ internal fun ReadAloudPreCacheStatusBar(
                         preCache.totalCount,
                     ),
                     actionLabel = stringResource(R.string.retry),
-                    onAction = { onPreCache(false) },
+                    onAction = onPreCache,
                 )
             }
 
-            preCache.isAllCached || status == ChapterPreCacheStatus.Completed -> {
+            preCache.isChapterAudioCached -> {
                 Column(
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1223,26 +1227,13 @@ internal fun ReadAloudPreCacheStatusBar(
                         style = LegadoTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant,
                     )
-                    if (preCache.includeNextChapter && preCache.nextChapterTotalCount > 0) {
-                        AppText(
-                            text = stringResource(
-                                R.string.read_aloud_precache_next_completed,
-                                preCache.nextChapterCachedCount,
-                                preCache.nextChapterTotalCount,
-                            ),
-                            style = LegadoTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
                 }
-                if (!preCache.includeNextChapter) {
-                    ReadAloudPreCacheRowWithAction(
-                        message = null,
-                        actionLabel = stringResource(R.string.read_aloud_precache_next_chapter),
-                        onAction = { onPreCache(true) },
-                        tonal = true,
-                    )
-                }
+                ReadAloudPreCacheRowWithAction(
+                    message = null,
+                    actionLabel = stringResource(R.string.read_aloud_precache_clear),
+                    onAction = onClear,
+                    tonal = true,
+                )
             }
 
             else -> {
@@ -1258,9 +1249,7 @@ internal fun ReadAloudPreCacheStatusBar(
                 ReadAloudPreCacheRowWithAction(
                     message = null,
                     actionLabel = label,
-                    onAction = { onPreCache(false) },
-                    secondaryLabel = stringResource(R.string.read_aloud_precache_next_chapter),
-                    onSecondaryAction = { onPreCache(true) },
+                    onAction = onPreCache,
                 )
             }
         }

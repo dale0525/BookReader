@@ -27,6 +27,7 @@ import io.legado.app.domain.model.readaloud.SpeechEmotion
 import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechPlanItem
 import io.legado.app.domain.model.readaloud.SpeechRoleType
+import io.legado.app.domain.usecase.resolveEffectiveSpeechAnalysisMode
 import io.legado.app.domain.model.readaloud.mergeSmartSpeechUnits
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudSettings
@@ -102,6 +103,11 @@ internal fun buildPreviewMergeGroupsForMode(
         )
     }.toImmutableList()
 }
+
+internal fun shouldAnalyzeInitialSpeechPreview(
+    mode: SpeechAnalysisMode,
+    hasCachedAiAnalysis: Boolean,
+): Boolean = mode != SpeechAnalysisMode.Rule && !hasCachedAiAnalysis
 
 class ChapterSpeechPreviewViewModel(
     private val bookUrl: String,
@@ -200,15 +206,28 @@ class ChapterSpeechPreviewViewModel(
             is ChapterSpeechPreviewIntent.CreateCharacter -> createCharacter(intent.name)
             ChapterSpeechPreviewIntent.SaveSegmentEdit -> onSaveSegmentEdit()
             is ChapterSpeechPreviewIntent.ToggleAudition -> onToggleAudition(intent.segmentId)
-            is ChapterSpeechPreviewIntent.PreCacheChapter ->
+            is ChapterSpeechPreviewIntent.ReadFromSegment -> {
+                val segment = _uiState.value.segments.firstOrNull { it.id == intent.segmentId }
+                    ?: return
+                stopAuditionInternal()
+                _effects.tryEmit(
+                    ChapterSpeechPreviewEffect.StartReadAloud(
+                        chapterIndex = chapterIndex,
+                        chapterPosition = segment.chapterPosition,
+                    )
+                )
+            }
+            ChapterSpeechPreviewIntent.PreCacheChapter ->
                 ReadAloud.preCacheChapter(
                     application,
                     bookUrl,
                     chapterIndex,
-                    intent.includeNextChapter,
+                    touchChapterAccess = true,
                 )
             ChapterSpeechPreviewIntent.CancelPreCacheChapter ->
                 ReadAloud.cancelPreCacheChapter(application)
+            ChapterSpeechPreviewIntent.ClearChapterCache ->
+                ReadAloud.clearChapterCache(application, bookUrl, chapterIndex)
         }
     }
 
@@ -232,16 +251,41 @@ class ChapterSpeechPreviewViewModel(
             try {
                 val loaded = withContext(Dispatchers.IO) { loadChapter() }
                 val configuredMode = SpeechAnalysisMode.fromStorage(loaded.settings.speechAnalysisMode)
-                val requestedMode = if (loaded.settings.useMultiSpeaker) {
-                    configuredMode
+                val aiConfigured = if (loaded.settings.useMultiSpeaker) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { refineSpeechWithAi.isAiConfigured() }.getOrDefault(false)
+                    }
                 } else {
-                    SpeechAnalysisMode.Rule
+                    false
+                }
+                val requestedMode = resolveEffectiveSpeechAnalysisMode(
+                    configuredMode = configuredMode,
+                    useMultiSpeaker = loaded.settings.useMultiSpeaker,
+                    aiConfigured = aiConfigured,
+                )
+                val hasCachedAiAnalysis = if (requestedMode == SpeechAnalysisMode.Rule) {
+                    false
+                } else {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            refineSpeechWithAi.hasCachedAiAnalysis(
+                                bookUrl = bookUrl,
+                                chapterIndex = chapterIndex,
+                                paragraphs = loaded.paragraphs,
+                                mode = requestedMode,
+                                policy = loaded.policy,
+                            )
+                        }.getOrDefault(false)
+                    }
                 }
                 _uiState.update {
                     it.copy(
                         chapterTitle = loaded.displayTitle,
                         enableSpeechEmotion = loaded.settings.enableSpeechEmotion,
-                        isAnalyzing = requestedMode != SpeechAnalysisMode.Rule,
+                        isAnalyzing = shouldAnalyzeInitialSpeechPreview(
+                            requestedMode,
+                            hasCachedAiAnalysis,
+                        ),
                     )
                 }
                 val prepared = prepareChapter(loaded, requestedMode)

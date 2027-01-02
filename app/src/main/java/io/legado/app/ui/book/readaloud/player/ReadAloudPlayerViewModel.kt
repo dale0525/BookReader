@@ -262,9 +262,8 @@ class ReadAloudPlayerViewModel(
                     it.copy(ttsParagraphInterval = intValue)
                 }
 
-                ReadAloudConfigOption.AudioCacheCleanTime -> readAloudSettingsGateway.update {
-                    it.copy(audioCacheCleanTime = intValue)
-                }
+                ReadAloudConfigOption.AudioCacheKeepChapters ->
+                    readAloudSettingsGateway.setAudioCacheKeepChapters(intValue)
             }
         }
     }
@@ -408,5 +407,5 @@ private fun toReadAloudSettingsUiState(
     preDownloadNum = aloud.audioPreDownloadNum,
     preSynthesisConcurrency = aloud.ttsConcurrency,
     readAloudParagraphInterval = aloud.ttsParagraphInterval,
-    audioCacheCleanTime = aloud.audioCacheCleanTime,
+    audioCacheKeepChapters = aloud.audioCacheKeepChapters,
 )

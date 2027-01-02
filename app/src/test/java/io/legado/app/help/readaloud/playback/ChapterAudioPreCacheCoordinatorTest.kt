@@ -207,14 +207,14 @@ class ChapterAudioPreCacheCoordinatorTest {
                     val file = File(dir, "${item.fileName}.mp3")
                     file.writeBytes(byteArrayOf(1, 2, 3))
                     if (item.cueIndex == 0) firstFileWritten.complete(Unit)
-                    gate.await()
+                    withTimeout(5_000) { gate.await() }
                     Result.success(Unit)
                 },
                 maxConcurrency = 2,
                 retryDelayMs = 0L,
             )
             coordinator.start("book", 0)
-            firstFileWritten.await()
+            withTimeout(5_000) { firstFileWritten.await() }
             val keptFile = File(dir, "${chapterPlan.items[0].fileName}.mp3")
             assertTrue(keptFile.isFile && keptFile.length() > 0)
 
@@ -254,7 +254,7 @@ class ChapterAudioPreCacheCoordinatorTest {
                     if (item.chapterIndex == 0) {
                         file.writeBytes(byteArrayOf(1, 2, 3))
                         if (item.cueIndex == 0) firstFileWritten.complete(Unit)
-                        gate.await()
+                        withTimeout(5_000) { gate.await() }
                         Result.success(Unit)
                     } else {
                         file.writeBytes(byteArrayOf(4, 5))
@@ -265,7 +265,7 @@ class ChapterAudioPreCacheCoordinatorTest {
                 retryDelayMs = 0L,
             )
             coordinator.start("book", 0)
-            firstFileWritten.await()
+            withTimeout(5_000) { firstFileWritten.await() }
             val oldFile = File(dir, "${chapter0.items[0].fileName}.mp3")
             assertTrue(oldFile.isFile)
 
@@ -293,40 +293,55 @@ class ChapterAudioPreCacheCoordinatorTest {
     }
 
     @Test
-    fun `includeNextChapter caches current chapter before next chapter`() = runBlocking {
+    fun `precache only caches current chapter and never silently loads next chapter`() = runBlocking {
         val scope = testScope()
         try {
-            val plans = mapOf(
-                0 to plan(chapterIndex = 0, count = 2),
-                1 to plan(chapterIndex = 1, count = 3),
-            )
-            val order = CopyOnWriteArrayList<Pair<Int, Int>>()
+            val loadedChapters = CopyOnWriteArrayList<Int>()
             val coordinator = ChapterAudioPreCacheCoordinator(
                 scope = scope,
-                loadChapterItems = { _, chapterIndex -> plans[chapterIndex] },
-                isCached = { false },
-                synthesize = { item ->
-                    order += item.chapterIndex to item.cueIndex
-                    delay(10)
-                    Result.success(Unit)
+                loadChapterItems = { _, chapterIndex ->
+                    loadedChapters += chapterIndex
+                    plan(chapterIndex = chapterIndex, count = 2)
                 },
+                isCached = { false },
+                synthesize = { Result.success(Unit) },
                 maxConcurrency = 2,
                 retryDelayMs = 0L,
             )
-            coordinator.start("book", 0, includeNextChapter = true)
+            coordinator.start("book", 0)
             val state = awaitState(coordinator) { it.status == ChapterPreCacheStatus.Completed }
-            assertEquals(5, order.size)
-            assertTrue(order.take(2).all { it.first == 0 })
-            assertTrue(order.drop(2).all { it.first == 1 })
+            assertEquals(listOf(0), loadedChapters)
             assertEquals(2, state.cachedCount)
             assertEquals(2, state.totalCount)
-            assertEquals(3, state.nextChapterCachedCount)
-            assertEquals(3, state.nextChapterTotalCount)
-            assertTrue(state.includeNextChapter)
             assertTrue(state.isAllCached)
+            assertTrue(state.isChapterAudioCached)
+            assertEquals(0, state.stateFor("book", 1).totalCount)
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `running with all blocks present is not reported as cached`() {
+        val running = ChapterPreCacheState(
+            bookUrl = "book",
+            chapterIndex = 0,
+            status = ChapterPreCacheStatus.Running,
+            cachedCount = 4,
+            totalCount = 4,
+        )
+        assertFalse(running.isAllCached)
+        assertFalse(running.isChapterAudioCached)
+        assertTrue(
+            running.copy(status = ChapterPreCacheStatus.Completed).isChapterAudioCached
+        )
+        assertFalse(
+            running.copy(
+                status = ChapterPreCacheStatus.Completed,
+                cachedCount = 0,
+                totalCount = 0,
+            ).isChapterAudioCached
+        )
     }
 
     @Test

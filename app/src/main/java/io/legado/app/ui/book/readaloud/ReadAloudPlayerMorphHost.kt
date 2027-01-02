@@ -229,7 +229,7 @@ fun ReadAloudPlayerMorphHost(
             ReadAloudPlayerConfigHostAction.OpenPreDownloadNumPicker,
             ReadAloudPlayerConfigHostAction.OpenPreSynthesisConcurrencyPicker,
             ReadAloudPlayerConfigHostAction.OpenParagraphIntervalPicker,
-            ReadAloudPlayerConfigHostAction.OpenCacheCleanTimePicker -> showNumberConfig(action)
+            ReadAloudPlayerConfigHostAction.OpenCacheKeepChaptersPicker -> showNumberConfig(action)
         }
     }
 
@@ -372,15 +372,22 @@ fun ReadAloudPlayerMorphHost(
                     currentOpenBookVoiceCasting(playerViewModel.uiState.value.bookUrl)
                 }
             },
-            onPreCacheChapter = { includeNext ->
+            onPreCacheChapter = {
                 ReadAloud.preCacheChapter(
                     context,
                     screenState.bookUrl,
                     screenState.chapterIndex,
-                    includeNext,
+                    touchChapterAccess = true,
                 )
             },
             onCancelPreCache = { ReadAloud.cancelPreCacheChapter(context) },
+            onClearPreCache = {
+                ReadAloud.clearChapterCache(
+                    context,
+                    screenState.bookUrl,
+                    screenState.chapterIndex,
+                )
+            },
             voicePickerState = playerVoicePickerState,
             onVoicePickerIntent = { intent ->
                 when (intent) {
@@ -455,6 +462,17 @@ fun ReadAloudPlayerMorphHost(
             },
         )
     }
+    LaunchedEffect(expanded, configVisible, playerState.bookUrl, playerState.chapterIndex) {
+        if (expanded && configVisible &&
+            playerState.bookUrl.isNotBlank() && playerState.chapterIndex >= 0
+        ) {
+            ReadAloud.probeChapterCache(
+                context,
+                playerState.bookUrl,
+                playerState.chapterIndex,
+            )
+        }
+    }
     BookReadAloudSheetHost(
         state = BookReadAloudSheetUiState(
             visible = expanded && configVisible,
@@ -479,18 +497,27 @@ fun ReadAloudPlayerMorphHost(
                     currentOpenBookVoiceCasting(playerViewModel.uiState.value.bookUrl)
                 }
                 BookReadAloudSheetIntent.OpenSpeechPreview -> openSpeechPreviewFromState()
-                is BookReadAloudSheetIntent.PreCacheChapter -> {
+                BookReadAloudSheetIntent.PreCacheChapter -> {
                     if (playerState.bookUrl.isNotBlank() && playerState.chapterIndex >= 0) {
                         ReadAloud.preCacheChapter(
                             context,
                             playerState.bookUrl,
                             playerState.chapterIndex,
-                            intent.includeNextChapter,
+                            touchChapterAccess = true,
                         )
                     }
                 }
                 BookReadAloudSheetIntent.CancelPreCache ->
                     ReadAloud.cancelPreCacheChapter(context)
+                BookReadAloudSheetIntent.ClearChapterCache -> {
+                    if (playerState.bookUrl.isNotBlank() && playerState.chapterIndex >= 0) {
+                        ReadAloud.clearChapterCache(
+                            context,
+                            playerState.bookUrl,
+                            playerState.chapterIndex,
+                        )
+                    }
+                }
                 is BookReadAloudSheetIntent.SetSpeed ->
                     playerViewModel.onIntent(ReadAloudPlayerIntent.SetSpeed(intent.value))
                 is BookReadAloudSheetIntent.SetTimerMode ->
@@ -590,17 +617,18 @@ fun ReadAloudPlayerMorphHost(
     )
     ReadAloudNumberConfigSheet(
         show = expanded &&
-                activeNumberConfig == ReadAloudPlayerConfigHostAction.OpenCacheCleanTimePicker,
+                activeNumberConfig == ReadAloudPlayerConfigHostAction.OpenCacheKeepChaptersPicker,
         title = stringResource(R.string.audio_cache_clean_time),
         description = stringResource(
             R.string.audio_cache_clean_time_summary,
-            settingsState.audioCacheCleanTime,
+            settingsState.audioCacheKeepChapters,
         ),
-        value = settingsState.audioCacheCleanTime,
-        defaultValue = 10,
-        valueRange = 0f..10080f,
+        value = settingsState.audioCacheKeepChapters,
+        defaultValue = io.legado.app.domain.model.settings.ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT,
+        valueRange = io.legado.app.domain.model.settings.ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN.toFloat()..
+            io.legado.app.domain.model.settings.ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MAX.toFloat(),
         onValueChange = {
-            playerViewModel.onConfigIntent(ReadAloudConfigOption.AudioCacheCleanTime, intValue = it)
+            playerViewModel.onConfigIntent(ReadAloudConfigOption.AudioCacheKeepChapters, intValue = it)
         },
         onDismissRequest = dismissNumberConfig,
     )

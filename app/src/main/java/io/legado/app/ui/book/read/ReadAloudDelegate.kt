@@ -132,7 +132,7 @@ class ReadAloudDelegate(
                             defaultReadAloudInterface = prefs.defaultInterface,
                             preDownloadNum = prefs.audioPreDownloadNum,
                             preSynthesisConcurrency = prefs.ttsConcurrency,
-                            audioCacheCleanTime = prefs.audioCacheCleanTime,
+                            audioCacheKeepChapters = prefs.audioCacheKeepChapters,
                             readAloudParagraphInterval = prefs.ttsParagraphInterval,
                         )
                     }
@@ -308,11 +308,11 @@ class ReadAloudDelegate(
         }
     }
 
-    fun openCacheCleanTimePicker() {
+    fun openCacheKeepChaptersPicker() {
         host.updateState {
             it.copy(
-                audioCacheCleanTime = readAloudSettingsRepository.currentSettings.audioCacheCleanTime,
-            ).withSheet(ReadBookSheet.AudioCacheCleanConfig)
+                audioCacheKeepChapters = readAloudSettingsRepository.currentSettings.audioCacheKeepChapters,
+            ).withSheet(ReadBookSheet.AudioCacheKeepConfig)
         }
     }
 
@@ -345,12 +345,16 @@ class ReadAloudDelegate(
         }
     }
 
-    fun applyAudioCacheCleanTime(value: Int) {
+    fun applyAudioCacheKeepChapters(value: Int) {
+        val clamped = value.coerceIn(
+            ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN,
+            ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MAX,
+        )
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            readAloudSettingsRepository.update { it.copy(audioCacheCleanTime = value) }
+            readAloudSettingsRepository.setAudioCacheKeepChapters(clamped)
         }
         host.updateState {
-            it.copy(audioCacheCleanTime = value).withSheet(ReadBookSheet.ReadAloudConfig)
+            it.copy(audioCacheKeepChapters = clamped).withSheet(ReadBookSheet.ReadAloudConfig)
         }
     }
 

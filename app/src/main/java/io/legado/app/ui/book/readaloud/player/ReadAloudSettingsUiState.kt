@@ -29,7 +29,7 @@ enum class ReadAloudConfigOption {
     PreDownloadNum,
     PreSynthesisConcurrency,
     ParagraphInterval,
-    AudioCacheCleanTime,
+    AudioCacheKeepChapters,
 }
 
 /** 朗读设置界面需要的只读快照。 */
@@ -56,5 +56,5 @@ data class ReadAloudSettingsUiState(
     val preDownloadNum: Int = 10,
     val preSynthesisConcurrency: Int = 3,
     val readAloudParagraphInterval: Int = 0,
-    val audioCacheCleanTime: Int = 10,
+    val audioCacheKeepChapters: Int = 10,
 )

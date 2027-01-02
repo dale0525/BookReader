@@ -656,14 +656,33 @@ class ReadBookViewModel(
         }
     }
 
+    /** 消费台词预览页「从此处朗读」待办：同章直接起播，跨章先定位再起播。 */
+    fun consumePendingReadAloudStart(isTopReader: Boolean) {
+        val request = ReadAloudStartRequestBus.consumePendingForReader(
+            isTopReader = isTopReader,
+            loadedBookUrl = ReadBook.book?.bookUrl,
+        ) ?: return
+        if (ReadBook.durChapterIndex != request.chapterIndex) {
+            ReadBook.openChapter(request.chapterIndex, request.chapterPosition) {
+                ReadBook.updateReadingPosition(request.chapterPosition)
+                ReadBook.readAloud(chapterPosition = request.chapterPosition)
+            }
+        } else {
+            ReadBook.updateReadingPosition(request.chapterPosition)
+            ReadBook.readAloud(chapterPosition = request.chapterPosition)
+        }
+    }
+
     /** 退出当前阅读页时取消属于它的待办，防止下次进入其他书时误弹经典控制页。 */
     fun onReaderRouteDisposed(routeBookUrl: String?) {
         ReadAloudControlsRequestBus.cancelPendingForReader(routeBookUrl)
+        ReadAloudStartRequestBus.cancelPendingForReader(routeBookUrl)
     }
 
     /** Starts non-renderer features only after navigation/shared-bounds animation is idle. */
     fun onReaderEntranceSettled(isTopReader: Boolean) {
         consumePendingClassicReadAloudControls(isTopReader)
+        consumePendingReadAloudStart(isTopReader)
         if (deferredReaderFeaturesStarted) return
         deferredReaderFeaturesStarted = true
         buttonConfigDelegate.refresh()
@@ -1336,14 +1355,14 @@ class ReadBookViewModel(
                 readAloudDelegate.openPreSynthesisConcurrencyPicker()
             is ReadBookIntent.OpenParagraphIntervalPicker ->
                 readAloudDelegate.openParagraphIntervalPicker()
-            is ReadBookIntent.OpenCacheCleanTimePicker ->
-                readAloudDelegate.openCacheCleanTimePicker()
+            is ReadBookIntent.OpenCacheKeepChaptersPicker ->
+                readAloudDelegate.openCacheKeepChaptersPicker()
             is ReadBookIntent.ApplyPreDownloadNum ->
                 readAloudDelegate.applyPreDownloadNum(intent.value)
             is ReadBookIntent.ApplyPreSynthesisConcurrency ->
                 readAloudDelegate.applyPreSynthesisConcurrency(intent.value)
-            is ReadBookIntent.ApplyAudioCacheCleanTime ->
-                readAloudDelegate.applyAudioCacheCleanTime(intent.value)
+            is ReadBookIntent.ApplyAudioCacheKeepChapters ->
+                readAloudDelegate.applyAudioCacheKeepChapters(intent.value)
             is ReadBookIntent.ApplyParagraphInterval ->
                 readAloudDelegate.applyParagraphInterval(intent.value)
             is ReadBookIntent.SetReadAloudIgnoreAudioFocus ->
@@ -1486,10 +1505,8 @@ class ReadBookViewModel(
             is ReadBookIntent.ToggleDayNight -> styleDelegate.toggleDayNight()
             // Text action menu
             is ReadBookIntent.TextActionAloud -> {
-                if (readAloudSettingsRepository.currentSettings.contentSelectSpeakMode == 1 &&
-                    intent.chapterPosition != null
-                ) {
-                    _effects.tryEmit(ReadBookEffect.TextActionAloudPosition(intent.chapterPosition))
+                intent.chapterPosition?.let {
+                    _effects.tryEmit(ReadBookEffect.TextActionAloudPosition(it))
                 }
             }
 

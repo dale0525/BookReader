@@ -36,6 +36,43 @@ class ReadAloudMenuEntryTest {
     }
 
     @Test
+    fun `selection menu shows read aloud for body selection and hides it for title only`() {
+        val items = listOf(
+            ActionMenuItem(io.legado.app.R.id.menu_copy, "copy"),
+            ActionMenuItem(io.legado.app.R.id.menu_aloud, "read aloud"),
+            ActionMenuItem(io.legado.app.R.id.menu_mark, "mark"),
+            ActionMenuItem(io.legado.app.R.id.menu_ai_clean, "clean"),
+            ActionMenuItem(io.legado.app.R.id.menu_ai_rewrite, "rewrite"),
+        )
+        val bodySelection = items.filterSelectionActionMenuItems(
+            includesTitle = false,
+            bodyStart = 12,
+        )
+        assertEquals(
+            items.map { it.id },
+            bodySelection.map { it.id },
+        )
+
+        val titleOnly = items.filterSelectionActionMenuItems(
+            includesTitle = true,
+            bodyStart = null,
+        )
+        assertEquals(
+            listOf(io.legado.app.R.id.menu_copy),
+            titleOnly.map { it.id },
+        )
+
+        val titleAndBody = items.filterSelectionActionMenuItems(
+            includesTitle = true,
+            bodyStart = 12,
+        )
+        assertEquals(
+            listOf(io.legado.app.R.id.menu_copy, io.legado.app.R.id.menu_aloud),
+            titleAndBody.map { it.id },
+        )
+    }
+
+    @Test
     fun `classic panel settings entry hides menu and opens read aloud config sheet`() {
         val intents = mutableListOf<ReadBookIntent>()
         requestReadAloudConfigSheet { intents += it }

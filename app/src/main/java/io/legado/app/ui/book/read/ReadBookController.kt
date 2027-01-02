@@ -2213,10 +2213,7 @@ class ReadBookController(
             items.add(ActionMenuItem(R.id.menu_copy, activity.getString(android.R.string.copy)))
             items.add(ActionMenuItem(R.id.menu_share_str, activity.getString(R.string.share)))
             items.add(ActionMenuItem(R.id.menu_browser, activity.getString(R.string.browser)))
-            // 选中文字朗读仅在「从选中位置开始朗读」模式下有动作；默认模式下不显示死入口。
-            if (aloudSettingsGateway.currentSettings.contentSelectSpeakMode == 1) {
-                items.add(ActionMenuItem(R.id.menu_aloud, activity.getString(R.string.read_aloud)))
-            }
+            items.add(ActionMenuItem(R.id.menu_aloud, activity.getString(R.string.read_aloud)))
             items.add(ActionMenuItem(R.id.menu_bookmark, activity.getString(R.string.bookmark)))
             items.add(ActionMenuItem(R.id.menu_mark, activity.getString(R.string.menu_mark)))
             items.add(ActionMenuItem(R.id.menu_dict, activity.getString(R.string.dict)))
@@ -2287,16 +2284,10 @@ class ReadBookController(
     private fun List<ActionMenuItem>.forSelection(
         includesTitle: Boolean,
         bodyStart: Int?,
-    ): List<ActionMenuItem> {
-        val hidden = buildSet {
-            if (includesTitle) {
-                addAll(listOf(R.id.menu_mark, R.id.menu_ai_clean, R.id.menu_ai_rewrite))
-            }
-            // 纯标题选区没有正文起点（bodyStart == null），与 ViewModel 可执行条件一致地隐藏。
-            if (bodyStart == null) add(R.id.menu_aloud)
-        }
-        return filterNot { it.id in hidden }
-    }
+    ): List<ActionMenuItem> = filterSelectionActionMenuItems(
+        includesTitle = includesTitle,
+        bodyStart = bodyStart,
+    )
 
     fun refreshActionMenuItems() {
         activity.lifecycleScope.launch {
@@ -2740,13 +2731,35 @@ class ReadBookController(
         return true
     }
 
+    private fun readAloudFromComposeVisibleWithResume(): Boolean {
+        val position = composeVisibleBodyTextPositionProvider?.invoke() ?: return false
+        if (position.chapterIndex != ReadBook.durChapterIndex) return false
+        val settings = aloudSettingsGateway.currentSettings
+        val target = resolveReadAloudResumeTarget(
+            currentBookUrl = ReadBook.book?.bookUrl.orEmpty(),
+            visiblePosition = position,
+            pagination = ReadBook.readerPagination(position.chapterIndex),
+            lastBookUrl = settings.lastReadAloudBookUrl,
+            lastChapterIndex = settings.lastReadAloudChapterIndex,
+            lastChapterPosition = settings.lastReadAloudChapterPosition,
+        )
+        if (target.clearStalePosition) {
+            activity.lifecycleScope.launch {
+                aloudSettingsGateway.clearLastReadAloudPosition()
+            }
+        }
+        ReadBook.updateReadingPosition(target.chapterPosition)
+        ReadBook.readAloud(chapterPosition = target.chapterPosition)
+        return true
+    }
+
     // ── Key handling ──
 
     private fun toggleReadAloud() {
         viewModel.onIntent(ReadBookIntent.StopAutoPage)
         when {
             !ReadBook.isCurrentBookReadAloud -> {
-                if (!readAloudFromComposeVisibleStart()) ReadBook.readAloud()
+                if (!readAloudFromComposeVisibleWithResume()) ReadBook.readAloud()
             }
 
             BaseReadAloudService.pause -> {
@@ -3407,6 +3420,20 @@ data class TextMenuState(
     val endBottomY: Int,
     val items: List<ActionMenuItem>,
 )
+
+internal fun List<ActionMenuItem>.filterSelectionActionMenuItems(
+    includesTitle: Boolean,
+    bodyStart: Int?,
+): List<ActionMenuItem> {
+    val hidden = buildSet {
+        if (includesTitle) {
+            addAll(listOf(R.id.menu_mark, R.id.menu_ai_clean, R.id.menu_ai_rewrite))
+        }
+        // 纯标题选区没有正文起点（bodyStart == null），隐藏「从此处朗读」。
+        if (bodyStart == null) add(R.id.menu_aloud)
+    }
+    return filterNot { it.id in hidden }
+}
 
 data class ActionMenuItem(
     val id: Int,

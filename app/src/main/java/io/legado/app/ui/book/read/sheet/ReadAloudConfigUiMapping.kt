@@ -32,5 +32,5 @@ fun ReadAloudSettingsUiState.asReadBookUiState(): ReadBookUiState = ReadBookUiSt
     preDownloadNum = preDownloadNum,
     preSynthesisConcurrency = preSynthesisConcurrency,
     readAloudParagraphInterval = readAloudParagraphInterval,
-    audioCacheCleanTime = audioCacheCleanTime,
+    audioCacheKeepChapters = audioCacheKeepChapters,
 )

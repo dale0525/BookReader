@@ -3,7 +3,6 @@ package io.legado.app.ui.book.readaloud.sheet
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +26,6 @@ import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -56,6 +54,7 @@ import io.legado.app.R
 import io.legado.app.domain.model.settings.ReadAloudTimerMode
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
+import io.legado.app.help.readaloud.playback.isChapterAudioCached
 import io.legado.app.ui.book.readaloud.ReadAloudTimerConfig
 import io.legado.app.ui.book.readaloud.ReadAloudTimerSheet
 import io.legado.app.ui.book.readaloud.player.READ_ALOUD_SPEED_MAX
@@ -90,8 +89,9 @@ sealed interface BookReadAloudSheetIntent {
     data object OpenNarratorPicker : BookReadAloudSheetIntent
     data object OpenVoiceCasting : BookReadAloudSheetIntent
     data object OpenSpeechPreview : BookReadAloudSheetIntent
-    data class PreCacheChapter(val includeNextChapter: Boolean) : BookReadAloudSheetIntent
+    data object PreCacheChapter : BookReadAloudSheetIntent
     data object CancelPreCache : BookReadAloudSheetIntent
+    data object ClearChapterCache : BookReadAloudSheetIntent
     data class SetSpeed(val value: Int) : BookReadAloudSheetIntent
     data class SetTimerMode(val value: String) : BookReadAloudSheetIntent
     data class SetTimerMinutes(val value: Int) : BookReadAloudSheetIntent
@@ -108,9 +108,6 @@ fun BookReadAloudSheet(
     onIntent: (BookReadAloudSheetIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var includeNext by remember(state.visible, state.preCache.chapterIndex) {
-        mutableStateOf(state.preCache.includeNextChapter)
-    }
     var speedSheetVisible by remember { mutableStateOf(false) }
     var timerSheetVisible by remember { mutableStateOf(false) }
     AppModalBottomSheet(
@@ -176,8 +173,6 @@ fun BookReadAloudSheet(
             SheetGroupTitle(stringResource(R.string.book_read_aloud_group_cache))
             PreCacheCard(
                 state = state,
-                includeNext = includeNext,
-                onIncludeNextChange = { includeNext = it },
                 onIntent = onIntent,
             )
             Row(
@@ -365,8 +360,6 @@ private fun BookSheetRow(
 @Composable
 private fun PreCacheCard(
     state: BookReadAloudSheetUiState,
-    includeNext: Boolean,
-    onIncludeNextChange: (Boolean) -> Unit,
     onIntent: (BookReadAloudSheetIntent) -> Unit,
 ) {
     val colors = LegadoTheme.colorScheme
@@ -378,22 +371,18 @@ private fun PreCacheCard(
     } else {
         0f
     }
-    val completed = preCache.status == ChapterPreCacheStatus.Completed
+    val cached = preCache.isChapterAudioCached
     val statusText = when {
         running -> stringResource(
             R.string.book_read_aloud_precache_progress,
             preCache.cachedCount,
             total,
         )
-        completed -> if (total > 0) {
-            stringResource(
-                R.string.book_read_aloud_precache_done_progress,
-                preCache.cachedCount,
-                total,
-            )
-        } else {
-            stringResource(R.string.book_read_aloud_precache_done)
-        }
+        cached -> stringResource(
+            R.string.book_read_aloud_precache_done_progress,
+            preCache.cachedCount,
+            total,
+        )
         total > 0 -> stringResource(
             R.string.book_read_aloud_precache_progress,
             preCache.cachedCount,
@@ -442,63 +431,55 @@ private fun PreCacheCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(if (running) colors.surfaceContainerHigh else colors.primary)
-                    .clickable(role = Role.Button) {
-                        if (running) {
-                            onIntent(BookReadAloudSheetIntent.CancelPreCache)
-                        } else {
-                            onIntent(BookReadAloudSheetIntent.PreCacheChapter(includeNext))
+            if (cached) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.surfaceContainerHigh)
+                        .clickable(role = Role.Button) {
+                            onIntent(BookReadAloudSheetIntent.ClearChapterCache)
                         }
-                    }
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .testTag("book_sheet_precache_action"),
-                contentAlignment = Alignment.Center,
-            ) {
-                AppText(
-                    text = stringResource(
-                        when {
-                            running -> R.string.book_read_aloud_precache_cancel
-                            completed -> R.string.book_read_aloud_precache_recache
-                            else -> R.string.book_read_aloud_precache_action
-                        }
-                    ),
-                    style = LegadoTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = if (running) colors.onSurface else colors.onPrimary,
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .toggleable(
-                        value = includeNext,
-                        role = Role.Checkbox,
-                        onValueChange = onIncludeNextChange,
+                        .padding(horizontal = 18.dp, vertical = 8.dp)
+                        .testTag("book_sheet_precache_clear"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppText(
+                        text = stringResource(R.string.book_read_aloud_precache_clear),
+                        style = LegadoTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurface,
                     )
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Checkbox(
-                    checked = includeNext,
-                    onCheckedChange = null,
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                )
-                AppText(
-                    text = stringResource(R.string.book_read_aloud_precache_next),
-                    style = LegadoTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.onSurface,
-                    maxLines = 2,
-                )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (running) colors.surfaceContainerHigh else colors.primary)
+                        .clickable(role = Role.Button) {
+                            if (running) {
+                                onIntent(BookReadAloudSheetIntent.CancelPreCache)
+                            } else {
+                                onIntent(BookReadAloudSheetIntent.PreCacheChapter)
+                            }
+                        }
+                        .padding(horizontal = 18.dp, vertical = 8.dp)
+                        .testTag("book_sheet_precache_action"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppText(
+                        text = stringResource(
+                            if (running) R.string.book_read_aloud_precache_cancel
+                            else R.string.book_read_aloud_precache_action
+                        ),
+                        style = LegadoTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = if (running) colors.onSurface else colors.onPrimary,
+                    )
+                }
             }
         }
     }

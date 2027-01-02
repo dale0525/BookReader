@@ -169,8 +169,10 @@ class GlobalReadAloudSettingsViewModel(
                 it.copy(systemMediaControlCompatibilityChange = intent.value)
             }
 
-            is GlobalReadAloudSettingsIntent.SetCacheCleanDays -> updateSettings {
-                it.copy(audioCacheCleanTime = intent.value.coerceIn(0, 10080))
+            is GlobalReadAloudSettingsIntent.SetCacheKeepChapters -> {
+                viewModelScope.launch {
+                    settingsGateway.setAudioCacheKeepChapters(intent.value)
+                }
             }
 
             GlobalReadAloudSettingsIntent.ToggleGeneralBehavior -> {
@@ -241,7 +243,7 @@ class GlobalReadAloudSettingsViewModel(
                 ),
                 preDownloadNum = settings.audioPreDownloadNum,
                 paragraphInterval = settings.ttsParagraphInterval,
-                cacheCleanDays = settings.audioCacheCleanTime,
+                cacheKeepChapters = settings.audioCacheKeepChapters,
                 generalExpanded = generalExpanded,
                 defaultInterface = settings.defaultInterface,
                 readChapterTitle = settings.readChapterTitle,

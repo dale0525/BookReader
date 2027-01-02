@@ -314,12 +314,13 @@ fun ReadAloudConfigContent(
                             title = stringResource(R.string.audio_cache_clean_time),
                             description = stringResource(
                                 R.string.audio_cache_clean_time_summary,
-                                state.audioCacheCleanTime,
+                                state.audioCacheKeepChapters,
                             ),
-                            value = state.audioCacheCleanTime,
-                            defaultValue = 10,
-                            valueRange = 0f..10080f,
-                            onValueChange = { onIntent(ReadBookIntent.ApplyAudioCacheCleanTime(it)) },
+                            value = state.audioCacheKeepChapters,
+                            defaultValue = ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT,
+                            valueRange = ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN.toFloat()..
+                                ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MAX.toFloat(),
+                            onValueChange = { onIntent(ReadBookIntent.ApplyAudioCacheKeepChapters(it)) },
                         )
                     } else {
                         TinyClickableSettingItem(
@@ -336,7 +337,7 @@ fun ReadAloudConfigContent(
                         )
                         TinyClickableSettingItem(
                             title = stringResource(R.string.audio_cache_clean_time),
-                            onClick = { onIntent(ReadBookIntent.OpenCacheCleanTimePicker) },
+                            onClick = { onIntent(ReadBookIntent.OpenCacheKeepChaptersPicker) },
                         )
                     }
                     TinyClickableSettingItem(

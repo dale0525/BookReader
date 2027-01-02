@@ -213,7 +213,7 @@ class GlobalReadAloudSettingsScreenTest {
             state = GlobalReadAloudSettingsUiState(
                 showUpgradeBanner = true,
                 generalExpanded = true,
-                cacheCleanDays = 30,
+                cacheKeepChapters = 30,
             ),
             onIntent = { intents += it },
         )
@@ -222,7 +222,7 @@ class GlobalReadAloudSettingsScreenTest {
         val list = compose.onNodeWithTag("global_read_aloud_list")
         list.performScrollToNode(hasText(app.getString(R.string.audio_cache_clean_time)))
         compose.onNodeWithText(app.getString(R.string.audio_cache_clean_time)).performClick()
-        assertTrue(intents.contains(GlobalReadAloudSettingsIntent.OpenCacheCleanTimePicker))
+        assertTrue(intents.contains(GlobalReadAloudSettingsIntent.OpenCacheKeepChaptersPicker))
         list.performScrollToNode(hasText(app.getString(R.string.read_aloud_player_background)))
         compose.onNodeWithText(app.getString(R.string.read_aloud_player_background))
             .assertIsDisplayed()

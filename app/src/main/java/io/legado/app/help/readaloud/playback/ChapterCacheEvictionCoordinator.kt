@@ -22,7 +22,7 @@ import splitties.init.appCtx
  * 保护红线（任何淘汰/退出清理都不得越过）：
  * 1. 当前正在播放的章节；
  * 2. 当前章之后的预下载窗口（`current+1 .. current+audioPreDownloadNum`）；
- * 3. 当前正在执行的预缓存任务章节（含 includeNextChapter）；
+ * 3. 当前正在执行的预缓存任务章节；
  * 4. 含 `userLocked == 1` 台词段的章节分析 DB 行及其 segments（普通音频仍按 LRU 淘汰）；
  * 5. 文件修改时间在 [gracePeriodMs] 内的宽限期文件与 `.part` 临时文件；
  * 6. 显式下载区/缓存目录之外的路径永远不删除。
@@ -65,7 +65,7 @@ class ChapterCacheEvictionCoordinator(
         activePlayback = null
     }
 
-    /** 标记正在执行的预缓存任务章节（含预缓存任务的下一章）。 */
+    /** 标记正在执行的预缓存任务章节。 */
     fun setActivePreCache(bookUrl: String, chapterIndices: Set<Int>) {
         activePreCache = bookUrl.takeIf { it.isNotBlank() }?.let { url ->
             url to chapterIndices.filter { it >= 0 }.toSet()

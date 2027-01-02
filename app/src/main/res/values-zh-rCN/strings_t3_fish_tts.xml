@@ -98,9 +98,8 @@
     <string name="read_aloud_precache_action">缓存本章</string>
     <string name="read_aloud_precache_action_ratio">缓存本章 %1$d/%2$d</string>
     <string name="read_aloud_precache_running">缓存中 %1$d/%2$d 句 · 取消</string>
-    <string name="read_aloud_precache_completed">本章已缓存 %1$d/%2$d 句</string>
-    <string name="read_aloud_precache_next_completed">下一章已缓存 %1$d/%2$d 句</string>
-    <string name="read_aloud_precache_next_chapter">顺带缓存下一章</string>
+    <string name="read_aloud_precache_completed">本章音频已缓存（%1$d/%2$d 块）</string>
+    <string name="read_aloud_precache_clear">清除本章缓存</string>
     <string name="read_aloud_precache_failed">缓存失败 %1$d 句，已保留 %2$d/%3$d 句</string>
     <string name="read_aloud_precache_cancelled">已取消缓存，已保留 %1$d/%2$d 句</string>
     <string name="read_aloud_precache_dismiss">关闭提示</string>

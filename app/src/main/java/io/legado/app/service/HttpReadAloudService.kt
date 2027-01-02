@@ -250,6 +250,9 @@ internal fun resolveEnqueuedSegmentIds(
  * 在线朗读
  */
 @SuppressLint("UnsafeOptInUsageError")
+internal fun shouldRecordPreCacheAudioCache(cacheFile: File): Boolean =
+    cacheFile.length() > 0L && !ReadAloudAudioStore.isSilentPlaceholder(cacheFile)
+
 class HttpReadAloudService : BaseReadAloudService(),
     Player.Listener {
     override val useSpeechPlaybackQueue: Boolean = true
@@ -332,6 +335,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     @Volatile
     private var preDownloadCompletedGeneration = -1L
     private var preCacheTask: Coroutine<*>? = null
+    @Volatile
+    private var preCacheTouchChapterAccess: Boolean = false
     private lateinit var preCacheCoordinator: ChapterAudioPreCacheCoordinator
     private var preCacheNotificationShown = false
     private var lastPreCacheNotifyMs = 0L
@@ -851,7 +856,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             IntentAction.preCacheChapter -> startPreCacheChapter(
                 intent.getStringExtra("bookUrl").orEmpty(),
                 intent.getIntExtra("chapterIndex", -1),
-                intent.getBooleanExtra("includeNextChapter", false),
+                intent.getBooleanExtra("touchChapterAccess", false),
             )
 
             IntentAction.cancelPreCacheChapter -> cancelPreCacheChapter()
@@ -875,16 +880,17 @@ class HttpReadAloudService : BaseReadAloudService(),
             maxConcurrency = synthesisConcurrency(),
             onItemCached = { item ->
                 rememberPreCachedFileName("${item.fileName}.mp3")
+                val touch = preCacheTouchChapterAccess
+                Coroutine.async { recordPreCacheAudioCache(item, touch) }
             },
             onStateChanged = { state ->
                 val coordinator = chapterCacheCoordinator
                 if (coordinator != null) {
                     if (state.status == ChapterPreCacheStatus.Running) {
-                        val chapters = buildSet {
-                            add(state.chapterIndex)
-                            if (state.includeNextChapter) add(state.chapterIndex + 1)
-                        }
-                        coordinator.setActivePreCache(state.bookUrl, chapters)
+                        coordinator.setActivePreCache(
+                            state.bookUrl,
+                            setOf(state.chapterIndex),
+                        )
                     } else {
                         coordinator.clearActivePreCache()
                     }
@@ -912,12 +918,12 @@ class HttpReadAloudService : BaseReadAloudService(),
             return Result.failure(NoStackTraceException("预缓存仅支持云端 TTS 引擎"))
         }
         if (hasSpeakFileForBook(item.bookUrl, item.fileName)) {
-            recordPreCacheAudioCache(item)
+            recordPreCacheAudioCache(item, preCacheTouchChapterAccess)
             return Result.success(Unit)
         }
         return withSpeakFileLock(item.fileName) {
             if (hasSpeakFileForBook(item.bookUrl, item.fileName)) {
-                recordPreCacheAudioCache(item)
+                recordPreCacheAudioCache(item, preCacheTouchChapterAccess)
                 return@withSpeakFileLock Result.success(Unit)
             }
             try {
@@ -929,7 +935,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     fileName = item.fileName,
                     bookUrl = item.bookUrl,
                     chapterIndex = item.chapterIndex,
-                    touchChapterAccess = false,
+                    touchChapterAccess = preCacheTouchChapterAccess,
                 ) { output ->
                     cloudTtsAudioSynthesizer.synthesize(
                         engine = cloudEngine,
@@ -956,35 +962,40 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
-    private suspend fun recordPreCacheAudioCache(item: PreCacheCueItem) {
+    private suspend fun recordPreCacheAudioCache(
+        item: PreCacheCueItem,
+        touchChapterAccess: Boolean,
+    ) {
         val coordinator = chapterCacheCoordinator ?: return
         if (item.bookUrl.isBlank() || item.chapterIndex < 0) return
+        // 只登记缓存目录里的真实文件；显式下载区里仅存在同名文件时不得写入 0 字节清单行。
+        val cacheFile = getSpeakFileAsMd5(item.fileName)
+        if (!shouldRecordPreCacheAudioCache(cacheFile)) return
         coordinator.recordAudioCache(
             fileName = item.fileName,
             bookUrl = item.bookUrl,
             chapterIndex = item.chapterIndex,
-            touchChapterAccess = false,
+            sizeBytes = cacheFile.length(),
+            touchChapterAccess = touchChapterAccess,
         )
     }
 
     private fun startPreCacheChapter(
         bookUrl: String,
         chapterIndex: Int,
-        includeNextChapter: Boolean,
+        touchChapterAccess: Boolean,
     ) {
         if (bookUrl.isBlank() || chapterIndex < 0) return
         val previous = preCacheTask
         preCacheTask = null
         previous?.cancel()
-        val generation = preCacheCoordinator.prepareStart(
-            bookUrl, chapterIndex, includeNextChapter,
-        )
+        preCacheTouchChapterAccess = touchChapterAccess
+        val generation = preCacheCoordinator.prepareStart(bookUrl, chapterIndex)
         upPreCacheNotification(preCacheCoordinator.state.value, force = true)
         val task = execute(executeContext = IO) {
             preCacheCoordinator.run(
                 bookUrl = bookUrl,
                 chapterIndex = chapterIndex,
-                includeNextChapter = includeNextChapter,
                 preparedGeneration = generation,
             )
         }
@@ -992,6 +1003,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         task.invokeOnCompletion {
             if (preCacheTask !== task) return@invokeOnCompletion
             preCacheTask = null
+            preCacheTouchChapterAccess = false
             preCacheNotificationShown = false
             notificationManager.cancel(PRE_CACHE_NOTIFICATION_ID)
             stopSelfIfIdle()
@@ -1002,6 +1014,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         preCacheCoordinator.cancel()
         val task = preCacheTask
         preCacheTask = null
+        preCacheTouchChapterAccess = false
         task?.cancel()
         preCacheNotificationShown = false
         notificationManager.cancel(PRE_CACHE_NOTIFICATION_ID)

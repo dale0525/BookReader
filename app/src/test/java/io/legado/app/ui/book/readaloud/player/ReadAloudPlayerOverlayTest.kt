@@ -343,16 +343,24 @@ class ReadAloudPlayerOverlayTest {
                 totalCount = 24,
             )
         )
-        val requests = mutableListOf<Boolean>()
+        var precacheRequests = 0
+        var clearRequests = 0
         setOverlayContent {
             ReadAloudPreCacheStatusBar(
                 preCache = preCache.value,
-                onPreCache = { requests += it },
+                onPreCache = { precacheRequests++ },
                 onCancel = {},
+                onClear = { clearRequests++ },
             )
         }
         compose.onNodeWithText(app.getString(R.string.read_aloud_precache_completed, 24, 24))
             .assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_clear))
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(1, clearRequests)
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_action_ratio, 24, 24))
+            .assertDoesNotExist()
 
         // 失败：保留已缓存句数并可重试。
         compose.runOnIdle {
@@ -369,7 +377,7 @@ class ReadAloudPlayerOverlayTest {
         assertTrue("retry width=${retryBounds.width}", retryBounds.width >= 48.dp)
         assertTrue("retry height=${retryBounds.height}", retryBounds.height >= 48.dp)
         compose.onNodeWithText(app.getString(R.string.retry)).performClick()
-        assertEquals(listOf(false), requests)
+        assertEquals(1, precacheRequests)
 
         // 取消：保留已缓存句数并可重试。
         compose.runOnIdle {
@@ -382,15 +390,14 @@ class ReadAloudPlayerOverlayTest {
         compose.onNodeWithText(app.getString(R.string.read_aloud_precache_cancelled, 10, 24))
             .assertIsDisplayed()
         compose.onNodeWithText(app.getString(R.string.retry)).performClick()
-        assertEquals(listOf(false, false), requests)
+        assertEquals(2, precacheRequests)
 
-        // 空闲：主操作缓存本章，次要操作顺带缓存下一章。
+        // 空闲：仅主操作缓存本章，不再提供下一章入口。
         compose.runOnIdle {
             preCache.value = preCache.value.copy(
                 status = ChapterPreCacheStatus.Idle,
                 cachedCount = 3,
                 totalCount = 24,
-                nextChapterTotalCount = 20,
             )
         }
         compose.onNodeWithText(app.getString(R.string.read_aloud_precache_action_ratio, 3, 24))
@@ -400,32 +407,9 @@ class ReadAloudPlayerOverlayTest {
             .getUnclippedBoundsInRoot()
         assertTrue("primary width=${primaryBounds.width}", primaryBounds.width >= 48.dp)
         assertTrue("primary height=${primaryBounds.height}", primaryBounds.height >= 48.dp)
-        val nextBounds = compose
-            .onNodeWithText(app.getString(R.string.read_aloud_precache_next_chapter))
-            .getUnclippedBoundsInRoot()
-        assertTrue("next width=${nextBounds.width}", nextBounds.width >= 48.dp)
-        assertTrue("next height=${nextBounds.height}", nextBounds.height >= 48.dp)
         compose.onNodeWithText(app.getString(R.string.read_aloud_precache_action_ratio, 3, 24))
             .performClick()
-        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_next_chapter))
-            .performClick()
-        assertEquals(listOf(false, false, false, true), requests)
-
-        // 包含下一章完成时展示两行完成文案。
-        compose.runOnIdle {
-            preCache.value = preCache.value.copy(
-                status = ChapterPreCacheStatus.Completed,
-                cachedCount = 24,
-                includeNextChapter = true,
-                nextChapterCachedCount = 18,
-                nextChapterTotalCount = 20,
-            )
-        }
-        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_completed, 24, 24))
-            .assertIsDisplayed()
-        compose.onNodeWithText(
-            app.getString(R.string.read_aloud_precache_next_completed, 18, 20)
-        ).assertIsDisplayed()
+        assertEquals(3, precacheRequests)
     }
 
     @Test

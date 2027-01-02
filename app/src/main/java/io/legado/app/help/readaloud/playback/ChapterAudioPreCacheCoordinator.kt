@@ -44,15 +44,13 @@ data class ChapterPreCacheState(
     val cachedCount: Int = 0,
     val totalCount: Int = 0,
     val failedCount: Int = 0,
-    val includeNextChapter: Boolean = false,
-    val nextChapterCachedCount: Int = 0,
-    val nextChapterTotalCount: Int = 0,
     val errorMessage: String? = null,
     val probedChapters: Map<ChapterPreCacheKey, ChapterPreCacheState> = emptyMap(),
 ) {
     val isAllCached: Boolean
         get() = totalCount > 0 && cachedCount >= totalCount &&
-            status != ChapterPreCacheStatus.Failed
+            status != ChapterPreCacheStatus.Failed &&
+            status != ChapterPreCacheStatus.Running
 
     fun isActiveFor(bookUrl: String, chapterIndex: Int): Boolean =
         status == ChapterPreCacheStatus.Running &&
@@ -60,22 +58,19 @@ data class ChapterPreCacheState(
 
     fun stateFor(bookUrl: String, chapterIndex: Int): ChapterPreCacheState {
         if (this.bookUrl == bookUrl && this.chapterIndex == chapterIndex) return this
-        if (includeNextChapter && this.bookUrl == bookUrl &&
-            this.chapterIndex >= 0 && chapterIndex == this.chapterIndex + 1
-        ) {
-            return ChapterPreCacheState(
-                bookUrl = bookUrl,
-                chapterIndex = chapterIndex,
-                status = status,
-                cachedCount = nextChapterCachedCount,
-                totalCount = nextChapterTotalCount,
-                includeNextChapter = false,
-            )
-        }
         probedChapters[ChapterPreCacheKey(bookUrl, chapterIndex)]?.let { return it }
         return ChapterPreCacheState(bookUrl = bookUrl, chapterIndex = chapterIndex)
     }
 }
+
+/**
+ * UI 口径的「本章音频已缓存」：空章与运行中绝不判为已缓存，
+ * 否则会隐藏「缓存本章」并开放清除按钮，打断正在进行的预缓存。
+ */
+val ChapterPreCacheState.isChapterAudioCached: Boolean
+    get() = totalCount > 0 &&
+        status != ChapterPreCacheStatus.Running &&
+        (isAllCached || status == ChapterPreCacheStatus.Completed)
 
 /**
  * 预缓存一句所需的全部输入。
@@ -314,10 +309,10 @@ class ChapterAudioPreCacheCoordinator(
         get() = limiter.currentLimit
 
     /** 启动新一章：同步递增代际并取消旧任务，旧章已落盘文件保留。 */
-    fun start(bookUrl: String, chapterIndex: Int, includeNextChapter: Boolean = false) {
-        val gen = beginTask(bookUrl, chapterIndex, includeNextChapter)
+    fun start(bookUrl: String, chapterIndex: Int) {
+        val gen = beginTask(bookUrl, chapterIndex)
         val job = scope.launch {
-            runTask(gen, bookUrl, chapterIndex, includeNextChapter)
+            runTask(gen, bookUrl, chapterIndex)
         }
         synchronized(stateLock) {
             if (generation == gen) taskJob = job else job.cancel()
@@ -328,17 +323,15 @@ class ChapterAudioPreCacheCoordinator(
     fun prepareStart(
         bookUrl: String,
         chapterIndex: Int,
-        includeNextChapter: Boolean = false,
-    ): Long = beginTask(bookUrl, chapterIndex, includeNextChapter)
+    ): Long = beginTask(bookUrl, chapterIndex)
 
     /** 在调用方协程内执行（服务用独立任务槽 Coroutine 持有并取消）。 */
     suspend fun run(
         bookUrl: String,
         chapterIndex: Int,
-        includeNextChapter: Boolean = false,
         preparedGeneration: Long? = null,
     ) {
-        val gen = preparedGeneration ?: beginTask(bookUrl, chapterIndex, includeNextChapter)
+        val gen = preparedGeneration ?: beginTask(bookUrl, chapterIndex)
         val job = currentCoroutineContext()[Job]
         synchronized(stateLock) {
             if (generation != gen) {
@@ -347,7 +340,7 @@ class ChapterAudioPreCacheCoordinator(
             }
             taskJob = job
         }
-        runTask(gen, bookUrl, chapterIndex, includeNextChapter)
+        runTask(gen, bookUrl, chapterIndex)
     }
 
     /** 取消当前任务：立即取消协程与 in-flight 合成，已落盘 `.mp3` 不删除。 */
@@ -384,13 +377,8 @@ class ChapterAudioPreCacheCoordinator(
         val active = synchronized(stateLock) {
             _state.value.takeIf { it.status == ChapterPreCacheStatus.Running }
         }
-        if (active != null) {
-            if (active.bookUrl == bookUrl && active.chapterIndex == chapterIndex) return active
-            if (active.includeNextChapter && active.bookUrl == bookUrl &&
-                active.chapterIndex >= 0 && chapterIndex == active.chapterIndex + 1
-            ) {
-                return active.stateFor(bookUrl, chapterIndex)
-            }
+        if (active != null && active.bookUrl == bookUrl && active.chapterIndex == chapterIndex) {
+            return active
         }
         val snapshot = buildProbeSnapshot(bookUrl, chapterIndex)
         synchronized(stateLock) {
@@ -416,7 +404,6 @@ class ChapterAudioPreCacheCoordinator(
     private fun beginTask(
         bookUrl: String,
         chapterIndex: Int,
-        includeNextChapter: Boolean,
     ): Long {
         val previousJob: Job?
         val gen: Long
@@ -424,7 +411,6 @@ class ChapterAudioPreCacheCoordinator(
             bookUrl = bookUrl,
             chapterIndex = chapterIndex,
             status = ChapterPreCacheStatus.Running,
-            includeNextChapter = includeNextChapter,
         )
         synchronized(stateLock) {
             generation++
@@ -478,7 +464,6 @@ class ChapterAudioPreCacheCoordinator(
         gen: Long,
         bookUrl: String,
         chapterIndex: Int,
-        includeNextChapter: Boolean,
     ) {
         try {
             if (!isCurrent(gen)) return
@@ -495,15 +480,7 @@ class ChapterAudioPreCacheCoordinator(
             updateFor(gen) {
                 it.copy(chapterTitle = plan.chapterTitle, totalCount = plan.items.size)
             }
-            cachePlan(gen, plan, intoNextChapter = false)
-            if (includeNextChapter) {
-                currentCoroutineContext().ensureActive()
-                val nextPlan = loadChapterItems(bookUrl, chapterIndex + 1)
-                if (nextPlan != null) {
-                    updateFor(gen) { it.copy(nextChapterTotalCount = nextPlan.items.size) }
-                    cachePlan(gen, nextPlan, intoNextChapter = true)
-                }
-            }
+            cachePlan(gen, plan)
             updateFor(gen) { current ->
                 if (current.failedCount > 0) {
                     current.copy(
@@ -533,16 +510,12 @@ class ChapterAudioPreCacheCoordinator(
     private suspend fun cachePlan(
         gen: Long,
         plan: PreCacheChapterPlan,
-        intoNextChapter: Boolean,
     ) {
         val cachedFlags = plan.items.map { item ->
             runCatching { isCached(item) }.getOrDefault(false)
         }
         val hits = cachedFlags.count { it }
-        updateFor(gen) { current ->
-            if (intoNextChapter) current.copy(nextChapterCachedCount = hits)
-            else current.copy(cachedCount = hits)
-        }
+        updateFor(gen) { current -> current.copy(cachedCount = hits) }
         plan.items.forEachIndexed { index, item ->
             if (cachedFlags[index]) onItemCached(item)
         }
@@ -557,13 +530,7 @@ class ChapterAudioPreCacheCoordinator(
                         if (synthesizeWithRetry(item)) {
                             onItemCached(item)
                             updateFor(gen) { current ->
-                                if (intoNextChapter) {
-                                    current.copy(
-                                        nextChapterCachedCount = current.nextChapterCachedCount + 1,
-                                    )
-                                } else {
-                                    current.copy(cachedCount = current.cachedCount + 1)
-                                }
+                                current.copy(cachedCount = current.cachedCount + 1)
                             }
                         } else {
                             updateFor(gen) { current ->

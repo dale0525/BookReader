@@ -196,11 +196,17 @@ sealed interface ChapterSpeechPreviewIntent {
     data class CreateCharacter(val name: String) : ChapterSpeechPreviewIntent
     data object SaveSegmentEdit : ChapterSpeechPreviewIntent
     data class ToggleAudition(val segmentId: String) : ChapterSpeechPreviewIntent
-    data class PreCacheChapter(val includeNextChapter: Boolean = false) : ChapterSpeechPreviewIntent
+    data class ReadFromSegment(val segmentId: String) : ChapterSpeechPreviewIntent
+    data object PreCacheChapter : ChapterSpeechPreviewIntent
     data object CancelPreCacheChapter : ChapterSpeechPreviewIntent
+    data object ClearChapterCache : ChapterSpeechPreviewIntent
 }
 
 sealed interface ChapterSpeechPreviewEffect {
     data class ShowToast(val message: String) : ChapterSpeechPreviewEffect
     data object OpenSettings : ChapterSpeechPreviewEffect
+    data class StartReadAloud(
+        val chapterIndex: Int,
+        val chapterPosition: Int,
+    ) : ChapterSpeechPreviewEffect
 }

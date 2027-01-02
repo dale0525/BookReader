@@ -98,9 +98,8 @@
     <string name="read_aloud_precache_action">Pre-cache chapter</string>
     <string name="read_aloud_precache_action_ratio">Pre-cache %1$d/%2$d</string>
     <string name="read_aloud_precache_running">Caching %1$d/%2$d sentences · Cancel</string>
-    <string name="read_aloud_precache_completed">Chapter cached %1$d/%2$d sentences</string>
-    <string name="read_aloud_precache_next_completed">Next chapter cached %1$d/%2$d sentences</string>
-    <string name="read_aloud_precache_next_chapter">Pre-cache next chapter too</string>
+    <string name="read_aloud_precache_completed">Chapter audio cached: %1$d/%2$d (blocks)</string>
+    <string name="read_aloud_precache_clear">Clear chapter cache</string>
     <string name="read_aloud_precache_failed">Failed %1$d sentences; kept %2$d/%3$d</string>
     <string name="read_aloud_precache_cancelled">Caching cancelled; kept %1$d/%2$d</string>
     <string name="read_aloud_precache_dismiss">Dismiss hint</string>

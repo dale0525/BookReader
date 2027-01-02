@@ -94,7 +94,7 @@ data class GlobalReadAloudSettingsUiState(
     val preDownloadNum: Int = 10,
     val paragraphInterval: Int = 0,
     val cacheSizeBytes: Long = 0L,
-    val cacheCleanDays: Int = 10,
+    val cacheKeepChapters: Int = ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT,
     val generalExpanded: Boolean = false,
     val defaultInterface: String = "classic",
     val readChapterTitle: Boolean = true,
@@ -139,8 +139,8 @@ sealed interface GlobalReadAloudSettingsIntent {
     data class SetMediaButtonPerNext(val value: Boolean) : GlobalReadAloudSettingsIntent
     data class SetAndroidMediaControl(val value: Boolean) : GlobalReadAloudSettingsIntent
     data class SetSystemMediaCompat(val value: Boolean) : GlobalReadAloudSettingsIntent
-    data object OpenCacheCleanTimePicker : GlobalReadAloudSettingsIntent
-    data class SetCacheCleanDays(val value: Int) : GlobalReadAloudSettingsIntent
+    data object OpenCacheKeepChaptersPicker : GlobalReadAloudSettingsIntent
+    data class SetCacheKeepChapters(val value: Int) : GlobalReadAloudSettingsIntent
     data object DismissUpgradeBanner : GlobalReadAloudSettingsIntent
     data object FocusGatewayConfig : GlobalReadAloudSettingsIntent
 }
@@ -918,10 +918,10 @@ private fun PlaybackCacheCard(
             title = stringResource(R.string.audio_cache_clean_time),
             trailing = stringResource(
                 R.string.global_read_aloud_cache_clean_value,
-                state.cacheCleanDays,
+                state.cacheKeepChapters,
             ),
             onClick = {
-                onIntent(GlobalReadAloudSettingsIntent.OpenCacheCleanTimePicker)
+                onIntent(GlobalReadAloudSettingsIntent.OpenCacheKeepChaptersPicker)
             },
         )
         SettingsDivider()
@@ -930,7 +930,7 @@ private fun PlaybackCacheCard(
             trailing = stringResource(
                 R.string.global_read_aloud_cache_summary,
                 TtsCacheViewModel.formatSize(state.cacheSizeBytes),
-                state.cacheCleanDays,
+                state.cacheKeepChapters,
             ),
             onClick = { onIntent(GlobalReadAloudSettingsIntent.OpenCacheManagement) },
         )

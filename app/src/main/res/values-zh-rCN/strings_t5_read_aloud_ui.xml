@@ -43,8 +43,8 @@
     <string name="global_read_aloud_paragraph_interval">段间停顿</string>
     <string name="global_read_aloud_paragraph_interval_value">%1$d 毫秒</string>
     <string name="global_read_aloud_cache_manage">缓存管理与清理</string>
-    <string name="global_read_aloud_cache_summary">%1$s · 保留 %2$d 分钟</string>
-    <string name="global_read_aloud_cache_clean_value">%1$d 分钟</string>
+    <string name="global_read_aloud_cache_summary">%1$s · 每本书最多保留最近 %2$d 章的音频与台词分段缓存</string>
+    <string name="global_read_aloud_cache_clean_value">%1$d 章</string>
     <string name="global_read_aloud_general_behavior">常规播放行为</string>
     <string name="global_read_aloud_general_summary">界面、章节标题、悬浮胶囊</string>
     <string name="global_read_aloud_fullscreen">默认进入全屏听书界面</string>
@@ -69,11 +69,10 @@
     <string name="book_read_aloud_precache_progress">%1$d/%2$d 块</string>
     <string name="book_read_aloud_precache_idle">尚未缓存</string>
     <string name="book_read_aloud_precache_done">已缓存</string>
-    <string name="book_read_aloud_precache_done_progress">已缓存 · %1$d/%2$d 块</string>
+    <string name="book_read_aloud_precache_done_progress">本章音频已缓存（%1$d/%2$d 块）</string>
     <string name="book_read_aloud_precache_action">缓存本章</string>
-    <string name="book_read_aloud_precache_recache">重新缓存</string>
     <string name="book_read_aloud_precache_cancel">取消缓存</string>
-    <string name="book_read_aloud_precache_next">顺带缓存下一章</string>
+    <string name="book_read_aloud_precache_clear">清除本章缓存</string>
     <string name="book_read_aloud_speed">倍速</string>
     <string name="book_read_aloud_timer">定时关闭</string>
     <string name="book_read_aloud_timer_off">未开启</string>
@@ -117,6 +116,7 @@
     <string name="voice_picker_filter_female">女声</string>
 
     <string name="speech_preview_merge_group_header">智能合并 · %1$d 段</string>
+    <string name="speech_preview_read_from_here">从此处朗读</string>
     <string name="cast_voice_picker_entry">选择音色</string>
     <string name="read_aloud_voice_select_failed">切换音色失败，请重试</string>
     <string name="read_aloud_gateway_guidance">请填写网关地址与 API Key 启用 AI 朗读</string>

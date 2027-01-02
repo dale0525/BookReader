@@ -148,8 +148,8 @@ fun GlobalReadAloudSettingsRouteScreen(
                 GlobalReadAloudSettingsIntent.OpenParagraphIntervalPicker -> {
                     numberSheet = NumberSheetKind.ParagraphInterval
                 }
-                GlobalReadAloudSettingsIntent.OpenCacheCleanTimePicker -> {
-                    numberSheet = NumberSheetKind.CacheCleanTime
+                GlobalReadAloudSettingsIntent.OpenCacheKeepChaptersPicker -> {
+                    numberSheet = NumberSheetKind.CacheKeepChapters
                 }
                 GlobalReadAloudSettingsIntent.FocusGatewayConfig -> {
                     focusGatewayRequest += 1
@@ -189,19 +189,20 @@ fun GlobalReadAloudSettingsRouteScreen(
                 onDismissRequest = { numberSheet = null },
             )
         }
-        NumberSheetKind.CacheCleanTime -> {
+        NumberSheetKind.CacheKeepChapters -> {
             ReadAloudNumberConfigSheet(
                 show = true,
                 title = stringResource(R.string.audio_cache_clean_time),
                 description = stringResource(
                     R.string.audio_cache_clean_time_summary,
-                    state.cacheCleanDays,
+                    state.cacheKeepChapters,
                 ),
-                value = state.cacheCleanDays,
-                defaultValue = 10,
-                valueRange = 0f..10080f,
+                value = state.cacheKeepChapters,
+                defaultValue = ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_DEFAULT,
+                valueRange = ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN.toFloat()..
+                    ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MAX.toFloat(),
                 onValueChange = {
-                    viewModel.onIntent(GlobalReadAloudSettingsIntent.SetCacheCleanDays(it))
+                    viewModel.onIntent(GlobalReadAloudSettingsIntent.SetCacheKeepChapters(it))
                 },
                 onDismissRequest = { numberSheet = null },
             )
@@ -291,4 +292,4 @@ fun GlobalReadAloudSettingsRouteScreen(
     )
 }
 
-private enum class NumberSheetKind { PreDownload, ParagraphInterval, CacheCleanTime }
+private enum class NumberSheetKind { PreDownload, ParagraphInterval, CacheKeepChapters }

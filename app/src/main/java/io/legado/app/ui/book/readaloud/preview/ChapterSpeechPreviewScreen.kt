@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +70,7 @@ import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.help.readaloud.playback.ChapterPreCacheState
 import io.legado.app.help.readaloud.playback.ChapterPreCacheStatus
+import io.legado.app.help.readaloud.playback.isChapterAudioCached
 import io.legado.app.ui.theme.LegadoTheme
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -95,6 +97,8 @@ fun ChapterSpeechPreviewScreen(
     initialParagraphIndex: Int? = null,
     onBackClick: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onStartReadAloud: (bookUrl: String, chapterIndex: Int, chapterPosition: Int) -> Unit =
+        { _, _, _ -> },
 ) {
     ChapterSpeechPreviewRoute(
         bookUrl = bookUrl,
@@ -103,6 +107,7 @@ fun ChapterSpeechPreviewScreen(
         initialParagraphIndex = initialParagraphIndex,
         onBackClick = onBackClick,
         onOpenSettings = onOpenSettings,
+        onStartReadAloud = onStartReadAloud,
     )
 }
 
@@ -114,6 +119,7 @@ private fun ChapterSpeechPreviewRoute(
     initialParagraphIndex: Int?,
     onBackClick: () -> Unit,
     onOpenSettings: () -> Unit,
+    onStartReadAloud: (bookUrl: String, chapterIndex: Int, chapterPosition: Int) -> Unit,
 ) {
     val viewModel: ChapterSpeechPreviewViewModel = org.koin.androidx.compose.koinViewModel(
         key = "ChapterSpeechPreview:${bookUrl}:$chapterIndex:${initialSegmentId.orEmpty()}:${initialParagraphIndex ?: -1}",
@@ -133,6 +139,9 @@ private fun ChapterSpeechPreviewRoute(
         effects = viewModel.effects,
         onBackClick = onBackClick,
         onOpenSettings = onOpenSettings,
+        onStartReadAloud = { targetChapterIndex, chapterPosition ->
+            onStartReadAloud(bookUrl, targetChapterIndex, chapterPosition)
+        },
     )
 }
 
@@ -147,13 +156,19 @@ fun ChapterSpeechPreviewScreen(
     effects: Flow<ChapterSpeechPreviewEffect> = emptyFlow(),
     onBackClick: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onStartReadAloud: (chapterIndex: Int, chapterPosition: Int) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
+    val currentOnStartReadAloud by rememberUpdatedState(onStartReadAloud)
     LaunchedEffect(effects, context) {
         effects.collect { effect ->
             when (effect) {
                 is ChapterSpeechPreviewEffect.ShowToast -> context.toastOnUi(effect.message)
                 ChapterSpeechPreviewEffect.OpenSettings -> onOpenSettings()
+                is ChapterSpeechPreviewEffect.StartReadAloud -> currentOnStartReadAloud(
+                    effect.chapterIndex,
+                    effect.chapterPosition,
+                )
             }
         }
     }
@@ -202,23 +217,25 @@ fun ChapterSpeechPreviewScreen(
                     )
                 },
                 actions = {
-                    val preCacheLabel = stringResource(R.string.read_aloud_precache_action)
-                    Box(
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .size(48.dp)
-                            .semantics { contentDescription = preCacheLabel }
-                            .clickable(role = Role.Button) {
-                                onIntent(ChapterSpeechPreviewIntent.PreCacheChapter())
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = null,
-                            tint = LegadoTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(24.dp),
-                        )
+                    if (!state.preCache.isChapterAudioCached) {
+                        val preCacheLabel = stringResource(R.string.read_aloud_precache_action)
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .size(48.dp)
+                                .semantics { contentDescription = preCacheLabel }
+                                .clickable(role = Role.Button) {
+                                    onIntent(ChapterSpeechPreviewIntent.PreCacheChapter)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = null,
+                                tint = LegadoTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
                     TopBarActionButton(
                         onClick = {
@@ -386,6 +403,13 @@ fun ChapterSpeechPreviewScreen(
                                                     )
                                                 )
                                             },
+                                            onReadFromHereClick = {
+                                                onIntent(
+                                                    ChapterSpeechPreviewIntent.ReadFromSegment(
+                                                        segment.id
+                                                    )
+                                                )
+                                            },
                                         )
                                     }
                                 }
@@ -469,7 +493,7 @@ private fun SpeechPreviewPreCacheRow(
                             preCache.totalCount,
                         ),
                         actionLabel = stringResource(R.string.retry),
-                        onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter()) },
+                        onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter) },
                     )
                 }
 
@@ -481,11 +505,11 @@ private fun SpeechPreviewPreCacheRow(
                             preCache.totalCount,
                         ),
                         actionLabel = stringResource(R.string.retry),
-                        onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter()) },
+                        onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter) },
                     )
                 }
 
-                preCache.isAllCached || status == ChapterPreCacheStatus.Completed -> {
+                preCache.isChapterAudioCached -> {
                     Column(
                         modifier = Modifier.padding(vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -499,17 +523,13 @@ private fun SpeechPreviewPreCacheRow(
                             style = LegadoTheme.typography.labelMedium,
                             color = colors.onSurfaceVariant,
                         )
-                        if (preCache.includeNextChapter && preCache.nextChapterTotalCount > 0) {
-                            Text(
-                                text = stringResource(
-                                    R.string.read_aloud_precache_next_completed,
-                                    preCache.nextChapterCachedCount,
-                                    preCache.nextChapterTotalCount,
-                                ),
-                                style = LegadoTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
+                        SpeechPreviewPreCacheMessageAction(
+                            message = null,
+                            actionLabel = stringResource(R.string.read_aloud_precache_clear),
+                            onAction = {
+                                onIntent(ChapterSpeechPreviewIntent.ClearChapterCache)
+                            },
+                        )
                     }
                 }
 
@@ -526,11 +546,7 @@ private fun SpeechPreviewPreCacheRow(
                     SpeechPreviewPreCacheMessageAction(
                         message = null,
                         actionLabel = label,
-                        onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter()) },
-                        secondaryLabel = stringResource(R.string.read_aloud_precache_next_chapter),
-                        onSecondaryAction = {
-                            onIntent(ChapterSpeechPreviewIntent.PreCacheChapter(true))
-                        },
+                        onAction = { onIntent(ChapterSpeechPreviewIntent.PreCacheChapter) },
                     )
                 }
             }
@@ -891,6 +907,7 @@ private fun SpeechPreviewSegmentCard(
     enableSpeechEmotion: Boolean,
     onClick: () -> Unit,
     onAuditionClick: () -> Unit,
+    onReadFromHereClick: () -> Unit,
 ) {
     val colors = LegadoTheme.colorScheme
     val isDark = LegadoTheme.isDark
@@ -921,12 +938,15 @@ private fun SpeechPreviewSegmentCard(
         color = container,
         border = BorderStroke(borderWidth, borderColor),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 6.dp),
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1046,12 +1066,32 @@ private fun SpeechPreviewSegmentCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            SpeechAuditionButton(
-                isPlaying = isPlaying,
-                isLoading = isLoadingVoice,
-                onClick = onAuditionClick,
-            )
+                Spacer(Modifier.width(8.dp))
+                SpeechAuditionButton(
+                    isPlaying = isPlaying,
+                    isLoading = isLoadingVoice,
+                    onClick = onAuditionClick,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clickable(role = Role.Button, onClick = onReadFromHereClick)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.speech_preview_read_from_here),
+                        style = LegadoTheme.typography.labelMedium,
+                        color = colors.primary,
+                    )
+                }
+            }
         }
     }
 }

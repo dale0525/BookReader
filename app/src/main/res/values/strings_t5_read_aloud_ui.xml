@@ -43,8 +43,8 @@
     <string name="global_read_aloud_paragraph_interval">Paragraph pause</string>
     <string name="global_read_aloud_paragraph_interval_value">%1$d ms</string>
     <string name="global_read_aloud_cache_manage">Cache management</string>
-    <string name="global_read_aloud_cache_summary">%1$s · keep %2$d min</string>
-    <string name="global_read_aloud_cache_clean_value">%1$d min</string>
+    <string name="global_read_aloud_cache_summary">%1$s · each book keeps the latest %2$d (chapters, audio + line-segment cache)</string>
+    <string name="global_read_aloud_cache_clean_value">%1$d (chapters)</string>
     <string name="global_read_aloud_general_behavior">General playback behavior</string>
     <string name="global_read_aloud_general_summary">Interface, chapter title, floating capsule</string>
     <string name="global_read_aloud_fullscreen">Default to fullscreen player</string>
@@ -69,11 +69,10 @@
     <string name="book_read_aloud_precache_progress">%1$d/%2$d blocks</string>
     <string name="book_read_aloud_precache_idle">Not cached</string>
     <string name="book_read_aloud_precache_done">Cached</string>
-    <string name="book_read_aloud_precache_done_progress">Cached · %1$d/%2$d blocks</string>
+    <string name="book_read_aloud_precache_done_progress">Chapter audio cached: %1$d/%2$d (blocks)</string>
     <string name="book_read_aloud_precache_action">Pre-cache</string>
-    <string name="book_read_aloud_precache_recache">Pre-cache again</string>
     <string name="book_read_aloud_precache_cancel">Cancel</string>
-    <string name="book_read_aloud_precache_next">Also pre-cache next chapter</string>
+    <string name="book_read_aloud_precache_clear">Clear chapter cache</string>
     <string name="book_read_aloud_speed">Speed</string>
     <string name="book_read_aloud_timer">Timer</string>
     <string name="book_read_aloud_timer_off">Off</string>
@@ -117,6 +116,7 @@
     <string name="voice_picker_filter_female">Female</string>
 
     <string name="speech_preview_merge_group_header">Smart merge · %1$d lines</string>
+    <string name="speech_preview_read_from_here">Read from here</string>
     <string name="cast_voice_picker_entry">Choose voice</string>
     <string name="read_aloud_voice_select_failed">Couldn\'t switch voice. Try again.</string>
     <string name="read_aloud_gateway_guidance">Configure gateway URL and API key to enable AI reading</string>

@@ -64,6 +64,7 @@ class ChapterSpeechPreviewScreenTest {
         effects: Flow<ChapterSpeechPreviewEffect> = emptyFlow(),
         onBackClick: () -> Unit = {},
         onOpenSettings: () -> Unit = {},
+        onStartReadAloud: (Int, Int) -> Unit = { _, _ -> },
     ) {
         compose.setContent {
             CompositionLocalProvider(LocalInspectionMode provides true) {
@@ -74,6 +75,7 @@ class ChapterSpeechPreviewScreenTest {
                         effects = effects,
                         onBackClick = onBackClick,
                         onOpenSettings = onOpenSettings,
+                        onStartReadAloud = onStartReadAloud,
                     )
                 }
             }
@@ -472,7 +474,7 @@ class ChapterSpeechPreviewScreenTest {
         assertTrue("width=${bounds.width}", bounds.width >= 48.dp)
         assertTrue("height=${bounds.height}", bounds.height >= 48.dp)
         cache.performClick()
-        assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter()))
+        assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter))
     }
 
     @Test
@@ -504,13 +506,10 @@ class ChapterSpeechPreviewScreenTest {
                 }
             }
         }
-        // 空闲：展示比例主操作与「顺带缓存下一章」次要操作。
+        // 空闲：仅展示比例主操作，不再提供「顺带缓存下一章」。
         compose.onNodeWithText(app.getString(R.string.read_aloud_precache_action_ratio, 3, 24))
             .performClick()
-        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_next_chapter))
-            .performClick()
-        assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter()))
-        assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter(true)))
+        assertTrue(intents.contains(ChapterSpeechPreviewIntent.PreCacheChapter))
 
         // 正在缓存：展示进度文案，点击取消。
         compose.runOnIdle {
@@ -541,6 +540,9 @@ class ChapterSpeechPreviewScreenTest {
         }
         compose.onNodeWithText(app.getString(R.string.read_aloud_precache_completed, 24, 24))
             .assertExists()
+        compose.onNodeWithText(app.getString(R.string.read_aloud_precache_clear))
+            .performClick()
+        assertTrue(intents.contains(ChapterSpeechPreviewIntent.ClearChapterCache))
 
         // 失败：保留已缓存句数并提供重试。
         compose.runOnIdle {
@@ -605,7 +607,6 @@ class ChapterSpeechPreviewScreenTest {
         )
         listOf(
             app.getString(R.string.read_aloud_precache_action_ratio, 3, 24),
-            app.getString(R.string.read_aloud_precache_next_chapter),
         ).forEach { label ->
             val bounds = compose.onNodeWithText(label).getUnclippedBoundsInRoot()
             assertTrue("$label width=${bounds.width}", bounds.width >= 48.dp)
@@ -698,5 +699,45 @@ class ChapterSpeechPreviewScreenTest {
                 globalDefaultTtsEngine = "42",
             ),
         )
+    }
+
+    @Test
+    fun `read from here emits segment intent without opening editor`() {
+        val app = setUpApp()
+        val intents = mutableListOf<ChapterSpeechPreviewIntent>()
+        setScreenContent(
+            state = sampleState(segments = sampleSegments()),
+            onIntent = { intents += it },
+        )
+        val label = app.getString(R.string.speech_preview_read_from_here)
+        compose.onAllNodesWithText(label)[0].performClick()
+        assertEquals(
+            listOf<ChapterSpeechPreviewIntent>(
+                ChapterSpeechPreviewIntent.ReadFromSegment("seg-narrator")
+            ),
+            intents,
+        )
+        compose.onNodeWithText("第一句旁白。").performClick()
+        assertTrue(intents.contains(ChapterSpeechPreviewIntent.OpenSegmentEditor("seg-narrator")))
+    }
+
+    @Test
+    fun `start read aloud effect reports segment chapter position`() {
+        setUpApp()
+        val started = mutableListOf<Pair<Int, Int>>()
+        setScreenContent(
+            state = sampleState(segments = sampleSegments()),
+            effects = flowOf(
+                ChapterSpeechPreviewEffect.StartReadAloud(
+                    chapterIndex = 2,
+                    chapterPosition = 345,
+                )
+            ),
+            onStartReadAloud = { chapterIndex, position ->
+                started += chapterIndex to position
+            },
+        )
+        compose.waitForIdle()
+        assertEquals(listOf(2 to 345), started)
     }
 }
