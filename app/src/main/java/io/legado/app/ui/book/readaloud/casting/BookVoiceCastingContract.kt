@@ -11,6 +11,16 @@ data class BookVoiceCastingUiState(
     val isLoading: Boolean = true,
     val items: ImmutableList<VoiceCastingItemUi> = persistentListOf(),
     val voices: ImmutableList<VoiceOptionUi> = persistentListOf(),
+    val canMergeCharacters: Boolean = false,
+    val mergeFlow: MergeCharactersFlowUi? = null,
+)
+
+@Stable
+data class MergeCharactersFlowUi(
+    val sourceId: String = "",
+    val targetId: String = "",
+    val confirming: Boolean = false,
+    val isMerging: Boolean = false,
 )
 
 @Stable
@@ -31,6 +41,10 @@ data class VoiceCastingItemUi(
     val voiceId: String = "",
     val voiceName: String = "",
     val voiceAvailable: Boolean = false,
+    /** 未做单书覆盖时，跟随全局该槽位的全局默认音色名（仅展示，不写入本书绑定）。 */
+    val globalVoiceName: String = "",
+    /** 是否为活跃具名角色，可作为合并角色的源/目标候选。 */
+    val canMerge: Boolean = false,
     val chapterCount: Int = 0,
     val lineCount: Int = 0,
     /** 拖动排序位（0 = 没排过，按男女主/男女配的档次默认放置）。 */
@@ -62,6 +76,22 @@ sealed interface BookVoiceCastingIntent {
 
     /** 旁白行展开编辑后保存的音色；空串 = 取消绑定，回到朗读引擎自己的默认发音人。 */
     data class SetNarratorVoice(val voiceId: String) : BookVoiceCastingIntent
+
+    /** 设置旁白或通用角色定位槽位的单书音色覆盖。 */
+    data class SetSlotVoice(val subjectType: String, val voiceId: String) : BookVoiceCastingIntent
+
+    /** 删除指定槽位的单书绑定，恢复跟随全局默认音色。 */
+    data class RestoreFollowGlobal(
+        val subjectType: String,
+        val subjectId: String,
+    ) : BookVoiceCastingIntent
+
+    data object OpenMergeCharacters : BookVoiceCastingIntent
+    data object DismissMergeCharacters : BookVoiceCastingIntent
+    data class SelectMergeSource(val characterId: String) : BookVoiceCastingIntent
+    data class SelectMergeTarget(val characterId: String) : BookVoiceCastingIntent
+    data object ProceedToMergeConfirm : BookVoiceCastingIntent
+    data object ConfirmMergeCharacters : BookVoiceCastingIntent
 
     /** 人物拖动排序：松手时把当前显示顺序（角色 id）整表写回。 */
     data class SaveCharacterOrder(val characterIds: List<String>) : BookVoiceCastingIntent

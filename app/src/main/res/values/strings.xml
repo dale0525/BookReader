@@ -3715,4 +3715,37 @@
     <string name="bubble_help_body">A book source writes a comment entry as &lt;img src=“dp:12,{...}”&gt;; 12 replaces ${num} in the template. ${color} is replaced with the color configured above (status=emphasis uses the emphasis color). Packages may also ship images and fonts in assets/ and reference them as asset://name.</string>
     <string name="hyper_os4_components">HyperOS 4 components</string>
     <string name="hyper_os4_components_summary">Use the glass top app bar, tabs and dropdowns in the Miuix theme. Requires Android 13 and system blur.</string>
+    <string name="global_default_casting_title">Global default character voices</string>
+    <string name="global_default_casting_entry_summary">Default narrator, male, female and unknown role voices; each book can override them</string>
+    <string name="global_default_casting_configured_count">%1$d/4 set</string>
+    <string name="global_default_casting_screen_summary">Applies to all books by default. Character voices in a specific book can override these defaults.</string>
+    <string name="global_default_casting_slot_narrator">Default narrator</string>
+    <string name="global_default_casting_slot_male">Generic male voice</string>
+    <string name="global_default_casting_slot_female">Generic female voice</string>
+    <string name="global_default_casting_slot_unknown">Default voice for unknown roles</string>
+    <string name="global_default_casting_clear_desc">Clear default voice for %1$s</string>
+    <string name="book_voice_casting_scope_only">Applies to this book only</string>
+    <string name="book_casting_follow_global">Follow global</string>
+    <string name="book_casting_book_override">Book override</string>
+    <string name="book_casting_follow_global_voice">Following global: %1$s</string>
+    <string name="book_casting_restore_follow_global">Follow global again</string>
+    <string name="book_casting_restore_follow_global_desc">Remove book override for %1$s and follow global default</string>
+    <string name="merge_characters_entry">Merge characters</string>
+    <string name="merge_characters_unavailable_hint">At least 2 active named characters are needed to merge</string>
+    <string name="merge_characters_source_label">Source character (merged away)</string>
+    <string name="merge_characters_target_label">Target main character</string>
+    <string name="merge_characters_confirm_title">Confirm character merge</string>
+    <string name="merge_characters_confirm_summary">Merge \"%1$s\" into \"%2$s\"?</string>
+    <string name="merge_characters_consequence_1">1. Keep the target\'s name and voice (inherits the source voice if the target has none).</string>
+    <string name="merge_characters_consequence_2">2. The source name and its aliases join the target\'s aliases and merge automatically in future chapters.</string>
+    <string name="merge_characters_consequence_3">3. Cached dialogue assignments migrate to the target character.</string>
+    <string name="merge_characters_consequence_4">4. The source character is removed from the list. This cannot be undone.</string>
+    <string name="merge_characters_confirm_action">Merge</string>
+    <string name="merge_characters_merging">Merging…</string>
+    <string name="merge_characters_success">Characters merged</string>
+    <string name="merge_characters_invalid_selection">Select two different characters to merge</string>
+    <string name="merge_characters_rejected_self">Cannot merge a character into itself</string>
+    <string name="merge_characters_rejected_missing">Character no longer exists. Refresh and try again.</string>
+    <string name="merge_characters_rejected_target_inactive">Target character is not active</string>
+    <string name="merge_characters_rejected_cross_book">Cannot merge characters from different books</string>
 </resources>

@@ -47,6 +47,7 @@ fun GlobalReadAloudSettingsRouteScreen(
     onOpenVoiceLibrary: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onOpenTtsCache: () -> Unit,
+    onOpenGlobalDefaultCasting: () -> Unit = {},
 ) {
     val viewModel: GlobalReadAloudSettingsViewModel = koinViewModel()
     val cloudTtsViewModel: CloudTtsViewModel = koinViewModel()
@@ -137,6 +138,7 @@ fun GlobalReadAloudSettingsRouteScreen(
                     pickerVisible = true
                 }
                 GlobalReadAloudSettingsIntent.OpenVoiceLibrary -> onOpenVoiceLibrary()
+                GlobalReadAloudSettingsIntent.OpenGlobalDefaultCasting -> onOpenGlobalDefaultCasting()
                 GlobalReadAloudSettingsIntent.OpenAiModel -> onOpenAiSettings()
                 GlobalReadAloudSettingsIntent.OpenCacheManagement -> {
                     viewModel.onIntent(intent)

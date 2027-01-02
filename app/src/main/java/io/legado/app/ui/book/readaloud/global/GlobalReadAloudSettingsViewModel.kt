@@ -82,6 +82,16 @@ class GlobalReadAloudSettingsViewModel(
             val size = withContext(Dispatchers.IO) { computeCacheSize() }
             _uiState.update { it.copy(cacheSizeBytes = size) }
         }
+        viewModelScope.launch {
+            voiceGateway.observeGlobalBindings().collect { bindings ->
+                val count = GlobalDefaultCastingSubjects.count { subject ->
+                    bindings.any {
+                        it.subjectType == subject && it.subjectId == subject && it.voiceId.isNotBlank()
+                    }
+                }
+                _uiState.update { it.copy(defaultCastingConfiguredCount = count) }
+            }
+        }
     }
 
     fun onIntent(intent: GlobalReadAloudSettingsIntent) {

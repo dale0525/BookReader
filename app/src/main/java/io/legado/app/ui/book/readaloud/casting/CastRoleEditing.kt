@@ -241,6 +241,7 @@ fun CastNarratorEditorPanel(
     onSave: (String) -> Unit,
     onCancel: () -> Unit,
     onBrowseFishVoice: (() -> Unit)? = null,
+    defaultLabel: String? = null,
 ) {
     val context = LocalContext.current
     // 旁白音色绑定被外部更新（选用并锁定 Fish 在线音色）后刷新草稿，
@@ -250,7 +251,7 @@ fun CastNarratorEditorPanel(
         mutableStateOf(item.voiceName)
     }
     var expandedRow by remember(item.subjectId) { mutableStateOf<String?>(null) }
-    val defaultLabel = stringResource(R.string.cast_narrator_voice_default)
+    val defaultLabel = defaultLabel ?: stringResource(R.string.cast_narrator_voice_default)
     val options = remember(voices, defaultLabel) {
         listOf(CastOption("", defaultLabel)) +
             voices.filter { it.selectable }.map { voice ->

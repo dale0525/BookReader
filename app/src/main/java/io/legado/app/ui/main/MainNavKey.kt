@@ -326,6 +326,10 @@ data object MainRouteAllBookmark : MainRoute
 @Serializable
 data object MainRouteGlobalReadAloudSettings : MainRoute
 
+/** 全局默认人物配音（默认旁白、通用男/女声、未知角色默认音色）。 */
+@Serializable
+data object MainRouteGlobalDefaultCasting : MainRoute
+
 @Serializable
 data object MainRouteAbout : MainRoute
 

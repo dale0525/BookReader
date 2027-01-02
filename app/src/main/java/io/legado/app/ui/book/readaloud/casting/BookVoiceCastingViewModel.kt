@@ -9,8 +9,10 @@ import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
+import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechIdentity
+import io.legado.app.domain.usecase.MergeBookCharactersResult
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.help.readaloud.cast.CastVoicePicker
 import io.legado.app.utils.GSON
@@ -36,6 +38,13 @@ class BookVoiceCastingViewModel(
     private val bookUrl: String,
     private val bookKnowledgeGateway: BookKnowledgeGateway,
     private val voiceGateway: ReadAloudVoiceGateway,
+    private val mergeCharacters: suspend (
+        bookUrl: String,
+        sourceCharacterId: String,
+        targetCharacterId: String,
+    ) -> MergeBookCharactersResult = { _, _, _ ->
+        MergeBookCharactersResult.Failed(IllegalStateException("merge use case unavailable"))
+    },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BookVoiceCastingUiState(bookUrl = bookUrl))
@@ -50,6 +59,8 @@ class BookVoiceCastingViewModel(
     private var orphanRows: List<BookCastStore.BookCharacterRow> = emptyList()
     private var voices: List<ReadAloudVoice> = emptyList()
     private var bindings: List<BookVoiceBinding> = emptyList()
+    private var globalBindings: List<GlobalVoiceBinding> = emptyList()
+    private var mergeInFlight: Boolean = false
 
     private var loadJob: Job? = null
 
@@ -66,7 +77,31 @@ class BookVoiceCastingViewModel(
     fun onIntent(intent: BookVoiceCastingIntent) {
         when (intent) {
             BookVoiceCastingIntent.Refresh -> load()
-            is BookVoiceCastingIntent.SetNarratorVoice -> setNarratorVoice(intent.voiceId)
+            is BookVoiceCastingIntent.SetNarratorVoice -> setSlotVoice(
+                BookVoiceBinding.SUBJECT_NARRATOR,
+                intent.voiceId,
+            )
+            is BookVoiceCastingIntent.SetSlotVoice -> setSlotVoice(intent.subjectType, intent.voiceId)
+            is BookVoiceCastingIntent.RestoreFollowGlobal -> {
+                restoreFollowGlobal(intent.subjectType, intent.subjectId)
+            }
+            BookVoiceCastingIntent.OpenMergeCharacters -> openMergeDialog()
+            BookVoiceCastingIntent.DismissMergeCharacters -> {
+                if (_uiState.value.mergeFlow?.isMerging != true) {
+                    _uiState.update { it.copy(mergeFlow = null) }
+                }
+            }
+            is BookVoiceCastingIntent.SelectMergeSource -> selectMergeSource(intent.characterId)
+            is BookVoiceCastingIntent.SelectMergeTarget -> selectMergeTarget(intent.characterId)
+            BookVoiceCastingIntent.ProceedToMergeConfirm -> proceedToMergeConfirm()
+            BookVoiceCastingIntent.ConfirmMergeCharacters -> {
+                val flow = _uiState.value.mergeFlow
+                if (flow != null && !flow.isMerging && !mergeInFlight) {
+                    viewModelScope.launch {
+                        executeCharacterMerge(flow.sourceId, flow.targetId)
+                    }
+                }
+            }
             is BookVoiceCastingIntent.SaveCharacterOrder -> saveCharacterOrder(intent.characterIds)
             is BookVoiceCastingIntent.SetAvatar -> setAvatar(intent.characterId, intent.avatarUri)
             is BookVoiceCastingIntent.AddAndLockFishAudioVoice -> addAndLockFishAudioVoice(intent)
@@ -79,26 +114,18 @@ class BookVoiceCastingViewModel(
         loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             try {
-                val (liveProfiles, castRowsById) = withContext(Dispatchers.IO) {
-                    // 人物档案与配音角色是同一批人：rowsForBook 会双向补齐缺的那一边
-                    // （只有档案的补成角色、只有角色的补出档案），所以先跑它再读列表，
-                    // 否则老角色会在这页显示成「还没有人物档案」。
-                    val rows = BookCastStore.rowsForBook(bookUrl).associateBy { it.id }
-                    // 取满 500（与 prune/ensure 那几处同一口径）：DAO 是 `order by updatedAt desc
-                    // limit :limit`，要的少了就把最久没动过的角色静默截掉，而每分配一章都可能多建几条。
-                    bookKnowledgeGateway.getCharacterProfiles(bookUrl, 500)
-                        .filter { it.status == BookCharacterProfile.STATUS_ACTIVE } to rows
-                }
-                profiles = liveProfiles
-                castRows = castRowsById
-                orphanRows = castingSources(liveProfiles, castRowsById).second
+                refreshCastSources()
                 combine(
                     voiceGateway.observeVoices(),
                     voiceGateway.observeBindings(bookUrl),
-                ) { latestVoices, latestBindings -> latestVoices to latestBindings }
-                    .collect { (latestVoices, latestBindings) ->
+                    voiceGateway.observeGlobalBindings(),
+                ) { latestVoices, latestBindings, latestGlobalBindings ->
+                    Triple(latestVoices, latestBindings, latestGlobalBindings)
+                }
+                    .collect { (latestVoices, latestBindings, latestGlobalBindings) ->
                         voices = latestVoices
                         bindings = latestBindings
+                        globalBindings = latestGlobalBindings
                         publishState()
                     }
             } catch (e: CancellationException) {
@@ -117,14 +144,22 @@ class BookVoiceCastingViewModel(
     private fun publishState() {
         val voicesById = voices.associateBy(ReadAloudVoice::id)
         val bindingsBySubject = bindings.associateBy { it.subjectType to it.subjectId }
-        // 只列旁白：不列「未知男/未知女/未知」三条兜底行——旁白这里只需要选一个音色
         val specialItems = listOf(
             specialItem(BookVoiceBinding.SUBJECT_NARRATOR, CastingSubjectKind.Narrator),
+            specialItem(BookVoiceBinding.SUBJECT_UNKNOWN_MALE, CastingSubjectKind.UnknownMale),
+            specialItem(BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE, CastingSubjectKind.UnknownFemale),
+            specialItem(BookVoiceBinding.SUBJECT_UNKNOWN, CastingSubjectKind.Unknown),
         )
+        val activeProfileIds = profiles.mapTo(HashSet()) { it.id }
+        val globalBySubject = globalBindings.associateBy { it.subjectType to it.subjectId }
         val characterItems = (
             profiles.map { profile -> castingItem(profile, castRows[profile.id]) } +
                 orphanRows.map { row -> castingItem(null, row) }
-            ).sortedWith(
+            ).map { item ->
+            item.copy(
+                canMerge = item.subjectId in activeProfileIds && item.name.isNotBlank(),
+            )
+        }.sortedWith(
             // 拖过排序的（sortOrder > 0）就按用户排的那份走；没排过的排在后面，
             // 其中男女主 / 男女配默认置顶（角色档次 ordinal 小的在前），再按台词数、名字。
             compareBy<VoiceCastingItemUi> { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE }
@@ -135,13 +170,19 @@ class BookVoiceCastingViewModel(
         val items = (specialItems + characterItems).map { item ->
             val binding = bindingsBySubject[item.subjectType to item.subjectId]
             val voice = binding?.voiceId?.let(voicesById::get)
+            val globalVoice = globalBySubject[item.subjectType to item.subjectId]
+                ?.voiceId?.let(voicesById::get)
             item.copy(
                 hasBinding = binding != null,
                 voiceId = binding?.voiceId.orEmpty(),
                 voiceName = voice?.displayName.orEmpty(),
                 voiceAvailable = voice?.let { it.available && it.enabled } == true,
+                globalVoiceName = globalVoice?.displayName.orEmpty(),
             )
         }
+        val canMerge = items.count {
+            it.kind == CastingSubjectKind.Character && it.canMerge
+        } >= 2
         val voiceOptions = voices.map { voice ->
             VoiceOptionUi(
                 id = voice.id,
@@ -160,11 +201,17 @@ class BookVoiceCastingViewModel(
                 .thenBy { it.engineType }
                 .thenBy { it.name.lowercase() }
         )
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            state.copy(
                 isLoading = false,
                 items = items.toImmutableList(),
                 voices = voiceOptions.toImmutableList(),
+                canMergeCharacters = canMerge,
+                mergeFlow = state.mergeFlow?.takeIf {
+                    (canMerge || it.isMerging) &&
+                        (it.sourceId.isBlank() || items.any { item -> item.subjectId == it.sourceId && item.canMerge }) &&
+                        (it.targetId.isBlank() || items.any { item -> item.subjectId == it.targetId && item.canMerge })
+                },
             )
         }
     }
@@ -201,12 +248,26 @@ class BookVoiceCastingViewModel(
         )
     }
 
+    private suspend fun refreshCastSources() {
+        val snapshot = withContext(Dispatchers.IO) {
+            // 人物档案与配音角色是同一批人：rowsForBook 会双向补齐缺的那一边，先跑它再读列表。
+            val rows = BookCastStore.rowsForBook(bookUrl).associateBy { it.id }
+            // 取满 500（与 prune/ensure 同一口径），避免被 DAO limit 截掉最久没动的角色。
+            val live = bookKnowledgeGateway.getCharacterProfiles(bookUrl, 500)
+                .filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
+            Triple(live, rows, castingSources(live, rows).second)
+        }
+        profiles = snapshot.first
+        castRows = snapshot.second
+        orphanRows = snapshot.third
+    }
+
     /**
-     * 旁白的音色绑定。旁白不是角色，没有名字/声音池可存，只有这一条绑定：
-     * 空 voiceId 就是删掉绑定，朗读侧回落到朗读引擎自己的默认发音人。
+     * 旁白与通用槽位的单书音色覆盖；空 voiceId 删除单书绑定并跟随全局。
+     * 只操作 `book_voice_bindings`，绝不直连 DAO。
      */
-    private fun setNarratorVoice(voiceId: String) {
-        val subject = BookVoiceBinding.SUBJECT_NARRATOR
+    private fun setSlotVoice(subject: String, voiceId: String) {
+        if (subject !in BookVoiceCastingSpecialSubjects) return
         val binding = bindings.firstOrNull {
             it.subjectType == subject && it.subjectId == subject
         }
@@ -215,6 +276,8 @@ class BookVoiceCastingViewModel(
             viewModelScope.launch {
                 try {
                     voiceGateway.deleteBinding(doomed)
+                    bindings = bindings.filterNot { it == doomed }
+                    publishState()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -226,25 +289,197 @@ class BookVoiceCastingViewModel(
         val voice = voices.firstOrNull { it.id == voiceId && it.available && it.enabled } ?: return
         viewModelScope.launch {
             try {
-                voiceGateway.upsertBinding(
-                    BookVoiceBinding(
-                        bookUrl = bookUrl,
-                        subjectType = subject,
-                        subjectId = subject,
-                        voiceId = voice.id,
-                        locked = true,
-                        source = BookVoiceBinding.SOURCE_USER,
-                        confidence = 1f,
-                        createdAt = binding?.createdAt ?: System.currentTimeMillis(),
-                        updatedAt = System.currentTimeMillis(),
-                    )
+                val next = BookVoiceBinding(
+                    bookUrl = bookUrl,
+                    subjectType = subject,
+                    subjectId = subject,
+                    voiceId = voice.id,
+                    locked = true,
+                    source = BookVoiceBinding.SOURCE_USER,
+                    confidence = 1f,
+                    createdAt = binding?.createdAt ?: System.currentTimeMillis(),
+                    updatedAt = System.currentTimeMillis(),
                 )
+                voiceGateway.upsertBinding(next)
+                bindings = listOf(next) + bindings.filterNot {
+                    it.subjectType == subject && it.subjectId == subject
+                }
+                publishState()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 showSaveError(e)
             }
         }
+    }
+
+    private fun restoreFollowGlobal(subjectType: String, subjectId: String) {
+        if (subjectType !in BookVoiceCastingSpecialSubjects || subjectId.isBlank()) return
+        val doomed = bindings.firstOrNull {
+            it.subjectType == subjectType && it.subjectId == subjectId
+        } ?: return
+        viewModelScope.launch {
+            try {
+                voiceGateway.deleteBinding(doomed)
+                bindings = bindings.filterNot { it.subjectType == subjectType && it.subjectId == subjectId }
+                publishState()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showSaveError(e)
+            }
+        }
+    }
+
+    private fun mergeCandidateIds(): Set<String> = _uiState.value.items
+        .filter { it.kind == CastingSubjectKind.Character && it.canMerge && it.name.isNotBlank() }
+        .mapTo(HashSet()) { it.subjectId }
+
+    private fun openMergeDialog() {
+        if (!_uiState.value.canMergeCharacters) {
+            emitToast(appCtx.getString(R.string.merge_characters_unavailable_hint))
+            return
+        }
+        _uiState.update { it.copy(mergeFlow = MergeCharactersFlowUi()) }
+    }
+
+    private fun selectMergeSource(characterId: String) {
+        val flow = _uiState.value.mergeFlow ?: return
+        if (flow.isMerging || characterId !in mergeCandidateIds()) return
+        _uiState.update { state ->
+            state.copy(
+                mergeFlow = flow.copy(
+                    sourceId = characterId,
+                    targetId = flow.targetId.takeIf { it != characterId }.orEmpty(),
+                    confirming = false,
+                ),
+            )
+        }
+    }
+
+    private fun selectMergeTarget(characterId: String) {
+        val flow = _uiState.value.mergeFlow ?: return
+        if (flow.isMerging) return
+        if (characterId.isBlank() || characterId == flow.sourceId) {
+            if (characterId == flow.sourceId) {
+                emitToast(appCtx.getString(R.string.merge_characters_rejected_self))
+            }
+            return
+        }
+        if (characterId !in mergeCandidateIds()) return
+        _uiState.update { state -> state.copy(mergeFlow = flow.copy(targetId = characterId)) }
+    }
+
+    private fun proceedToMergeConfirm() {
+        val flow = _uiState.value.mergeFlow ?: return
+        if (flow.isMerging) return
+        if (!isValidMergePair(flow.sourceId, flow.targetId)) {
+            emitToast(
+                appCtx.getString(
+                    if (flow.sourceId == flow.targetId && flow.sourceId.isNotBlank()) {
+                        R.string.merge_characters_rejected_self
+                    } else {
+                        R.string.merge_characters_invalid_selection
+                    }
+                )
+            )
+            return
+        }
+        _uiState.update { state ->
+            state.copy(mergeFlow = flow.copy(confirming = true))
+        }
+    }
+
+    private fun isValidMergePair(sourceId: String, targetId: String): Boolean {
+        if (sourceId.isBlank() || targetId.isBlank() || sourceId == targetId) return false
+        val candidates = mergeCandidateIds()
+        return sourceId in candidates && targetId in candidates
+    }
+
+    /** 执行角色合并；供 [BookVoiceCastingIntent.ConfirmMergeCharacters] 调用，自合并与重入在 VM 层防御。 */
+    internal suspend fun executeCharacterMerge(sourceId: String, targetId: String) {
+        if (mergeInFlight) return
+        if (!isValidMergePair(sourceId, targetId)) {
+            emitToast(
+                appCtx.getString(
+                    if (sourceId.isNotBlank() && sourceId == targetId) {
+                        R.string.merge_characters_rejected_self
+                    } else {
+                        R.string.merge_characters_invalid_selection
+                    }
+                )
+            )
+            return
+        }
+        mergeInFlight = true
+        setMergeLoading(true)
+        try {
+            val result = withContext(Dispatchers.IO) {
+                mergeCharacters(bookUrl, sourceId, targetId)
+            }
+            when (result) {
+                MergeBookCharactersResult.Success -> {
+                    refreshAfterMerge()
+                    _effects.tryEmit(
+                        BookVoiceCastingEffect.ShowToast(
+                            appCtx.getString(R.string.merge_characters_success)
+                        )
+                    )
+                }
+                is MergeBookCharactersResult.Rejected -> {
+                    setMergeLoading(false)
+                    _effects.tryEmit(
+                        BookVoiceCastingEffect.ShowToast(rejectionMessage(result.reason))
+                    )
+                }
+                is MergeBookCharactersResult.Failed -> {
+                    setMergeLoading(false)
+                    showSaveError(result.error)
+                }
+            }
+        } catch (e: CancellationException) {
+            setMergeLoading(false)
+            throw e
+        } catch (e: Throwable) {
+            setMergeLoading(false)
+            showSaveError(e)
+        } finally {
+            mergeInFlight = false
+        }
+    }
+
+    private suspend fun refreshAfterMerge() {
+        refreshCastSources()
+        val latestBindings = withContext(Dispatchers.IO) { voiceGateway.getBindings(bookUrl) }
+        bindings = latestBindings
+        _uiState.update { it.copy(mergeFlow = null) }
+        publishState()
+        withContext(Dispatchers.IO) { BookCastStore.reloadReaderChapter(bookUrl) }
+    }
+
+    private fun setMergeLoading(loading: Boolean) {
+        _uiState.update { state ->
+            val flow = state.mergeFlow ?: return@update state
+            state.copy(mergeFlow = flow.copy(isMerging = loading))
+        }
+    }
+
+    private fun rejectionMessage(reason: MergeBookCharactersResult.Rejection): String = appCtx.getString(
+        when (reason) {
+            MergeBookCharactersResult.Rejection.SelfMerge ->
+                R.string.merge_characters_rejected_self
+            MergeBookCharactersResult.Rejection.SourceNotFound,
+            MergeBookCharactersResult.Rejection.TargetNotFound,
+            -> R.string.merge_characters_rejected_missing
+            MergeBookCharactersResult.Rejection.TargetNotActive ->
+                R.string.merge_characters_rejected_target_inactive
+            MergeBookCharactersResult.Rejection.CrossBook ->
+                R.string.merge_characters_rejected_cross_book
+        }
+    )
+
+    private fun emitToast(message: String) {
+        _effects.tryEmit(BookVoiceCastingEffect.ShowToast(message))
     }
 
     private fun saveCharacterOrder(characterIds: List<String>) {
@@ -330,8 +565,8 @@ class BookVoiceCastingViewModel(
     private fun lockSavedVoice(intent: BookVoiceCastingIntent.LockSavedVoice) {
         val voiceId = intent.voiceId.takeIf(String::isNotBlank) ?: return
         val subjectId = intent.subjectId.takeIf(String::isNotBlank) ?: return
-        if (intent.subjectType == BookVoiceBinding.SUBJECT_NARRATOR) {
-            setNarratorVoice(voiceId)
+        if (intent.subjectType in BookVoiceCastingSpecialSubjects) {
+            setSlotVoice(intent.subjectType, voiceId)
             return
         }
         val voice = voices.firstOrNull { it.id == voiceId && it.available && it.enabled } ?: return
@@ -460,6 +695,13 @@ internal fun fishAudioLockSubjectIds(
  * 就会让人从配音页凭空消失，而正文胶囊列表照旧找他得到。
  * 所以补一遍只有角色行的那批：以角色行为准列出来，池与音色本来就存在那一侧。
  */
+internal val BookVoiceCastingSpecialSubjects: Set<String> = setOf(
+    BookVoiceBinding.SUBJECT_NARRATOR,
+    BookVoiceBinding.SUBJECT_UNKNOWN_MALE,
+    BookVoiceBinding.SUBJECT_UNKNOWN_FEMALE,
+    BookVoiceBinding.SUBJECT_UNKNOWN,
+)
+
 internal fun castingSources(
     activeProfiles: List<BookCharacterProfile>,
     rowsById: Map<String, BookCastStore.BookCharacterRow>,

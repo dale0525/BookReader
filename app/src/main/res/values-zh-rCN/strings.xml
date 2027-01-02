@@ -3710,4 +3710,37 @@
     <string name="bubble_help_body">书源把段评入口写成 &lt;img src=“dp:12,{...}”&gt;，其中的 12 会替换模板里的 ${num}；${color} 会被替换成上面配置的颜色（status=emphasis 时用强调色）。气泡包还可以把图片、字体放在 assets/ 下，用 asset://名称 引用。</string>
     <string name="hyper_os4_components">HyperOS 4 风格组件</string>
     <string name="hyper_os4_components_summary">在 Miuix 主题下使用玻璃顶栏、标签页与下拉菜单。需要 Android 13 与系统模糊支持。</string>
+    <string name="global_default_casting_title">全局默认人物配音</string>
+    <string name="global_default_casting_entry_summary">默认旁白、通用男声、通用女声与未知角色默认音色，本书可独立覆盖</string>
+    <string name="global_default_casting_configured_count">已配置 %1$d/4</string>
+    <string name="global_default_casting_screen_summary">默认对所有书籍生效；在单本书的人物配音页可对特定槽位或角色独立覆盖。</string>
+    <string name="global_default_casting_slot_narrator">默认旁白</string>
+    <string name="global_default_casting_slot_male">通用男声</string>
+    <string name="global_default_casting_slot_female">通用女声</string>
+    <string name="global_default_casting_slot_unknown">未知角色默认音色</string>
+    <string name="global_default_casting_clear_desc">清除%1$s的默认绑定</string>
+    <string name="book_voice_casting_scope_only">仅对本书生效</string>
+    <string name="book_casting_follow_global">跟随全局</string>
+    <string name="book_casting_book_override">本书已覆盖</string>
+    <string name="book_casting_follow_global_voice">跟随全局：%1$s</string>
+    <string name="book_casting_restore_follow_global">恢复跟随全局</string>
+    <string name="book_casting_restore_follow_global_desc">移除%1$s的单书覆盖并恢复跟随全局默认音色</string>
+    <string name="merge_characters_entry">合并角色</string>
+    <string name="merge_characters_unavailable_hint">至少需要 2 个活跃具名角色才能合并</string>
+    <string name="merge_characters_source_label">源角色（被合并）</string>
+    <string name="merge_characters_target_label">目标主角色</string>
+    <string name="merge_characters_confirm_title">确认合并角色</string>
+    <string name="merge_characters_confirm_summary">将「%1$s」合并到「%2$s」，请确认以下后果：</string>
+    <string name="merge_characters_consequence_1">1. 保留目标主角色名称与音色（目标未绑定时继承源角色音色）。</string>
+    <string name="merge_characters_consequence_2">2. 源角色名称及其别名自动并入目标主角色别名列表，后续新章节自动归并。</string>
+    <string name="merge_characters_consequence_3">3. 历史已缓存台词归属自动迁至目标主角色。</string>
+    <string name="merge_characters_consequence_4">4. 源角色从列表移除，此操作不可撤销。</string>
+    <string name="merge_characters_confirm_action">确认合并</string>
+    <string name="merge_characters_merging">合并中…</string>
+    <string name="merge_characters_success">角色已合并</string>
+    <string name="merge_characters_invalid_selection">请选择不同的源角色与目标主角色</string>
+    <string name="merge_characters_rejected_self">不能将角色与自身合并</string>
+    <string name="merge_characters_rejected_missing">角色不存在或已被移除，请刷新后重试</string>
+    <string name="merge_characters_rejected_target_inactive">目标角色不是活跃状态，无法合并</string>
+    <string name="merge_characters_rejected_cross_book">不能跨书合并角色</string>
 </resources>

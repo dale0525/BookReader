@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,6 +86,7 @@ data class GlobalReadAloudSettingsUiState(
     val showUpgradeBanner: Boolean = false,
     val narratorVoiceName: String = "",
     val voiceLibraryCount: Int = 0,
+    val defaultCastingConfiguredCount: Int = 0,
     val useMultiSpeaker: Boolean = true,
     val enableSpeechEmotion: Boolean = true,
     val contentSplitMode: String = ReadAloudContentSplitMode.SmartMerge.storageValue,
@@ -117,6 +119,7 @@ sealed interface GlobalReadAloudSettingsIntent {
     data object TestConnection : GlobalReadAloudSettingsIntent
     data object OpenNarratorPicker : GlobalReadAloudSettingsIntent
     data object OpenVoiceLibrary : GlobalReadAloudSettingsIntent
+    data object OpenGlobalDefaultCasting : GlobalReadAloudSettingsIntent
     data class SetUseMultiSpeaker(val value: Boolean) : GlobalReadAloudSettingsIntent
     data class SetEnableSpeechEmotion(val value: Boolean) : GlobalReadAloudSettingsIntent
     data class SetContentSplitMode(val mode: String) : GlobalReadAloudSettingsIntent
@@ -231,6 +234,19 @@ fun GlobalReadAloudSettingsScreen(
                         ),
                         onClick = {
                             onIntent(GlobalReadAloudSettingsIntent.OpenVoiceLibrary)
+                        },
+                    )
+                    SettingsDivider()
+                    GlobalSettingsRow(
+                        title = stringResource(R.string.global_default_casting_title),
+                        trailing = stringResource(
+                            R.string.global_default_casting_configured_count,
+                            state.defaultCastingConfiguredCount.coerceIn(0, 4),
+                        ),
+                        summary = stringResource(R.string.global_default_casting_entry_summary),
+                        modifier = Modifier.testTag("global_default_casting_entry"),
+                        onClick = {
+                            onIntent(GlobalReadAloudSettingsIntent.OpenGlobalDefaultCasting)
                         },
                     )
                 }
@@ -1087,6 +1103,7 @@ private fun PlaybackCacheCard(
 @Composable
 private fun GlobalSettingsRow(
     title: String,
+    modifier: Modifier = Modifier,
     trailing: String? = null,
     summary: String? = null,
     trailingIcon: @Composable (() -> Unit)? = null,
@@ -1094,7 +1111,7 @@ private fun GlobalSettingsRow(
 ) {
     val colors = LegadoTheme.colorScheme
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clickable(role = Role.Button, onClick = onClick)
@@ -1122,6 +1139,7 @@ private fun GlobalSettingsRow(
         if (!trailing.isNullOrBlank()) {
             androidx.compose.material3.Text(
                 text = trailing,
+                modifier = Modifier.widthIn(max = 140.dp),
                 style = LegadoTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 maxLines = 1,

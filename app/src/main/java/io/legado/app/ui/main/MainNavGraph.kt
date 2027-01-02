@@ -111,6 +111,7 @@ import io.legado.app.ui.book.readRecord.ReadRecordRouteScreen
 import io.legado.app.ui.book.readaloud.ReadAloudPlayerOverlayBus
 import io.legado.app.ui.book.readaloud.cache.TtsCacheRouteScreen
 import io.legado.app.ui.book.readaloud.global.GlobalReadAloudSettingsRouteScreen
+import io.legado.app.ui.book.readaloud.global.GlobalDefaultCastingRouteScreen
 import io.legado.app.ui.book.readaloud.casting.BookVoiceCastingScreen
 import io.legado.app.ui.book.readaloud.casting.BookVoiceCastingViewModel
 import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsEffect
@@ -1880,6 +1881,18 @@ fun MainActivity.mainEntryProvider(
             },
             onOpenAiSettings = { pushRoute(MainRouteSettingsAi) },
             onOpenTtsCache = { pushRoute(MainRouteTtsCache) },
+            onOpenGlobalDefaultCasting = {
+                pushRoute(MainRouteGlobalDefaultCasting)
+            },
+        )
+    }
+
+    entry<MainRouteGlobalDefaultCasting> {
+        GlobalDefaultCastingRouteScreen(
+            onBack = { onNavigateBack() },
+            onOpenGlobalSettings = {
+                pushRoute(MainRouteGlobalReadAloudSettings)
+            },
         )
     }
 
@@ -2142,6 +2155,9 @@ private fun MainEntryNavigation.SettingsDestinationContent(
                 },
                 onOpenAiSettings = { pushRoute(MainRouteSettingsAi) },
                 onOpenTtsCache = { pushRoute(MainRouteTtsCache) },
+                onOpenGlobalDefaultCasting = {
+                    pushRoute(MainRouteGlobalDefaultCasting)
+                },
             )
         }
         SettingsSearchPage.Cover -> {

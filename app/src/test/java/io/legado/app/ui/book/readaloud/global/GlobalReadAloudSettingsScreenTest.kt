@@ -286,4 +286,26 @@ class GlobalReadAloudSettingsScreenTest {
         compose.onNodeWithContentDescription(app.getString(R.string.a11y_decrease))
             .assertIsNotEnabled()
     }
+
+    @Test
+    fun `global default casting entry shows summary and dispatches open intent`() {
+        val app = RuntimeEnvironment.getApplication()
+        val intents = mutableListOf<GlobalReadAloudSettingsIntent>()
+        setContent(
+            state = GlobalReadAloudSettingsUiState(
+                defaultCastingConfiguredCount = 3,
+            ),
+            onIntent = { intents += it },
+        )
+        compose.onNodeWithTag("global_read_aloud_list")
+            .performScrollToNode(hasTestTag("global_default_casting_entry"))
+        compose.onNodeWithTag("global_default_casting_entry")
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(GlobalReadAloudSettingsIntent.OpenGlobalDefaultCasting in intents)
+        compose.onNodeWithText(app.getString(R.string.global_default_casting_title)).assertIsDisplayed()
+        compose.onNodeWithText(
+            app.getString(R.string.global_default_casting_configured_count, 3)
+        ).assertIsDisplayed()
+    }
 }

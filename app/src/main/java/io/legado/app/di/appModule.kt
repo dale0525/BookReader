@@ -266,6 +266,7 @@ import io.legado.app.ui.book.readaloud.cache.TtsCacheViewModel
 import io.legado.app.ui.book.readaloud.casting.BookVoiceCastingViewModel
 import io.legado.app.ui.book.readaloud.cloudtts.CloudTtsViewModel
 import io.legado.app.ui.book.readaloud.global.GlobalReadAloudSettingsViewModel
+import io.legado.app.ui.book.readaloud.global.GlobalDefaultCastingViewModel
 import io.legado.app.ui.book.readaloud.preview.ChapterSpeechPreviewViewModel
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerCoordinator
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerViewModel
@@ -741,14 +742,17 @@ val appModule = module {
         )
     }
     viewModel { (bookUrl: String) ->
+        val mergeUseCase: MergeBookCharactersUseCase = get()
         BookVoiceCastingViewModel(
             bookUrl = bookUrl,
             bookKnowledgeGateway = get(),
             voiceGateway = get(),
+            mergeCharacters = mergeUseCase::invoke,
         )
     }
     viewModelOf(::CloudTtsViewModel)
     viewModelOf(::GlobalReadAloudSettingsViewModel)
+    viewModelOf(::GlobalDefaultCastingViewModel)
     viewModel { (bookUrl: String, chapterIndex: Int, initialSegmentId: String?, initialParagraphIndex: Int?) ->
         ChapterSpeechPreviewViewModel(
             bookUrl = bookUrl,

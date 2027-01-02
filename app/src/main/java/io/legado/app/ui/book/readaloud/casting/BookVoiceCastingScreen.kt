@@ -50,6 +50,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -78,6 +81,7 @@ import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.CastImeScope
 import io.legado.app.ui.widget.components.card.GlassCard
+import io.legado.app.ui.widget.components.button.SecondaryButton
 import io.legado.app.ui.widget.components.card.TextCard
 import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.reorderAccessibility
@@ -139,6 +143,7 @@ fun BookVoiceCastingScreen(
         topBar = {
             GlassMediumFlexibleTopAppBar(
                 title = stringResource(R.string.book_voice_casting),
+                subtitle = stringResource(R.string.book_voice_casting_scope_only),
                 navigationIcon = { TopBarNavigationButton(onClick = onBack) },
                 actions = {
                     TopBarActionButton(
@@ -281,10 +286,11 @@ private fun VoiceCastingList(
         }
     }
 
+    val mergeEntryDescription = stringResource(R.string.merge_characters_entry)
     CastImeScope {
         LazyColumn(
             state = listState,
-            modifier = modifier,
+            modifier = modifier.testTag("book_voice_casting_list"),
             contentPadding = adaptiveContentPadding(
                 top = contentPadding.calculateTopPadding() + 8.dp,
                 bottom = contentPadding.calculateBottomPadding() + 16.dp,
@@ -296,6 +302,7 @@ private fun VoiceCastingList(
                     text = stringResource(R.string.book_voice_casting_summary),
                     style = LegadoTheme.typography.bodyMedium,
                     color = LegadoTheme.colorScheme.onSurfaceVariant,
+                    softWrap = true,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
@@ -323,11 +330,34 @@ private fun VoiceCastingList(
                 )
             }
             item(key = "section", contentType = "section") {
-                AppText(
-                    text = stringResource(R.string.book_characters),
-                    style = LegadoTheme.typography.titleSmall,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                )
+                val mergeUnavailableHint = stringResource(R.string.merge_characters_unavailable_hint)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AppText(
+                        text = stringResource(R.string.book_characters),
+                        style = LegadoTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                        softWrap = true,
+                    )
+                    SecondaryButton(
+                        onClick = { onIntent(BookVoiceCastingIntent.OpenMergeCharacters) },
+                        text = stringResource(R.string.merge_characters_entry),
+                        enabled = state.canMergeCharacters,
+                        modifier = Modifier
+                            .testTag("merge_characters_entry")
+                            .semantics {
+                                contentDescription = mergeEntryDescription
+                                if (!state.canMergeCharacters) {
+                                    stateDescription = mergeUnavailableHint
+                                }
+                            },
+                    )
+                }
             }
             if (characters.isEmpty()) {
                 item(key = "empty", contentType = "empty") {
@@ -410,6 +440,7 @@ private fun VoiceCastingList(
                 onIntent(BookVoiceCastingIntent.Refresh)
             },
         )
+        MergeCharactersDialogs(state = state, onIntent = onIntent)
         val pickerTarget = fishTarget
         val pickerOptions = state.voices.map { voice ->
             val engineConfigured = voice.engineId in configuredEngineIds
@@ -650,36 +681,50 @@ private fun VoiceCastingCard(
                 }
             },
             supportingContent = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (item.description.isNotBlank()) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AnimatedTextLine(
-                                text = item.description,
-                                style = LegadoTheme.typography.bodySmall,
-                                color = LegadoTheme.colorScheme.onSurfaceVariant,
+                if (!isCharacter) {
+                    BookSlotInheritanceContent(
+                        item = item,
+                        onRestoreFollowGlobal = {
+                            onIntent(
+                                BookVoiceCastingIntent.RestoreFollowGlobal(
+                                    subjectType = item.subjectType,
+                                    subjectId = item.subjectId,
+                                )
                             )
-                        }
-                    }
-                    AnimatedTextLine(
-                        text = if (item.lineCount > 0) {
-                            voiceText + " · " + stringResource(
-                                R.string.cast_table_row_count,
-                                item.chapterCount,
-                                item.lineCount,
-                            )
-                        } else {
-                            voiceText
-                        },
-                        style = LegadoTheme.typography.labelMedium,
-                        color = if (item.hasBinding && !item.voiceAvailable) {
-                            LegadoTheme.colorScheme.error
-                        } else {
-                            LegadoTheme.colorScheme.primary
                         },
                     )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (item.description.isNotBlank()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AnimatedTextLine(
+                                    text = item.description,
+                                    style = LegadoTheme.typography.bodySmall,
+                                    color = LegadoTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        AnimatedTextLine(
+                            text = if (item.lineCount > 0) {
+                                voiceText + " · " + stringResource(
+                                    R.string.cast_table_row_count,
+                                    item.chapterCount,
+                                    item.lineCount,
+                                )
+                            } else {
+                                voiceText
+                            },
+                            style = LegadoTheme.typography.labelMedium,
+                            color = if (item.hasBinding && !item.voiceAvailable) {
+                                LegadoTheme.colorScheme.error
+                            } else {
+                                LegadoTheme.colorScheme.primary
+                            },
+                        )
+                    }
                 }
             },
             trailingContent = when {
@@ -746,11 +791,18 @@ private fun VoiceCastingCard(
                     item = item,
                     voices = voices,
                     onSave = { voiceId ->
-                        onIntent(BookVoiceCastingIntent.SetNarratorVoice(voiceId))
+                        onIntent(
+                            BookVoiceCastingIntent.SetSlotVoice(item.subjectType, voiceId)
+                        )
                         onChanged()
                     },
                     onCancel = onToggleEdit,
                     onBrowseFishVoice = onBrowseFishVoice,
+                    defaultLabel = if (item.kind != CastingSubjectKind.Narrator) {
+                        stringResource(R.string.book_casting_follow_global)
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -780,6 +832,59 @@ private fun CastVoiceEntryButton(
             tint = LegadoTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),
         )
+    }
+}
+
+@Composable
+private fun BookSlotInheritanceContent(
+    item: VoiceCastingItemUi,
+    onRestoreFollowGlobal: () -> Unit,
+) {
+    val statusText = stringResource(
+        if (item.hasBinding) R.string.book_casting_book_override else R.string.book_casting_follow_global
+    )
+    val slotLabel = subjectTitle(item.kind, item.name)
+    val restoreDesc = stringResource(R.string.book_casting_restore_follow_global_desc, slotLabel)
+    val voiceLabel = when {
+        item.hasBinding -> item.voiceName.ifBlank { stringResource(R.string.voice_not_assigned) }
+        item.globalVoiceName.isNotBlank() -> {
+            stringResource(R.string.book_casting_follow_global_voice, item.globalVoiceName)
+        }
+        else -> stringResource(R.string.voice_not_assigned)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        AppText(
+            text = statusText,
+            style = LegadoTheme.typography.labelMedium,
+            color = if (item.hasBinding) {
+                LegadoTheme.colorScheme.primary
+            } else {
+                LegadoTheme.colorScheme.onSurfaceVariant
+            },
+            softWrap = true,
+            modifier = Modifier
+                .testTag("casting_slot_status_${item.subjectId}")
+                .semantics { stateDescription = statusText },
+        )
+        AppText(
+            text = voiceLabel,
+            style = LegadoTheme.typography.bodySmall,
+            color = if (item.hasBinding && !item.voiceAvailable) {
+                LegadoTheme.colorScheme.error
+            } else {
+                LegadoTheme.colorScheme.primary
+            },
+            softWrap = true,
+        )
+        if (item.hasBinding) {
+            SecondaryButton(
+                onClick = onRestoreFollowGlobal,
+                text = stringResource(R.string.book_casting_restore_follow_global),
+                modifier = Modifier
+                    .testTag("restore_follow_global_${item.subjectId}")
+                    .semantics { contentDescription = restoreDesc },
+            )
+        }
     }
 }
 
