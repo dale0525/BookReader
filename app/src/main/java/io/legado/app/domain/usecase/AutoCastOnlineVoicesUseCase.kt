@@ -42,6 +42,8 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -129,7 +131,9 @@ class AutoCastOnlineVoicesUseCase(
                 bookTtsEngine,
             )?.speakerId?.takeIf(String::isNotBlank)
             val hasGlobalDefaultNarrator = defaultNarratorSpeakerId != null
-            if (narratorBinding == null && defaultNarratorSpeakerId != null) {
+            if ((narratorBinding == null || narratorBinding.voiceId.isBlank()) &&
+                defaultNarratorSpeakerId != null
+            ) {
                 occupiedSpeakerIds += defaultNarratorSpeakerId
             }
             val narratorNeedsCasting = if (narratorBinding == null) {
@@ -193,34 +197,39 @@ class AutoCastOnlineVoicesUseCase(
             val circuitOpen = AtomicBoolean(false)
             val recalledByCharacter = ConcurrentHashMap<String, List<Candidate>>()
             var narratorCandidates: List<Candidate> = emptyList()
+            val recallSemaphore = Semaphore(MAX_CONCURRENT_RECALLS)
             withTimeoutOrNull(budgetMillis) {
                 coroutineScope {
                     val characterJobs = onlineTargets.map { target ->
                         async {
-                            val (characterId, candidates) = recallForCharacter(
-                                bookUrl = bookUrl,
-                                target = target,
-                                engine = placeholderEngine,
-                                engineId = engineId,
-                                occupiedSpeakerIds = occupiedSpeakerIds,
-                                localBySpeakerId = localBySpeakerId,
-                                localCandidates = localCandidates,
-                                deadlineNanos = deadlineNanos,
-                                circuitOpen = circuitOpen,
-                            )
-                            recalledByCharacter[characterId] = candidates
+                            recallSemaphore.withPermit {
+                                val (characterId, candidates) = recallForCharacter(
+                                    bookUrl = bookUrl,
+                                    target = target,
+                                    engine = placeholderEngine,
+                                    engineId = engineId,
+                                    occupiedSpeakerIds = occupiedSpeakerIds,
+                                    localBySpeakerId = localBySpeakerId,
+                                    localCandidates = localCandidates,
+                                    deadlineNanos = deadlineNanos,
+                                    circuitOpen = circuitOpen,
+                                )
+                                recalledByCharacter[characterId] = candidates
+                            }
                         }
                     }
                     val narratorJob = if (narratorNeedsOnline) {
                         async {
-                            narratorCandidates = recallNarrator(
-                                engine = placeholderEngine,
-                                engineId = engineId,
-                                occupiedSpeakerIds = occupiedSpeakerIds,
-                                localBySpeakerId = localBySpeakerId,
-                                deadlineNanos = deadlineNanos,
-                                circuitOpen = circuitOpen,
-                            )
+                            narratorCandidates = recallSemaphore.withPermit {
+                                recallNarrator(
+                                    engine = placeholderEngine,
+                                    engineId = engineId,
+                                    occupiedSpeakerIds = occupiedSpeakerIds,
+                                    localBySpeakerId = localBySpeakerId,
+                                    deadlineNanos = deadlineNanos,
+                                    circuitOpen = circuitOpen,
+                                )
+                            }
                         }
                     } else {
                         null

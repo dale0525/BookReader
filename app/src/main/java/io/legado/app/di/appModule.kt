@@ -442,7 +442,20 @@ val appModule = module {
     singleOf(::BuildSpeechPlanUseCase)
     singleOf(::AnalyzeChapterSpeechUseCase)
     singleOf(::ResolveLocalSpeakersUseCase)
-    singleOf(::AutoCastOnlineVoicesUseCase)
+    single {
+        val bookRepository: BookRepository = get()
+        AutoCastOnlineVoicesUseCase(
+            aiProfileGateway = get(),
+            aiTextGateway = get(),
+            bookKnowledgeGateway = get(),
+            readAloudVoiceGateway = get(),
+            cloudTtsEngineGateway = get(),
+            readAloudSettingsGateway = get(),
+            bookTtsEngineProvider = { url ->
+                bookRepository.getBook(url)?.getTtsEngine()
+            },
+        )
+    }
     single {
         PrepareChapterSpeechPlanUseCase(
             analyzeChapterSpeech = get(),
