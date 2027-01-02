@@ -205,47 +205,51 @@ class BuildSpeechPlanUseCase(
                 SpeechRoleType.Character,
                 SpeechRoleType.Thought -> {
                     val characterId = segment.characterId?.takeIf { it.isNotBlank() }
-                    val resolution = characterId?.let(resolutions::get)
-                    val gender = performance?.resolvedGender()
-                    val canonicalName = segment.characterName
-                        .takeIf { it.isNotBlank() }
-                        ?: characterId?.let(canonicalNames::get)
-                        ?: ""
-                    if (resolution?.boundVoice != null) {
-                        primary = resolution.boundVoice
-                        fallbackVoices = fixedFallbackChain(
-                            characterId = characterId,
-                            gender = gender,
-                            bindings = bindings,
-                            voices = voices,
-                            traitsById = traitsById,
-                            narrator = narrator,
-                            defaultVoice = defaultVoice,
-                            usage = usageFinal,
-                            bookUrl = bookUrl,
-                            canonicalName = canonicalName,
-                            excludeId = primary?.id,
-                        )
+                    if (characterId == null) {
+                        // 未归属台词/心声（characterId == null）命中单书/全局 SUBJECT_UNKNOWN 默认音色，
+                        // 缺失时静默回落 narrator/defaultVoice，绝不触发 VoiceFallbackNotice。
+                        val resolved = presentableView(SpeechRoleType.Unknown)
+                        primary = resolved.first
+                        fallbackVoices = resolved.second
                     } else {
-                        val chain = fixedFallbackChain(
-                            characterId = characterId,
-                            gender = gender,
-                            bindings = bindings,
-                            voices = voices,
-                            traitsById = traitsById,
-                            narrator = narrator,
-                            defaultVoice = defaultVoice,
-                            usage = usageFinal,
-                            bookUrl = bookUrl,
-                            canonicalName = canonicalName,
-                            excludeId = null,
-                        )
-                        primary = chain.firstOrNull()
-                        fallbackVoices = chain.drop(1)
-                        val requestedId = resolution?.fallbackRequestedId
-                        // characterId == null 的未归属台词/未知说话人回落到默认音色是正常兜底，
-                        // 不触发音色失效误报；只有明确角色且请求音色失效/缺绑定才提示。
-                        if (characterId != null) {
+                        val resolution = resolutions[characterId]
+                        val gender = performance?.resolvedGender()
+                        val canonicalName = segment.characterName
+                            .takeIf { it.isNotBlank() }
+                            ?: canonicalNames[characterId]
+                            ?: ""
+                        if (resolution?.boundVoice != null) {
+                            primary = resolution.boundVoice
+                            fallbackVoices = fixedFallbackChain(
+                                characterId = characterId,
+                                gender = gender,
+                                bindings = bindings,
+                                voices = voices,
+                                traitsById = traitsById,
+                                narrator = narrator,
+                                defaultVoice = defaultVoice,
+                                usage = usageFinal,
+                                bookUrl = bookUrl,
+                                canonicalName = canonicalName,
+                                excludeId = primary?.id,
+                            )
+                        } else {
+                            val chain = fixedFallbackChain(
+                                characterId = characterId,
+                                gender = gender,
+                                bindings = bindings,
+                                voices = voices,
+                                traitsById = traitsById,
+                                narrator = narrator,
+                                defaultVoice = defaultVoice,
+                                usage = usageFinal,
+                                bookUrl = bookUrl,
+                                canonicalName = canonicalName,
+                                excludeId = null,
+                            )
+                            primary = chain.firstOrNull()
+                            fallbackVoices = chain.drop(1)
+                            val requestedId = resolution?.fallbackRequestedId
                             when {
                                 requestedId != null -> {
                                     notice = ReadAloudDegradeState.VoiceFallbackNotice(

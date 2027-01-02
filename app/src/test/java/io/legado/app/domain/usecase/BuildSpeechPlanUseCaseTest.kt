@@ -364,6 +364,81 @@ class BuildSpeechPlanUseCaseTest {
     }
 
     @Test
+    fun `unattributed character and thought hit book unknown default silently`() = runBlocking {
+        val bookUnknown = voice("book-unknown")
+        val globalUnknown = voice("global-unknown")
+        val narratorVoice = voice("narrator")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(bookUnknown, globalUnknown, narratorVoice),
+            bindings = listOf(
+                binding(
+                    BookVoiceBinding.SUBJECT_UNKNOWN,
+                    BookVoiceBinding.SUBJECT_UNKNOWN,
+                    bookUnknown.id,
+                ),
+                binding(
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    narratorVoice.id,
+                ),
+            ),
+            globalBindings = listOf(
+                GlobalVoiceBinding(
+                    subjectType = GlobalVoiceBinding.SUBJECT_UNKNOWN,
+                    subjectId = GlobalVoiceBinding.SUBJECT_UNKNOWN,
+                    voiceId = globalUnknown.id,
+                ),
+            ),
+        )
+        val notices = mutableListOf<ReadAloudDegradeState.VoiceFallbackNotice>()
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(
+                segment(SpeechRoleType.Character, null),
+                segment(SpeechRoleType.Thought, null),
+            ),
+            onVoiceFallback = { notices += it },
+        )
+
+        assertEquals(listOf(bookUnknown, bookUnknown), plan.map { it.voice })
+        assertTrue("unattributed segments must not report fallback notice", notices.isEmpty())
+    }
+
+    @Test
+    fun `unattributed character hits global unknown default silently`() = runBlocking {
+        val globalUnknown = voice("global-unknown")
+        val narratorVoice = voice("narrator")
+        val gateway = FakeVoiceGateway(
+            voices = listOf(globalUnknown, narratorVoice),
+            bindings = listOf(
+                binding(
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    BookVoiceBinding.SUBJECT_NARRATOR,
+                    narratorVoice.id,
+                ),
+            ),
+            globalBindings = listOf(
+                GlobalVoiceBinding(
+                    subjectType = GlobalVoiceBinding.SUBJECT_UNKNOWN,
+                    subjectId = GlobalVoiceBinding.SUBJECT_UNKNOWN,
+                    voiceId = globalUnknown.id,
+                ),
+            ),
+        )
+        val notices = mutableListOf<ReadAloudDegradeState.VoiceFallbackNotice>()
+
+        val plan = BuildSpeechPlanUseCase(gateway)(
+            bookUrl = "book",
+            segments = listOf(segment(SpeechRoleType.Character, null)),
+            onVoiceFallback = { notices += it },
+        ).single()
+
+        assertEquals(globalUnknown, plan.voice)
+        assertTrue("unattributed segment must not report fallback notice", notices.isEmpty())
+    }
+
+    @Test
     fun `locked invalid narrator binding reports fallback notice`() = runBlocking {
         val newDefault = voice("new-default")
         val gateway = FakeVoiceGateway(

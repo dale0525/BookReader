@@ -50,7 +50,23 @@ interface ReadAloudSettingsGateway {
         bookUrl: String,
         chapterIndex: Int,
         chapterPosition: Int,
-    ) {}
+    ) {
+        update {
+            it.copy(
+                lastReadAloudBookUrl = bookUrl,
+                lastReadAloudChapterIndex = chapterIndex,
+                lastReadAloudChapterPosition = chapterPosition.coerceAtLeast(0),
+            )
+        }
+    }
 
-    suspend fun clearLastReadAloudPosition() {}
+    suspend fun clearLastReadAloudPosition() {
+        update {
+            it.copy(
+                lastReadAloudBookUrl = null,
+                lastReadAloudChapterIndex = -1,
+                lastReadAloudChapterPosition = 0,
+            )
+        }
+    }
 }

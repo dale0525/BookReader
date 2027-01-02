@@ -12,12 +12,10 @@ import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.GlobalVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
-import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 class ReadAloudVoiceRepository(
@@ -92,7 +90,8 @@ class ReadAloudVoiceRepository(
         return overlayNarratorBinding(
             bindings = stored,
             ttsEngine = gateway.currentSettings.ttsEngine,
-            voices = dao.getVoices().map(ReadAloudVoiceEntity::toDomain),
+            voices = dao.getVoices().map(ReadAloudVoiceEntity::toDomain)
+                .filterNot(ReadAloudVoice::excluded),
         )
     }
 
@@ -106,7 +105,8 @@ class ReadAloudVoiceRepository(
         ) {
             return effectiveNarratorBinding(
                 ttsEngine = settingsGateway.currentSettings.ttsEngine,
-                voices = dao.getVoices().map(ReadAloudVoiceEntity::toDomain),
+                voices = dao.getVoices().map(ReadAloudVoiceEntity::toDomain)
+                    .filterNot(ReadAloudVoice::excluded),
             )
         }
         return dao.getGlobalBinding(subjectType, subjectId)?.toDomain()
@@ -115,8 +115,6 @@ class ReadAloudVoiceRepository(
     override suspend fun upsertGlobalBinding(binding: GlobalVoiceBinding) {
         if (isGlobalNarrator(binding)) {
             val voice = dao.getVoice(binding.voiceId)?.toDomain()
-                ?: dao.getVoices().map(ReadAloudVoiceEntity::toDomain)
-                    .firstOrNull { it.id == binding.voiceId }
                 ?: error("全局旁白音色不存在：${binding.voiceId}")
             // 全局默认旁白以 ReadAloudSettings.ttsEngine 为单一真源：先更新权威设置，再镜像到
             // global_voice_bindings，读取时也始终以 ttsEngine 覆盖投影，绝不出现两套旁白。
@@ -165,7 +163,8 @@ class ReadAloudVoiceRepository(
             ?: return null
         val speakerId = selection.speakerId.takeIf { it.isNotBlank() } ?: return null
         val voice = voices.firstOrNull {
-            it.engineType == selection.engineType &&
+            !it.excluded &&
+                it.engineType == selection.engineType &&
                 it.engineId == selection.engineId &&
                 it.speakerId == speakerId
         } ?: return null

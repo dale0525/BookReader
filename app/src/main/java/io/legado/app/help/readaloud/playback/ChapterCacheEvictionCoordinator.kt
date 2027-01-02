@@ -6,6 +6,8 @@ import io.legado.app.data.entities.ChapterAudioCacheEntity
 import io.legado.app.data.entities.ChapterCacheAccessEntity
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.model.settings.ReadAloudSettings
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import splitties.init.appCtx
 
@@ -49,10 +51,9 @@ class ChapterCacheEvictionCoordinator(
     private var activePlayback: Pair<String, Int>? = null
 
     @Volatile
-    private var activePreCacheBookUrl: String = ""
+    private var activePreCache: Pair<String, Set<Int>>? = null
 
-    @Volatile
-    private var activePreCacheChapters: Set<Int> = emptySet()
+    private val mutex = Mutex()
 
     /** 标记当前正在播放的章节；用于保护当前章与后续预下载窗口。 */
     fun setActivePlayback(bookUrl: String?, chapterIndex: Int) {
@@ -66,19 +67,27 @@ class ChapterCacheEvictionCoordinator(
 
     /** 标记正在执行的预缓存任务章节（含预缓存任务的下一章）。 */
     fun setActivePreCache(bookUrl: String, chapterIndices: Set<Int>) {
-        activePreCacheBookUrl = bookUrl
-        activePreCacheChapters = chapterIndices.filter { it >= 0 }.toSet()
+        activePreCache = bookUrl.takeIf { it.isNotBlank() }?.let { url ->
+            url to chapterIndices.filter { it >= 0 }.toSet()
+        }
     }
 
     fun clearActivePreCache() {
-        activePreCacheBookUrl = ""
-        activePreCacheChapters = emptySet()
+        activePreCache = null
     }
 
     suspend fun recordChapterAccess(
         bookUrl: String,
         chapterIndex: Int,
         now: Long = nowProvider(),
+    ) = mutex.withLock {
+        recordChapterAccessLocked(bookUrl, chapterIndex, now)
+    }
+
+    private suspend fun recordChapterAccessLocked(
+        bookUrl: String,
+        chapterIndex: Int,
+        now: Long,
     ) {
         if (bookUrl.isBlank() || chapterIndex < 0) return
         cacheDao.upsertAccess(
@@ -101,12 +110,15 @@ class ChapterCacheEvictionCoordinator(
         sizeBytes: Long? = null,
         kind: String = ChapterAudioCacheEntity.KIND_HTTP_TTS,
         now: Long = nowProvider(),
-    ) {
-        val normalized = normalizeFileName(fileName) ?: return
-        if (bookUrl.isBlank() || chapterIndex < 0) return
+        /** 后台预下载/预缓存不得推进章节 LRU，避免未来章比当前在播章更新。 */
+        touchChapterAccess: Boolean = true,
+    ) = mutex.withLock {
+        val normalized = normalizeFileName(fileName) ?: return@withLock
+        if (bookUrl.isBlank() || chapterIndex < 0) return@withLock
         val existing = cacheDao.getAudioCache(normalized)
         val file = resolveCacheFile(normalized)
         val resolvedSize = sizeBytes ?: file?.takeIf { it.isFile }?.length() ?: 0L
+        val accessedAt = if (touchChapterAccess) now else existing?.lastAccessedAt ?: 0L
         cacheDao.upsertAudioCache(
             ChapterAudioCacheEntity(
                 fileName = normalized,
@@ -114,73 +126,92 @@ class ChapterCacheEvictionCoordinator(
                 chapterIndex = chapterIndex,
                 sizeBytes = resolvedSize,
                 createdAt = existing?.createdAt ?: now,
-                lastAccessedAt = now,
+                lastAccessedAt = accessedAt,
                 kind = existing?.kind ?: kind,
             )
         )
-        recordChapterAccess(bookUrl, chapterIndex, now)
+        if (touchChapterAccess) {
+            recordChapterAccessLocked(bookUrl, chapterIndex, now)
+        }
     }
 
     suspend fun recordAudioCacheAccess(
         fileName: String,
         now: Long = nowProvider(),
-    ) {
-        val normalized = normalizeFileName(fileName) ?: return
-        val entry = cacheDao.getAudioCache(normalized) ?: return
+    ) = mutex.withLock {
+        val normalized = normalizeFileName(fileName) ?: return@withLock
+        val entry = cacheDao.getAudioCache(normalized) ?: return@withLock
         cacheDao.touchAudioCache(normalized, now)
-        recordChapterAccess(entry.bookUrl, entry.chapterIndex, now)
+        recordChapterAccessLocked(entry.bookUrl, entry.chapterIndex, now)
     }
 
     suspend fun removeAudioCacheRecord(fileName: String) {
-        val normalized = normalizeFileName(fileName) ?: return
-        cacheDao.deleteAudioCache(normalized)
+        mutex.withLock {
+            val normalized = normalizeFileName(fileName) ?: return@withLock
+            cacheDao.deleteAudioCache(normalized)
+        }
     }
 
     /**
      * 手动清理单章普通音频缓存：立即删除磁盘普通文件与 `chapter_audio_cache` 记录
      * （不受 10 分钟宽限期影响；绝不触碰 `.part`、章节分析 DB 与显式下载区）。
      */
-    suspend fun clearChapterAudioCache(bookUrl: String, chapterIndex: Int): Int {
-        if (bookUrl.isBlank() || chapterIndex < 0) return 0
+    suspend fun clearChapterAudioCache(bookUrl: String, chapterIndex: Int): Int = mutex.withLock {
+        if (bookUrl.isBlank() || chapterIndex < 0) return@withLock 0
         var deleted = 0
         val entries = cacheDao.getAudioCacheForChapter(bookUrl, chapterIndex)
         for (entry in entries) {
             if (entry.kind != ChapterAudioCacheEntity.KIND_HTTP_TTS) continue
             val file = resolveCacheFile(entry.fileName)
-            if (file != null && file.name.endsWith(".part")) continue
-            if (file != null && file.exists()) {
-                if (safeDelete(file)) deleted++
+            if (file == null) {
+                cacheDao.deleteAudioCache(entry.fileName)
+                continue
             }
-            cacheDao.deleteAudioCache(entry.fileName)
+            if (file.name.endsWith(".part")) continue
+            if (!file.exists()) {
+                cacheDao.deleteAudioCache(entry.fileName)
+                continue
+            }
+            if (safeDelete(file)) {
+                cacheDao.deleteAudioCache(entry.fileName)
+                deleted++
+            }
         }
-        return deleted
+        deleted
     }
 
     /**
      * 按精确 fileName 清除单条普通音频缓存，确保磁盘普通文件与记录同步删除。
      * 接受带或不带 `.mp3` 的 fileName。
      */
-    suspend fun clearAudioCacheByFileName(fileName: String): Boolean {
-        val normalized = normalizeFileName(fileName) ?: return false
+    suspend fun clearAudioCacheByFileName(fileName: String): Boolean = mutex.withLock {
+        val normalized = normalizeFileName(fileName) ?: return@withLock false
         val entry = cacheDao.getAudioCache(normalized)
-        if (entry != null && entry.kind != ChapterAudioCacheEntity.KIND_HTTP_TTS) return false
+        if (entry != null && entry.kind != ChapterAudioCacheEntity.KIND_HTTP_TTS) {
+            return@withLock false
+        }
         val file = resolveCacheFile(normalized)
         var removed = false
-        if (file != null && file.exists() && !file.name.endsWith(".part")) {
-            if (safeDelete(file)) removed = true
+        if (file != null && file.exists()) {
+            if (file.name.endsWith(".part")) return@withLock false
+            if (!safeDelete(file)) return@withLock false
+            removed = true
         }
         if (entry != null) {
             cacheDao.deleteAudioCache(normalized)
             removed = true
         }
-        return removed
+        removed
     }
 
     /** 按当前设置淘汰单本书超出保留章节预算的普通缓存与章节分析。 */
-    suspend fun evictBook(bookUrl: String): EvictionResult {
-        if (bookUrl.isBlank()) return EvictionResult()
+    suspend fun evictBook(
+        bookUrl: String,
+        ignoreGracePeriod: Boolean = false,
+    ): EvictionResult = mutex.withLock {
+        if (bookUrl.isBlank()) return@withLock EvictionResult()
         val settings = settingsGateway.currentSettings
-        return evictBookInternal(
+        evictBookInternal(
             bookUrl = bookUrl,
             keepChapters = settings.audioCacheKeepChapters.coerceIn(
                 ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN,
@@ -188,11 +219,12 @@ class ChapterCacheEvictionCoordinator(
             ),
             preDownloadNum = settings.audioPreDownloadNum.coerceAtLeast(0),
             now = nowProvider(),
+            ignoreGracePeriod = ignoreGracePeriod,
         )
     }
 
     /** 启动维护 / 退出朗读 / 手动清理：对所有有缓存或分析记录的书执行同一套 LRU 规则。 */
-    suspend fun evictAll(): EvictionResult {
+    suspend fun evictAll(ignoreGracePeriod: Boolean = false): EvictionResult = mutex.withLock {
         val settings = settingsGateway.currentSettings
         val keepChapters = settings.audioCacheKeepChapters.coerceIn(
             ReadAloudSettings.AUDIO_CACHE_KEEP_CHAPTERS_MIN,
@@ -207,14 +239,20 @@ class ChapterCacheEvictionCoordinator(
         var total = EvictionResult()
         for (bookUrl in books) {
             if (bookUrl.isBlank()) continue
-            val result = evictBookInternal(bookUrl, keepChapters, preDownloadNum, now)
+            val result = evictBookInternal(
+                bookUrl = bookUrl,
+                keepChapters = keepChapters,
+                preDownloadNum = preDownloadNum,
+                now = now,
+                ignoreGracePeriod = ignoreGracePeriod,
+            )
             total = EvictionResult(
                 deletedChapters = total.deletedChapters + result.deletedChapters,
                 deletedFiles = total.deletedFiles + result.deletedFiles,
                 deletedSpeechAnalyses = total.deletedSpeechAnalyses + result.deletedSpeechAnalyses,
             )
         }
-        return total
+        total
     }
 
     private suspend fun evictBookInternal(
@@ -222,6 +260,7 @@ class ChapterCacheEvictionCoordinator(
         keepChapters: Int,
         preDownloadNum: Int,
         now: Long,
+        ignoreGracePeriod: Boolean = false,
     ): EvictionResult {
         val accessRows = cacheDao.getAccessForBook(bookUrl)
         val audioRows = cacheDao.getAudioCacheForBook(bookUrl)
@@ -270,7 +309,7 @@ class ChapterCacheEvictionCoordinator(
                     keepChapterData = true
                     continue
                 }
-                if (now - file.lastModified() < gracePeriodMs) {
+                if (!ignoreGracePeriod && now - file.lastModified() < gracePeriodMs) {
                     // 宽限期文件不删文件也不删记录，保留整章分析与访问记录。
                     keepChapterData = true
                     continue
@@ -310,7 +349,8 @@ class ChapterCacheEvictionCoordinator(
                 return true
             }
         }
-        if (activePreCacheBookUrl == bookUrl && chapterIndex in activePreCacheChapters) {
+        val preCache = activePreCache
+        if (preCache != null && preCache.first == bookUrl && chapterIndex in preCache.second) {
             return true
         }
         return false
@@ -325,30 +365,35 @@ class ChapterCacheEvictionCoordinator(
         return normalized
     }
 
-    private fun resolveCacheFile(normalizedFileName: String): File? {
+    private fun resolveCacheFile(fileName: String): File? {
+        val normalized = normalizeFileName(fileName) ?: return null
         val dir = cacheDirProvider()
-        return File(dir, "$normalizedFileName.mp3")
+        val resolvedName = if (normalized.endsWith(".part")) normalized else "$normalized.mp3"
+        return File(dir, resolvedName)
     }
 
+    /**
+     * 仅在目标规范化后仍严格位于普通缓存目录内、且不在显式下载区时删除普通文件。
+     * 显式下载根 canonicalize 失败时 fail-closed 返回 false，绝不退化为跳过保护。
+     */
     private fun safeDelete(file: File): Boolean {
-        return runCatching {
+        return try {
             val cacheRoot = cacheDirProvider().canonicalFile
             val target = file.canonicalFile
             val cachePrefix = cacheRoot.path + File.separator
             if (!target.path.startsWith(cachePrefix)) return false
-            val explicitRoot = runCatching {
-                explicitDownloadRootProvider().canonicalFile
-            }.getOrNull()
-            if (explicitRoot != null) {
-                val explicitPrefix = explicitRoot.path + File.separator
-                if (target.path == explicitRoot.path || target.path.startsWith(explicitPrefix)) {
-                    return false
-                }
+            val explicitRoot = explicitDownloadRootProvider().canonicalFile
+            val explicitPrefix = explicitRoot.path + File.separator
+            if (target.path == explicitRoot.path || target.path.startsWith(explicitPrefix)) {
+                return false
             }
             if (target.name.endsWith(".part")) return false
             if (!target.exists()) return true
+            if (!target.isFile) return false
             target.delete() || !target.exists()
-        }.getOrDefault(false)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     companion object {

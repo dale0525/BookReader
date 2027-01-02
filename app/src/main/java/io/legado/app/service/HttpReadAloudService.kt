@@ -387,7 +387,12 @@ class HttpReadAloudService : BaseReadAloudService(),
             exoPlayer.addListener(this)
             applyPlaybackSpeed()
         }
-        // 启动维护：按当前保留章节数做 LRU 淘汰，同时清掉上次会话遗留的普通缓存。
+        // 启动维护：先按当前会话确立活跃播放保护位，避免在保护位缺失时盲删正播章。
+        val activeBookUrl = bookSession.book?.bookUrl
+        val activeChapterIndex = bookSession.chapterIndex
+        if (!activeBookUrl.isNullOrBlank() && activeChapterIndex >= 0) {
+            chapterCacheCoordinator?.setActivePlayback(activeBookUrl, activeChapterIndex)
+        }
         Coroutine.async { chapterCacheCoordinator?.evictAll() }
         lifecycleScope.launch {
             readAloudSettingsGateway.settings.collectLatest {
@@ -436,8 +441,9 @@ class HttpReadAloudService : BaseReadAloudService(),
         chapterCacheCoordinator?.let { coordinator ->
             coordinator.clearActivePlayback()
             coordinator.clearActivePreCache()
+            val ignoreGracePeriod = !preCacheOnly && readAloudSettings.audioCacheKeepChapters <= 0
             Coroutine.async {
-                coordinator.evictAll()
+                coordinator.evictAll(ignoreGracePeriod = ignoreGracePeriod)
             }
         }
     }
@@ -783,6 +789,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             synthesizeSingleCue(
                 routedVoice, cue, content, chapterTitle, cloudSnapshot,
                 bookUrl = bookUrl, chapterIndex = chapterIndex,
+                touchChapterAccess = false,
             )
         } catch (e: FishAudioException) {
             AppLog.put("TTS预合成cue失败: ${e.localizedMessage}")
@@ -868,16 +875,6 @@ class HttpReadAloudService : BaseReadAloudService(),
             maxConcurrency = synthesisConcurrency(),
             onItemCached = { item ->
                 rememberPreCachedFileName("${item.fileName}.mp3")
-                val coordinator = chapterCacheCoordinator
-                if (coordinator != null) {
-                    Coroutine.async {
-                        coordinator.recordAudioCache(
-                            fileName = item.fileName,
-                            bookUrl = item.bookUrl,
-                            chapterIndex = item.chapterIndex,
-                        )
-                    }
-                }
             },
             onStateChanged = { state ->
                 val coordinator = chapterCacheCoordinator
@@ -914,9 +911,13 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (routedVoice.engineType != ReadAloudVoice.ENGINE_CLOUD) {
             return Result.failure(NoStackTraceException("预缓存仅支持云端 TTS 引擎"))
         }
-        if (hasSpeakFileForBook(item.bookUrl, item.fileName)) return Result.success(Unit)
+        if (hasSpeakFileForBook(item.bookUrl, item.fileName)) {
+            recordPreCacheAudioCache(item)
+            return Result.success(Unit)
+        }
         return withSpeakFileLock(item.fileName) {
             if (hasSpeakFileForBook(item.bookUrl, item.fileName)) {
+                recordPreCacheAudioCache(item)
                 return@withSpeakFileLock Result.success(Unit)
             }
             try {
@@ -928,6 +929,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     fileName = item.fileName,
                     bookUrl = item.bookUrl,
                     chapterIndex = item.chapterIndex,
+                    touchChapterAccess = false,
                 ) { output ->
                     cloudTtsAudioSynthesizer.synthesize(
                         engine = cloudEngine,
@@ -952,6 +954,17 @@ class HttpReadAloudService : BaseReadAloudService(),
                 Result.failure(e)
             }
         }
+    }
+
+    private suspend fun recordPreCacheAudioCache(item: PreCacheCueItem) {
+        val coordinator = chapterCacheCoordinator ?: return
+        if (item.bookUrl.isBlank() || item.chapterIndex < 0) return
+        coordinator.recordAudioCache(
+            fileName = item.fileName,
+            bookUrl = item.bookUrl,
+            chapterIndex = item.chapterIndex,
+            touchChapterAccess = false,
+        )
     }
 
     private fun startPreCacheChapter(
@@ -1696,9 +1709,15 @@ class HttpReadAloudService : BaseReadAloudService(),
                                     routedVoice, cue, content, prepared.chapterTitle, cloudSnapshot,
                                     bookUrl = bookSession.book?.bookUrl,
                                     chapterIndex = prepared.chapterIndex,
+                                    touchChapterAccess = false,
                                 )
                                 if (!success) {
-                                    createSilentSound(fileName)
+                                    createSilentSound(
+                                        fileName = fileName,
+                                        bookUrl = bookSession.book?.bookUrl,
+                                        chapterIndex = prepared.chapterIndex,
+                                        touchChapterAccess = false,
+                                    )
                                     failedCount.incrementAndGet()
                                 }
                             }
@@ -1745,18 +1764,21 @@ class HttpReadAloudService : BaseReadAloudService(),
         cloudSnapshot: CloudCueSnapshot,
         bookUrl: String? = null,
         chapterIndex: Int? = null,
+        touchChapterAccess: Boolean = true,
     ): Boolean {
         return try {
             when {
                 synthesizeSingleCue(
                     routedVoice, cue, content, chapterTitle, cloudSnapshot,
                     bookUrl = bookUrl, chapterIndex = chapterIndex,
+                    touchChapterAccess = touchChapterAccess,
                 ) -> true
                 else -> {
                     delay(500)
                     synthesizeSingleCue(
                         routedVoice, cue, content, chapterTitle, cloudSnapshot,
                         bookUrl = bookUrl, chapterIndex = chapterIndex,
+                        touchChapterAccess = touchChapterAccess,
                     )
                 }
             }
@@ -1775,6 +1797,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         cloudSnapshot: CloudCueSnapshot,
         bookUrl: String? = null,
         chapterIndex: Int? = null,
+        touchChapterAccess: Boolean = true,
     ): Boolean {
         val sourceKey = sourceKeyForCue(routedVoice, cue, cloudSnapshot)
         val fileName = md5SpeakFileName(content, chapterTitle, sourceKey = sourceKey)
@@ -1782,7 +1805,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (speakText.isEmpty() ||
             shouldSkipCloudSpeech(cloudSnapshot.engine?.provider, speakText)
         ) {
-            createSilentSound(fileName)
+            createSilentSound(
+                fileName = fileName,
+                bookUrl = bookUrl,
+                chapterIndex = chapterIndex,
+                touchChapterAccess = touchChapterAccess,
+            )
             return true
         }
         val success = withSpeakFileLock(fileName) {
@@ -1799,6 +1827,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     fileName = fileName,
                     bookUrl = bookUrl,
                     chapterIndex = chapterIndex,
+                    touchChapterAccess = touchChapterAccess,
                 ) { output ->
                     cloudTtsAudioSynthesizer.synthesize(
                         engine = cloudEngine,
@@ -2170,10 +2199,15 @@ class HttpReadAloudService : BaseReadAloudService(),
         return routed.voice!!
     }
 
-    private fun createSilentSound(fileName: String) {
+    private suspend fun createSilentSound(
+        fileName: String,
+        bookUrl: String? = null,
+        chapterIndex: Int? = null,
+        touchChapterAccess: Boolean = true,
+    ) {
         val part = createSpeakPartFile(fileName)
         part.outputStream().use { resources.openRawResource(R.raw.silent_sound).copyTo(it) }
-        commitSpeakPart(fileName, part)
+        commitSpeakPart(fileName, part, bookUrl, chapterIndex, touchChapterAccess)
     }
 
     /**
@@ -2219,11 +2253,12 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 长句合成得久，正好撞上「文件已存在但只写了一半」时 ExoPlayer 认不出容器，
      * 直接报 Source error 把整句跳过（错误类型 UnrecognizedInputFormatException）。
      */
-    private fun commitSpeakPart(
+    private suspend fun commitSpeakPart(
         name: String,
         part: File,
         bookUrl: String? = null,
         chapterIndex: Int? = null,
+        touchChapterAccess: Boolean = true,
     ): Boolean {
         val target = getSpeakFileAsMd5(name)
         val committed = commitSpeakPartFile(part, target)
@@ -2237,15 +2272,14 @@ class HttpReadAloudService : BaseReadAloudService(),
                 !resolvedBookUrl.isNullOrBlank() &&
                 resolvedChapterIndex >= 0
             ) {
-                val sizeBytes = target.length()
-                Coroutine.async {
-                    coordinator.recordAudioCache(
-                        fileName = name,
-                        bookUrl = resolvedBookUrl,
-                        chapterIndex = resolvedChapterIndex,
-                        sizeBytes = sizeBytes,
-                    )
-                }
+                // 直接挂起登记，确保即听即焚随后 removeAudioCacheRecord 时不会与异步写入竞态。
+                coordinator.recordAudioCache(
+                    fileName = name,
+                    bookUrl = resolvedBookUrl,
+                    chapterIndex = resolvedChapterIndex,
+                    sizeBytes = target.length(),
+                    touchChapterAccess = touchChapterAccess,
+                )
             }
         }
         return committed
@@ -2258,6 +2292,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         fileName: String,
         bookUrl: String? = null,
         chapterIndex: Int? = null,
+        touchChapterAccess: Boolean = true,
         synthesize: suspend (File) -> Boolean,
     ): Boolean {
         val part = createSpeakPartFile(fileName)
@@ -2269,7 +2304,9 @@ class HttpReadAloudService : BaseReadAloudService(),
                 false
             }
             currentCoroutineContext().ensureActive()
-            synthesized && commitSpeakPart(fileName, part, bookUrl, chapterIndex)
+            synthesized && commitSpeakPart(
+                fileName, part, bookUrl, chapterIndex, touchChapterAccess,
+            )
         } finally {
             part.delete()
         }

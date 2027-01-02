@@ -147,6 +147,31 @@ class ReadAloudGlobalVoiceBindingRoomTest {
         }
 
     @Test
+    fun `excluded narrator voice is hidden consistently from observe and suspend reads`() = runBlocking {
+        seedVoice("voice-a", engineId = "engine-1", speakerId = "speaker-a")
+        repository.upsertGlobalBinding(
+            GlobalVoiceBinding(
+                subjectType = GlobalVoiceBinding.SUBJECT_NARRATOR,
+                subjectId = GlobalVoiceBinding.SUBJECT_NARRATOR,
+                voiceId = "voice-a",
+                locked = true,
+                updatedAt = 10L,
+            )
+        )
+        val stored = repository.getVoice("voice-a")!!
+        repository.upsertVoice(stored.copy(excluded = true))
+
+        assertTrue(repository.observeGlobalBindings().first().isEmpty())
+        assertTrue(repository.getGlobalBindings().isEmpty())
+        assertNull(
+            repository.getGlobalBinding(
+                GlobalVoiceBinding.SUBJECT_NARRATOR,
+                GlobalVoiceBinding.SUBJECT_NARRATOR,
+            )
+        )
+    }
+
+    @Test
     fun `deleting engine bindings clears both book and global bindings`() = runBlocking {
         seedVoice("voice-a", engineId = "engine-1", speakerId = "speaker-a")
         seedVoice("voice-other", engineId = "engine-2", speakerId = "speaker-b")

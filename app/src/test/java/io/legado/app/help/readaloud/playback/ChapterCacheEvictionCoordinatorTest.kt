@@ -7,6 +7,9 @@ import io.legado.app.data.entities.ChapterSpeechSegmentEntity
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.model.settings.ReadAloudSettings
 import io.legado.app.support.InMemoryAppDatabaseFixture
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -23,6 +26,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import splitties.init.injectAsAppCtx
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
@@ -146,10 +150,34 @@ class ChapterCacheEvictionCoordinatorTest {
             accessAt = now - 30_000L,
             fileModifiedAt = now - 30_000L,
         )
-        val part = File(cacheDir, "in-flight.mp3.part").apply {
+        val partName = "in-flight.mp3.part"
+        val part = File(cacheDir, partName).apply {
             writeText("partial")
             setLastModified(now - 60 * 60 * 1000L)
         }
+        val partAnalysisId = "analysis-book-part"
+        speechDao.saveAnalysis(
+            ChapterSpeechAnalysisEntity(
+                id = partAnalysisId,
+                bookUrl = "book",
+                chapterIndex = 2,
+                contentHash = "hash",
+                resolverVersion = "v",
+                updatedAt = now - 60 * 60 * 1000L,
+            ),
+            listOf(segment("book", 2, partAnalysisId, false)),
+        )
+        cacheDao.upsertAudioCache(
+            ChapterAudioCacheEntity(
+                fileName = partName,
+                bookUrl = "book",
+                chapterIndex = 2,
+                sizeBytes = part.length(),
+                createdAt = now - 60 * 60 * 1000L,
+                lastAccessedAt = now - 60 * 60 * 1000L,
+                kind = ChapterAudioCacheEntity.KIND_HTTP_TTS,
+            )
+        )
 
         val result = coordinator.evictBook("book")
 
@@ -159,6 +187,255 @@ class ChapterCacheEvictionCoordinatorTest {
         assertNotNull(cacheDao.getAudioCache(fileName("book", 1)))
         assertNotNull(speechDao.getAnalysis("book", 1, "hash", "v"))
         assertTrue(part.exists())
+        assertNotNull(cacheDao.getAudioCache(partName))
+        assertNotNull(speechDao.getAnalysis("book", 2, "hash", "v"))
+    }
+
+    @Test
+    fun `keep zero with ignore grace evicts fresh audio but protects part locked and explicit`() =
+        runBlocking {
+            settings.value = settings.value.copy(audioCacheKeepChapters = 0)
+            seedChapter("book", 0, accessAt = now - 30_000L, fileModifiedAt = now - 30_000L)
+            seedChapter(
+                "book", 1,
+                accessAt = now - 30_000L,
+                fileModifiedAt = now - 30_000L,
+                locked = true,
+            )
+            val partName = "fresh-part.mp3.part"
+            val partFile = File(cacheDir, partName).apply {
+                writeText("partial")
+                setLastModified(now - 30_000L)
+            }
+            val partAnalysisId = "analysis-book-2"
+            speechDao.saveAnalysis(
+                ChapterSpeechAnalysisEntity(
+                    id = partAnalysisId,
+                    bookUrl = "book",
+                    chapterIndex = 2,
+                    contentHash = "hash",
+                    resolverVersion = "v",
+                    updatedAt = now - 30_000L,
+                ),
+                listOf(segment("book", 2, partAnalysisId, false)),
+            )
+            cacheDao.upsertAudioCache(
+                ChapterAudioCacheEntity(
+                    fileName = partName,
+                    bookUrl = "book",
+                    chapterIndex = 2,
+                    sizeBytes = partFile.length(),
+                    createdAt = now - 30_000L,
+                    lastAccessedAt = now - 30_000L,
+                    kind = ChapterAudioCacheEntity.KIND_HTTP_TTS,
+                )
+            )
+            val explicitFile = File(explicitDir, "${fileName("book", 0)}.mp3").apply {
+                writeText("explicit")
+                setLastModified(now - 30_000L)
+            }
+
+            val result = coordinator.evictBook("book", ignoreGracePeriod = true)
+
+            assertEquals(2, result.deletedFiles)
+            assertEquals(1, result.deletedChapters)
+            assertFalse(fileOf("book", 0).exists())
+            assertNull(cacheDao.getAudioCache(fileName("book", 0)))
+            assertNull(speechDao.getAnalysis("book", 0, "hash", "v"))
+            assertFalse(fileOf("book", 1).exists())
+            assertNull(cacheDao.getAudioCache(fileName("book", 1)))
+            assertNotNull(speechDao.getAnalysis("book", 1, "hash", "v"))
+            assertEquals(
+                1,
+                speechDao.getSegments("analysis-book-1").count { it.userLocked },
+            )
+            assertTrue(partFile.exists())
+            assertNotNull(cacheDao.getAudioCache(partName))
+            assertNotNull(speechDao.getAnalysis("book", 2, "hash", "v"))
+            assertTrue(explicitFile.exists())
+        }
+
+    @Test
+    fun `path traversal and symlink pointing to explicit area are never deleted`() = runBlocking {
+        settings.value = settings.value.copy(audioCacheKeepChapters = 0)
+        val outside = File(cacheDir.parentFile, "outside-evil.mp3").apply {
+            writeText("outside")
+            setLastModified(now - 2_000_000L)
+        }
+        cacheDao.upsertAudioCache(
+            ChapterAudioCacheEntity(
+                fileName = "../outside-evil",
+                bookUrl = "book",
+                chapterIndex = 0,
+                sizeBytes = outside.length(),
+                createdAt = now - 2_000_000L,
+                lastAccessedAt = now - 2_000_000L,
+                kind = ChapterAudioCacheEntity.KIND_HTTP_TTS,
+            )
+        )
+        val victim = File(explicitDir, "victim.mp3").apply {
+            writeText("explicit")
+            setLastModified(now - 2_000_000L)
+        }
+        val link = File(cacheDir, "linked.mp3")
+        Files.createSymbolicLink(link.toPath(), victim.toPath())
+        cacheDao.upsertAudioCache(
+            ChapterAudioCacheEntity(
+                fileName = "linked",
+                bookUrl = "book",
+                chapterIndex = 1,
+                sizeBytes = victim.length(),
+                createdAt = now - 2_000_000L,
+                lastAccessedAt = now - 2_000_000L,
+                kind = ChapterAudioCacheEntity.KIND_HTTP_TTS,
+            )
+        )
+
+        val result = coordinator.evictBook("book", ignoreGracePeriod = true)
+
+        assertEquals(0, result.deletedFiles)
+        assertTrue(outside.exists())
+        assertTrue(victim.exists())
+        assertTrue(link.exists())
+        assertNull(cacheDao.getAudioCache("../outside-evil"))
+        assertNotNull(cacheDao.getAudioCache("linked"))
+        assertEquals(0, coordinator.clearChapterAudioCache("book", 1))
+        assertTrue(victim.exists())
+        assertNotNull(cacheDao.getAudioCache("linked"))
+    }
+
+    @Test
+    fun `canonicalization failure fails closed and clear keeps db row when delete fails`() =
+        runBlocking {
+            settings.value = settings.value.copy(audioCacheKeepChapters = 0)
+            val safeFile = File(cacheDir, "safe.mp3").apply {
+                writeText("audio")
+                setLastModified(now - 2_000_000L)
+            }
+            cacheDao.upsertAudioCache(
+                ChapterAudioCacheEntity(
+                    fileName = "safe",
+                    bookUrl = "book",
+                    chapterIndex = 0,
+                    sizeBytes = safeFile.length(),
+                    createdAt = now - 2_000_000L,
+                    lastAccessedAt = now - 2_000_000L,
+                    kind = ChapterAudioCacheEntity.KIND_HTTP_TTS,
+                )
+            )
+            val failing = ChapterCacheEvictionCoordinator(
+                cacheDao = fixture.database.chapterCacheDao,
+                speechDao = fixture.database.chapterSpeechDao,
+                settingsGateway = TestSettingsGateway(settings),
+                cacheDirProvider = { cacheDir },
+                explicitDownloadRootProvider = { error("explicit root unavailable") },
+                nowProvider = { now },
+                gracePeriodMs = GRACE,
+            )
+
+            val result = failing.evictBook("book", ignoreGracePeriod = true)
+
+            assertEquals(0, result.deletedFiles)
+            assertTrue(safeFile.exists())
+            assertNotNull(cacheDao.getAudioCache("safe"))
+            assertEquals(0, failing.clearChapterAudioCache("book", 0))
+            assertTrue(safeFile.exists())
+            assertNotNull(cacheDao.getAudioCache("safe"))
+
+            val explicitFile = File(explicitDir, "blocked.mp3").apply {
+                writeText("explicit")
+                setLastModified(now - 2_000_000L)
+            }
+            cacheDao.upsertAudioCache(
+                ChapterAudioCacheEntity(
+                    fileName = "blocked",
+                    bookUrl = "book",
+                    chapterIndex = 1,
+                    sizeBytes = explicitFile.length(),
+                    createdAt = now - 2_000_000L,
+                    lastAccessedAt = now - 2_000_000L,
+                    kind = ChapterAudioCacheEntity.KIND_HTTP_TTS,
+                )
+            )
+            val guarded = ChapterCacheEvictionCoordinator(
+                cacheDao = fixture.database.chapterCacheDao,
+                speechDao = fixture.database.chapterSpeechDao,
+                settingsGateway = TestSettingsGateway(settings),
+                cacheDirProvider = { explicitDir },
+                explicitDownloadRootProvider = { explicitDir },
+                nowProvider = { now },
+                gracePeriodMs = GRACE,
+            )
+            assertEquals(0, guarded.clearChapterAudioCache("book", 1))
+            assertTrue(explicitFile.exists())
+            assertNotNull(cacheDao.getAudioCache("blocked"))
+        }
+
+    @Test
+    fun `concurrent record evict and clear are serialized`() = runBlocking {
+        settings.value = settings.value.copy(audioCacheKeepChapters = 2)
+        coroutineScope {
+            val writes = (0 until 8).map { index ->
+                async {
+                    val name = "concurrent-$index"
+                    File(cacheDir, "$name.mp3").apply {
+                        writeText("audio")
+                        setLastModified(now - 2_000_000L + index)
+                    }
+                    coordinator.recordAudioCache(
+                        fileName = name,
+                        bookUrl = "book",
+                        chapterIndex = index,
+                        now = now - 2_000_000L + index,
+                    )
+                }
+            }
+            val evictions = (0 until 4).map {
+                async { coordinator.evictBook("book") }
+            }
+            val clears = (0 until 4).map { index ->
+                async { coordinator.clearChapterAudioCache("book", index) }
+            }
+            writes.awaitAll()
+            evictions.awaitAll()
+            clears.awaitAll()
+        }
+        coordinator.evictBook("book")
+        assertTrue(cacheDao.getAudioCacheForBook("book").size <= 2)
+    }
+
+    @Test
+    fun `precache registration does not advance chapter access or lru timestamp`() = runBlocking {
+        settings.value = settings.value.copy(audioCacheKeepChapters = 1)
+        val currentFile = File(cacheDir, "current.mp3").apply {
+            writeText("current")
+            setLastModified(now - 2_000_000L)
+        }
+        coordinator.recordAudioCache(
+            fileName = "current",
+            bookUrl = "book",
+            chapterIndex = 1,
+            now = now - 60_000L,
+        )
+        val futureFile = File(cacheDir, "future.mp3").apply {
+            writeText("future")
+            setLastModified(now - 2_000_000L)
+        }
+        coordinator.recordAudioCache(
+            fileName = "future",
+            bookUrl = "book",
+            chapterIndex = 2,
+            now = now,
+            touchChapterAccess = false,
+        )
+
+        assertNull(cacheDao.getAccessForBook("book").firstOrNull { it.chapterIndex == 2 })
+        assertEquals(0L, cacheDao.getAudioCache("future")?.lastAccessedAt)
+
+        coordinator.evictBook("book")
+
+        assertTrue(currentFile.exists())
+        assertFalse(futureFile.exists())
     }
 
     @Test

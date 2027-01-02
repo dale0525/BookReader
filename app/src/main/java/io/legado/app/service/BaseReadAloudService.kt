@@ -542,8 +542,14 @@ abstract class BaseReadAloudService : BaseService(),
         Coroutine.async { coordinator.recordChapterAccess(bookUrl, chapterIndex) }
         cacheEvictionJob?.cancel()
         cacheEvictionJob = lifecycleScope.launch(IO) {
-            delay(300L)
-            coordinator.evictBook(bookUrl)
+            try {
+                delay(300L)
+                coordinator.evictBook(bookUrl)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("朗读缓存淘汰失败: ${e.localizedMessage}", e)
+            }
         }
     }
 
@@ -642,6 +648,8 @@ abstract class BaseReadAloudService : BaseService(),
         persistStopPositionOnce()
         // 停止时立刻递增代际/取消在途任务并清理降级状态，不等 onDestroy 异步收尾
         aiPlanJob?.cancel()
+        cacheEvictionJob?.cancel()
+        cacheEvictionJob = null
         pendingRefinedSpeechPlan = null
         bookSession.invalidatePlayback()
         stopSelf()

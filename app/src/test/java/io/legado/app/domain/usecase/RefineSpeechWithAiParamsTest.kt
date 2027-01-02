@@ -1365,6 +1365,142 @@ class RefineSpeechWithAiParamsTest {
     }
 
     @Test
+    fun `pure narrator rule with ai mode stamps completion without calling ai`() = runBlocking {
+        val gateway = FakeChapterSpeechGateway()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway { error("pure narration must not call AI") },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+
+        val result = useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = analysis(),
+                segments = listOf(
+                    segment("s1", SpeechRoleType.Narrator, start = 0, end = 4, text = "第一句。")
+                        .copy(confidence = 0.95f),
+                ),
+                fromCache = false,
+            ),
+            paragraphs = emptyList(),
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+            now = 3456L,
+        )
+
+        assertEquals(3456L, result.analysis.aiCompletedAt)
+        assertEquals(SpeechAnalysisMode.RuleWithAi.storageValue, result.analysis.analysisKind)
+        assertEquals(3456L, gateway.savedAnalysis?.aiCompletedAt)
+        assertEquals(SpeechAnalysisMode.RuleWithAi.storageValue, gateway.savedAnalysis?.analysisKind)
+        assertEquals(1, gateway.saveCount)
+    }
+
+    @Test
+    fun `locally fully resolved dialogue stamps completion without calling ai`() = runBlocking {
+        val gateway = FakeChapterSpeechGateway()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway { error("locally resolved dialogue must not call AI") },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+
+        val result = useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = analysis(),
+                segments = listOf(
+                    segment(
+                        "s1", SpeechRoleType.Character,
+                        start = 0, end = 4, text = "你好。",
+                        characterId = "c1", characterName = "张三",
+                    ).copy(confidence = 0.94f),
+                ),
+                fromCache = false,
+            ),
+            paragraphs = emptyList(),
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+            now = 3457L,
+        )
+
+        assertEquals(3457L, result.analysis.aiCompletedAt)
+        assertEquals(SpeechAnalysisMode.RuleWithAi.storageValue, result.analysis.analysisKind)
+        assertEquals(1, gateway.saveCount)
+    }
+
+    @Test
+    fun `all user locked segments stamp completion without calling ai`() = runBlocking {
+        val gateway = FakeChapterSpeechGateway()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway { error("all locked chapter must not call AI") },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+
+        val result = useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = analysis(),
+                segments = listOf(
+                    segment(
+                        "s1", SpeechRoleType.Character,
+                        start = 0, end = 4, text = "你好。",
+                        userLocked = true,
+                    ),
+                ),
+                fromCache = false,
+            ),
+            paragraphs = emptyList(),
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+            now = 3458L,
+        )
+
+        assertEquals(3458L, result.analysis.aiCompletedAt)
+        assertEquals(SpeechAnalysisMode.RuleWithAi.storageValue, result.analysis.analysisKind)
+        assertEquals(1, gateway.saveCount)
+    }
+
+    @Test
+    fun `queued ai-needed segment skipped by queue does not stamp completion`() = runBlocking {
+        val gateway = FakeChapterSpeechGateway()
+        val useCase = RefineSpeechWithAiUseCase(
+            FakeAiProfileGateway(preset(AiReasoningLevel.OFF)),
+            FakeAiTextGateway { error("queued segment must not trigger AI") },
+            FakeBookKnowledgeGateway(profiles()),
+            gateway,
+        )
+
+        val result = useCase(
+            analysisResult = ChapterSpeechAnalysisResult(
+                analysis = analysis(),
+                segments = listOf(
+                    segment(
+                        "s1", SpeechRoleType.Character,
+                        start = 0, end = 4, text = "你好。",
+                        characterId = null,
+                    ),
+                ),
+                fromCache = false,
+            ),
+            paragraphs = emptyList(),
+            mode = SpeechAnalysisMode.RuleWithAi,
+            policy = ContentSplitPolicy.SentenceLevel,
+            reasoningLevel = AiReasoningLevel.OFF,
+            queuedSegmentIds = setOf("s1"),
+            now = 3459L,
+        )
+
+        assertNull(result.analysis.aiCompletedAt)
+        assertNull(gateway.savedAnalysis?.aiCompletedAt)
+        assertEquals(1, gateway.saveCount)
+    }
+
+    @Test
     fun `successful ai understanding refinement records ai understanding kind`() = runBlocking {
         val gateway = FakeChapterSpeechGateway()
         val paragraphs = listOf(CanonicalSpeechParagraph(0, "第一句。", 0))

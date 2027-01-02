@@ -591,17 +591,29 @@ class RefineSpeechWithAiUseCase(
         /** 强制重新分析时把已是 AI 来源的未锁定段也重新交给 AI 决策。 */
         includeAi: Boolean = false,
     ): PendingRefinement {
-        val candidates = analysisResult.segments.filter { segment ->
-            if (segment.id in queuedSegmentIds || segment.userLocked) return@filter false
-            if (!includeAi && segment.source == SpeechResolutionSource.Ai) return@filter false
+        fun needsAi(segment: ChapterSpeechSegment): Boolean =
             includeAi ||
                 segment.confidence < HYBRID_CONFIDENCE_THRESHOLD ||
                 (segment.characterId == null && segment.roleType in setOf(
                     SpeechRoleType.Character,
                     SpeechRoleType.Thought,
                 ))
+        val candidates = analysisResult.segments.filter { segment ->
+            if (segment.id in queuedSegmentIds || segment.userLocked) return@filter false
+            if (!includeAi && segment.source == SpeechResolutionSource.Ai) return@filter false
+            needsAi(segment)
         }
-        if (candidates.isEmpty()) return PendingRefinement(analysisResult.segments)
+        if (candidates.isEmpty()) {
+            // 整章无需调用 AI（纯旁白/本地全解析/全部锁定）时也标记完成，避免缓存永久 miss；
+            // 但若存在因已入队而被跳过的待 AI 片段，则绝不能误标已完成。
+            val skippedQueuedNeedsAi = analysisResult.segments.any { segment ->
+                !segment.userLocked && segment.id in queuedSegmentIds && needsAi(segment)
+            }
+            return PendingRefinement(
+                segments = analysisResult.segments,
+                aiApplied = !skippedQueuedNeedsAi,
+            )
+        }
         val chunks = candidates.chunkByTextLength(MAX_CHUNK_CHARS) { it.text }
         val roots = chunks.map { chunk ->
             val payload = mapOf(
