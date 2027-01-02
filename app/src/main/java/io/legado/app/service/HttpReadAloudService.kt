@@ -74,6 +74,7 @@ import io.legado.app.domain.model.readaloud.SpeechVoiceSelection
 import io.legado.app.domain.model.readaloud.shouldSpeakChapterTitle
 import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
 import io.legado.app.domain.model.settings.ReadAloudSettings
+import io.legado.app.domain.usecase.AutoCastOnlineVoicesUseCase
 import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
 import io.legado.app.domain.usecase.PrepareChapterSpeechPlanUseCase
 import io.legado.app.domain.usecase.ruleResolverVersion
@@ -2457,6 +2458,12 @@ private suspend fun buildPreCacheSpeechPlan(
     if (bookUrl.isEmpty() || paragraphs.isEmpty()) return emptyList()
     if (!readOnly) {
         runCatchingCancellable { LegacyVoiceBindingBackfill.backfill(bookUrl) }
+        // 预缓存保持轻量：仅当旁白与本地音色库均为空且已配置 Fish 网关时，
+        // 触发一次匿名旁白兜底（不调用 AI，不改全局 ttsEngine）。
+        runCatchingCancellable {
+            val autoCast: AutoCastOnlineVoicesUseCase = GlobalContext.get().get()
+            autoCast.ensureNarratorFallback(bookUrl)
+        }
     }
     val multiSpeakerOn = ReadConfig.useMultiSpeaker
     // 关闭多角色时仍生成统一旁白计划，预缓存与实时播放共用同一份 ~250 字合并队列。

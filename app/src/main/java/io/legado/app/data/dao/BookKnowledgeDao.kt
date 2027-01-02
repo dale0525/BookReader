@@ -9,6 +9,7 @@ import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.data.entities.BookCharacterRelation
 import io.legado.app.data.entities.BookKnowledgeEntry
 import io.legado.app.data.entities.BookOutlineNode
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface BookKnowledgeDao {
@@ -141,6 +142,35 @@ interface BookKnowledgeDao {
         nodeType: String?,
         limit: Int,
     ): List<BookOutlineNode>
+
+    /** 角色去重匹配：包含 DRAFT/DISABLED/DELETED 全部状态，避免与 `(bookUrl, name)` 唯一索引冲突或把用户禁用/删除的人复活。 */
+    @Query(
+        """
+        select * from book_character_profiles
+        where bookUrl = :bookUrl
+        order by updatedAt desc
+        limit :limit
+        """
+    )
+    suspend fun getCharacterProfilesForMatching(
+        bookUrl: String,
+        limit: Int,
+    ): List<BookCharacterProfile>
+
+    /** 自动建档：只插入不冲突的新档案（OnConflictStrategy.IGNORE），绝不覆盖已有行。 */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCharacterProfilesIgnore(profiles: List<BookCharacterProfile>): List<Long>
+
+    /** 观察本书档案变化：自动建档/自动选角写入后，配音页无需离开即可刷新。 */
+    @Query(
+        """
+        select * from book_character_profiles
+        where bookUrl = :bookUrl
+        order by updatedAt desc
+        limit 500
+        """
+    )
+    fun observeCharacterProfiles(bookUrl: String): Flow<List<BookCharacterProfile>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCharacterProfile(profile: BookCharacterProfile)

@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,6 +55,12 @@ class BookVoiceCastingViewModel(
 
     init {
         load()
+        // 自动建档/自动选角写入新角色后，无需离开页面即可刷新档案与音色快照。
+        viewModelScope.launch {
+            bookKnowledgeGateway.observeCharacterProfiles(bookUrl)
+                .drop(1)
+                .collect { load() }
+        }
     }
 
     fun onIntent(intent: BookVoiceCastingIntent) {

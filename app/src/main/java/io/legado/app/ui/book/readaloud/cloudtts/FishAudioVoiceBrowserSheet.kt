@@ -1,6 +1,8 @@
 package io.legado.app.ui.book.readaloud.cloudtts
 
 import io.legado.app.help.readaloud.playback.FishAudioVoiceSearch
+import io.legado.app.help.readaloud.playback.buildFishAudioReadAloudVoice as buildPlaybackFishAudioVoice
+import io.legado.app.help.readaloud.playback.mergeFishAudioTraitsJson as mergePlaybackFishAudioTraitsJson
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -60,7 +62,6 @@ import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
-import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.help.readaloud.playback.FishAudioCloudTtsProvider
 import io.legado.app.help.readaloud.playback.FishAudioErrorKind
 import io.legado.app.help.readaloud.playback.FishAudioException
@@ -275,40 +276,11 @@ internal fun fishAudioVoiceErrorKindOf(error: Throwable): FishAudioVoiceErrorKin
     return if (error is IOException) FishAudioVoiceErrorKind.Network else FishAudioVoiceErrorKind.Unknown
 }
 
-/** 合并 Fish 音色画像：强制保留 `voiceGender`/`ageBand`/`timbreTags`/`narratorScore` 与 `sampleAudioUrl`。 */
+/** 合并 Fish 音色画像：委托至 `help/readaloud/playback` 的公共实现，避免 help/domain 反向依赖 ui。 */
 internal fun mergeFishAudioTraitsJson(
     descriptor: CloudTtsVoiceDescriptor,
     existingTraitsJson: String = "",
-): String {
-    val existing = runCatching {
-        GSON.fromJson(existingTraitsJson, CloudTtsVoiceConfig::class.java)
-    }.getOrNull()
-    val parsed = runCatching {
-        GSON.fromJson(descriptor.traitsJson, CloudTtsVoiceConfig::class.java)
-    }.getOrNull() ?: CloudTtsVoiceConfig()
-    val portraitGender = parsed.voiceGender.takeIf { it.isNotBlank() && it != "unknown" }
-        ?: descriptor.gender.takeIf(String::isNotBlank)
-        ?: existing?.voiceGender?.takeIf { it.isNotBlank() }
-        ?: "unknown"
-    val portraitAge = parsed.ageBand.takeIf { it.isNotBlank() && it != "unknown" }
-        ?: existing?.ageBand?.takeIf { it.isNotBlank() }
-        ?: "unknown"
-    val portraitTags = parsed.timbreTags.ifEmpty { existing?.timbreTags.orEmpty() }
-    val narratorScore = parsed.narratorScore.takeIf { it > 0 } ?: (existing?.narratorScore ?: 0)
-    val sample = parsed.sampleAudioUrl?.takeIf(String::isNotBlank)
-        ?: descriptor.sampleAudioUrl?.takeIf(String::isNotBlank)
-        ?: existing?.sampleAudioUrl?.takeIf(String::isNotBlank)
-    val base = existing ?: parsed
-    return GSON.toJson(
-        base.copy(
-            voiceGender = portraitGender,
-            ageBand = portraitAge,
-            timbreTags = portraitTags,
-            narratorScore = narratorScore,
-            sampleAudioUrl = sample,
-        )
-    )
-}
+): String = mergePlaybackFishAudioTraitsJson(descriptor, existingTraitsJson)
 
 /** 把在线音色描述映射为选择器行数据；手动输入与搜索结果共用。 */
 internal fun CloudTtsVoiceDescriptor.toFishAudioVoiceItem(): FishAudioVoiceItemUi {
@@ -347,31 +319,13 @@ internal fun buildManualFishAudioVoiceItem(
     return descriptor.toFishAudioVoiceItem()
 }
 
-/** 从在线音色描述构造落库音色（云 TTS 加入音色库与角色配音锁定共用）。 */
+/** 从在线音色描述构造落库音色（委托至 `help/readaloud/playback` 的公共实现）。 */
 internal fun buildFishAudioReadAloudVoice(
     engineId: String,
     descriptor: CloudTtsVoiceDescriptor,
     existing: ReadAloudVoice? = null,
     now: Long = System.currentTimeMillis(),
-): ReadAloudVoice = ReadAloudVoice(
-    id = SpeechIdentity.voiceId(ReadAloudVoice.ENGINE_CLOUD, engineId, descriptor.id),
-    engineType = ReadAloudVoice.ENGINE_CLOUD,
-    engineId = engineId,
-    speakerId = descriptor.id,
-    displayName = descriptor.displayName.ifBlank { descriptor.id },
-    traitsJson = mergeFishAudioTraitsJson(descriptor, existing?.traitsJson.orEmpty()),
-    emotionCatalogJson = descriptor.styles.takeIf { it.isNotEmpty() }
-        ?.let(GSON::toJson)
-        ?: existing?.emotionCatalogJson
-        ?: "[]",
-    managedBy = ReadAloudVoice.MANAGED_BY_USER,
-    enabled = true,
-    available = true,
-    excluded = false,
-    createdAt = existing?.createdAt ?: now,
-    revision = (existing?.revision ?: 0L) + 1L,
-    updatedAt = now,
-)
+): ReadAloudVoice = buildPlaybackFishAudioVoice(engineId, descriptor, existing, now)
 
 /**
  * 在线音色浏览器状态托管者：搜索防抖、请求代际取消、分页加载与试听播放全部在这里。

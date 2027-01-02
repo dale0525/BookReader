@@ -24,6 +24,7 @@ class PrepareChapterSpeechPlanUseCase(
     private val resolveLocalSpeakers: ResolveLocalSpeakersUseCase,
     private val refineSpeechWithAi: RefineSpeechWithAiUseCase,
     private val buildSpeechPlan: BuildSpeechPlanUseCase,
+    private val autoCastOnlineVoices: AutoCastOnlineVoicesUseCase? = null,
 ) {
 
     suspend operator fun invoke(
@@ -91,6 +92,7 @@ class PrepareChapterSpeechPlanUseCase(
             paragraphs = paragraphs,
             prefetchedProfiles = analysisSnapshot?.profiles,
         )
+        var refineSucceeded = false
         val resolved = if (effectiveMode == SpeechAnalysisMode.Rule) {
             locallyResolved
         } else {
@@ -107,6 +109,7 @@ class PrepareChapterSpeechPlanUseCase(
                     forceRefresh = forceRefresh,
                     snapshot = analysisSnapshot,
                 )
+                refineSucceeded = true
                 // AI 精修成功：清除上一次的 AI 降级错误状态
                 onDegrade(
                     ReadAloudDegradeState(
@@ -125,6 +128,23 @@ class PrepareChapterSpeechPlanUseCase(
                 // AI 调用失败：显式降级为纯规则结果，并回传脱敏原因，绝不让用户以为 AI 生效了。
                 reportDegrade(onDegrade, degradeReasonFor(error), chapterIndex)
                 locallyResolved
+            }
+        }
+        // AI 精修完成后自动从在线音色库为新角色/未绑定角色/旁白选角（失败静默，不阻塞计划）。
+        if (refineSucceeded && useMultiSpeaker && autoCastOnlineVoices != null) {
+            val keywords = refineSpeechWithAi.consumeVoiceSearchKeywords(bookUrl, chapterIndex)
+            try {
+                autoCastOnlineVoices.invoke(
+                    bookUrl = bookUrl,
+                    chapterIndex = chapterIndex,
+                    segments = resolved.segments,
+                    voiceSearchKeywords = keywords,
+                    reasoningLevel = analysisReasoningLevel ?: AiReasoningLevel.OFF,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                // 自动选角失败保持静默，后续 buildSpeechPlan 继续本地打分/旁白兜底。
             }
         }
         // 统一返回/计划产出边界按开关投影情绪：false 时不把 neutral 写回缓存，重开 true 立即恢复
@@ -175,7 +195,7 @@ class PrepareChapterSpeechPlanUseCase(
             paragraphs = paragraphs,
             prefetchedProfiles = analysisSnapshot.profiles,
         )
-        refineSpeechWithAi(
+        val refined = refineSpeechWithAi(
             analysisResult = locallyResolved,
             paragraphs = paragraphs,
             mode = analysisMode,
@@ -184,6 +204,22 @@ class PrepareChapterSpeechPlanUseCase(
             enableSpeechEmotion = enableSpeechEmotion,
             snapshot = analysisSnapshot,
         )
+        if (autoCastOnlineVoices != null) {
+            val keywords = refineSpeechWithAi.consumeVoiceSearchKeywords(bookUrl, chapterIndex)
+            try {
+                autoCastOnlineVoices.invoke(
+                    bookUrl = bookUrl,
+                    chapterIndex = chapterIndex,
+                    segments = refined.segments,
+                    voiceSearchKeywords = keywords,
+                    reasoningLevel = analysisReasoningLevel ?: AiReasoningLevel.OFF,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                // 预分析阶段自动选角失败静默，不影响缓存写入。
+            }
+        }
     }
 
     private fun reportDegrade(

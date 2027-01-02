@@ -169,6 +169,7 @@ import io.legado.app.domain.usecase.AiToolAwareGenerationUseCase
 import io.legado.app.domain.usecase.AnalyzeChapterSpeechUseCase
 import io.legado.app.domain.usecase.AppStartupMaintenanceUseCase
 import io.legado.app.domain.usecase.ApplyBookshelfAutoGroupPlanUseCase
+import io.legado.app.domain.usecase.AutoCastOnlineVoicesUseCase
 import io.legado.app.domain.usecase.BackupRestoreUseCase
 import io.legado.app.domain.usecase.BatchCacheDownloadUseCase
 import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
@@ -441,7 +442,16 @@ val appModule = module {
     singleOf(::BuildSpeechPlanUseCase)
     singleOf(::AnalyzeChapterSpeechUseCase)
     singleOf(::ResolveLocalSpeakersUseCase)
-    singleOf(::PrepareChapterSpeechPlanUseCase)
+    singleOf(::AutoCastOnlineVoicesUseCase)
+    single {
+        PrepareChapterSpeechPlanUseCase(
+            analyzeChapterSpeech = get(),
+            resolveLocalSpeakers = get(),
+            refineSpeechWithAi = get(),
+            buildSpeechPlan = get(),
+            autoCastOnlineVoices = get(),
+        )
+    }
     singleOf(::RefineSpeechWithAiUseCase)
     singleOf(::SaveLockedSpeechSegmentUseCase)
     singleOf(::SyncReadAloudVoicesUseCase)

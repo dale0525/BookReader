@@ -1,5 +1,7 @@
 package io.legado.app.data.repository
 
+import androidx.room.withTransaction
+import io.legado.app.data.appDb
 import io.legado.app.data.dao.BookKnowledgeDao
 import io.legado.app.data.entities.BookCharacterEvent
 import io.legado.app.data.entities.BookCharacterProfile
@@ -7,7 +9,12 @@ import io.legado.app.data.entities.BookCharacterRelation
 import io.legado.app.data.entities.BookKnowledgeEntry
 import io.legado.app.data.entities.BookOutlineNode
 import io.legado.app.domain.gateway.BookKnowledgeGateway
+import io.legado.app.domain.gateway.CharacterDiscoveryResult
+import io.legado.app.domain.gateway.DiscoveredCharacterCandidate
+import io.legado.app.domain.usecase.CharacterProfileMatcher
+import io.legado.app.help.readaloud.playback.ReadAloudCommitLocks
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 class BookKnowledgeRepository(
@@ -29,6 +36,45 @@ class BookKnowledgeRepository(
         // 上限只用来兜住「调用方传了个没边界的数」：夹到 80 会把调用方明确要的量悄悄砍掉
         // （本书人物配音、人物列表、事记与关系图都按 120~500 要人），列出来的人比库里实际少。
         dao.getCharacterProfiles(bookUrl, limit.coerceIn(1, MAX_CHARACTER_PROFILES))
+    }
+
+    override suspend fun getCharacterProfilesForMatching(
+        bookUrl: String,
+        limit: Int,
+    ): List<BookCharacterProfile> = withContext(Dispatchers.IO) {
+        dao.getCharacterProfilesForMatching(bookUrl, limit.coerceIn(1, MAX_CHARACTER_PROFILES))
+    }
+
+    override fun observeCharacterProfiles(bookUrl: String): Flow<List<BookCharacterProfile>> =
+        dao.observeCharacterProfiles(bookUrl)
+
+    override suspend fun resolveAndCreateCharacters(
+        bookUrl: String,
+        candidates: List<DiscoveredCharacterCandidate>,
+        referencedTempIds: Set<String>,
+        now: Long,
+    ): CharacterDiscoveryResult = ReadAloudCommitLocks.withLock(bookUrl) {
+        appDb.withTransaction {
+            val existing = dao.getCharacterProfilesForMatching(bookUrl, MAX_CHARACTER_PROFILES)
+            val resolution = CharacterProfileMatcher.resolve(
+                bookUrl = bookUrl,
+                candidates = candidates,
+                existingProfiles = existing,
+                referencedTempIds = referencedTempIds,
+                now = now,
+            )
+            if (resolution.newProfiles.isNotEmpty()) {
+                dao.insertCharacterProfilesIgnore(resolution.newProfiles)
+            }
+            val finalProfiles = dao.getCharacterProfiles(bookUrl, 200)
+                .filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
+            CharacterDiscoveryResult(
+                newProfiles = resolution.newProfiles,
+                finalProfiles = finalProfiles,
+                tempIdToProfile = resolution.tempIdToProfile,
+                voiceSearchKeywordsByCharacterId = resolution.voiceSearchKeywordsByCharacterId,
+            )
+        }
     }
 
     override suspend fun getCharacterProfile(

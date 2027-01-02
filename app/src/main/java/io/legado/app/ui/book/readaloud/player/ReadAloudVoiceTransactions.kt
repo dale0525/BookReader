@@ -7,7 +7,7 @@ import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.ReadAloudEngineSelection
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechIdentity
-import io.legado.app.ui.book.readaloud.cloudtts.buildFishAudioReadAloudVoice
+import io.legado.app.help.readaloud.playback.buildFishAudioReadAloudVoice
 import io.legado.app.utils.GSON
 
 /**

@@ -56,6 +56,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -151,6 +153,19 @@ class ChapterSpeechPreviewViewModel(
             readAloudSettingsGateway.settings.collect { settings ->
                 _uiState.update { it.copy(enableSpeechEmotion = settings.enableSpeechEmotion) }
             }
+        }
+        viewModelScope.launch {
+            // 自动发现新角色与自动选角写入后，即时刷新当前预览的角色/音色快照。
+            combine(
+                bookKnowledgeGateway.observeCharacterProfiles(bookUrl),
+                readAloudVoiceGateway.observeVoices(),
+                readAloudVoiceGateway.observeBindings(bookUrl),
+            ) { _, _, _ -> Unit }
+                .drop(1)
+                .collect {
+                    val loaded = loadedChapter ?: return@collect
+                    withContext(Dispatchers.IO) { refreshSegmentsFromCache(loaded) }
+                }
         }
         viewModelScope.launch {
             ReadAloud.preCacheState.collect { state ->
@@ -872,8 +887,13 @@ class ChapterSpeechPreviewViewModel(
             emptyList()
         }
         val mergedSegments = overlayRuleLocks(displayedSegments, lockedRuleSegments)
-        val voices = activeVoices
-        val bindings = activeBindings
+        val profiles = bookKnowledgeGateway.getCharacterProfiles(bookUrl, 500)
+            .filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
+        val voices = readAloudVoiceGateway.getVoices().associateBy { it.id }
+        val bindings = readAloudVoiceGateway.getBindings(bookUrl)
+            .associateBy { it.subjectType to it.subjectId }
+        activeVoices = voices
+        activeBindings = bindings
         val segments = mergedSegments.map { mapSegment(it, voices, bindings) }
         val mergeGroups = buildPreviewMergeGroups(
             segments = segments,
@@ -881,8 +901,8 @@ class ChapterSpeechPreviewViewModel(
             chapterText = loaded.chapterText,
             voices = voices,
         )
-        val characters = mergeCharacters(
-            current = _uiState.value.characters,
+        val characters = buildCharacters(
+            profiles = profiles,
             segments = segments,
             bindings = bindings,
             voices = voices,
